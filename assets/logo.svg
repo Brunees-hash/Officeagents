@@ -1,31 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AI Office logo">
-  <!-- 10% transparent padding around a crisp 2D isometric office tile -->
-  <g transform="translate(0, 2)">
-    <!-- Isometric floor slab -->
-    <polygon points="64,18 112,44 64,70 16,44" fill="#d9cbb8" stroke="#3b332b" stroke-width="2.5" stroke-linejoin="round"/>
-    <polygon points="16,44 64,70 64,82 16,56" fill="#9c8b78" stroke="#3b332b" stroke-width="2.5" stroke-linejoin="round"/>
-    <polygon points="112,44 64,70 64,82 112,56" fill="#7c6d5d" stroke="#3b332b" stroke-width="2.5" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" shape-rendering="crispEdges" role="img" aria-label="AI Office pixel art logo">
+  <!-- Pixel Art Dunder Mifflin / World's Best Orchestrator Mug & Office Badge -->
+  <rect x="14" y="14" width="100" height="100" fill="#1e3a5f"/>
+  <rect x="18" y="18" width="92" height="92" fill="#254875"/>
+  <rect x="22" y="22" width="84" height="84" fill="#1e3a5f"/>
 
-    <!-- Cubicle divider back walls -->
-    <polygon points="64,18 112,44 112,28 64,2" transform="translate(0,12)" fill="#4d6d8a" stroke="#243544" stroke-width="2.2" stroke-linejoin="round" opacity="0.92"/>
-    <polygon points="64,18 16,44 16,28 64,2" transform="translate(0,12)" fill="#5f84a4" stroke="#243544" stroke-width="2.2" stroke-linejoin="round" opacity="0.92"/>
+  <!-- White pixel borders (Dunder Mifflin sign frame) -->
+  <rect x="22" y="22" width="84" height="4" fill="#f8fafc"/>
+  <rect x="22" y="102" width="84" height="4" fill="#f8fafc"/>
+  <rect x="22" y="22" width="4" height="84" fill="#f8fafc"/>
+  <rect x="102" y="22" width="4" height="84" fill="#f8fafc"/>
 
-    <!-- Manager oak desk -->
-    <polygon points="64,40 90,54 64,68 38,54" fill="#c78b4b" stroke="#3b2612" stroke-width="2.2" stroke-linejoin="round"/>
-    <polygon points="38,54 64,68 64,77 38,63" fill="#9f6a34" stroke="#3b2612" stroke-width="2.2" stroke-linejoin="round"/>
-    <polygon points="90,54 64,68 64,77 90,63" fill="#7d5024" stroke="#3b2612" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Pixel Coffee Steam -->
+  <rect x="52" y="32" width="4" height="8" fill="#93c5fd"/>
+  <rect x="56" y="28" width="4" height="6" fill="#e0f2fe"/>
+  <rect x="68" y="30" width="4" height="10" fill="#93c5fd"/>
 
-    <!-- Glowing monitor on desk -->
-    <polygon points="56,43 72,35 72,49 56,57" fill="#1e293b" stroke="#0f172a" stroke-width="2" stroke-linejoin="round"/>
-    <polygon points="58,44.5 70,38.5 70,47.5 58,53.5" fill="#38bdf8"/>
+  <!-- Pixel World's Best Boss Mug -->
+  <rect x="42" y="44" width="36" height="44" fill="#f8fafc"/>
+  <rect x="46" y="44" width="28" height="4" fill="#cbd5e1"/>
+  <!-- Mug handle -->
+  <rect x="78" y="52" width="12" height="4" fill="#f8fafc"/>
+  <rect x="86" y="56" width="4" height="20" fill="#f8fafc"/>
+  <rect x="78" y="76" width="12" height="4" fill="#f8fafc"/>
 
-    <!-- World's Best Orchestrator coffee mug -->
-    <ellipse cx="77" cy="53" rx="5" ry="3" fill="#f8fafc" stroke="#334155" stroke-width="1.6"/>
-    <path d="M72,53 L72,60 C72,62 82,62 82,60 L82,53" fill="#f8fafc" stroke="#334155" stroke-width="1.6"/>
-    <ellipse cx="77" cy="53" rx="3.4" ry="1.8" fill="#6b3e26"/>
+  <!-- Pixel Blue Label on Mug ("AI") -->
+  <rect x="48" y="56" width="24" height="4" fill="#1d4ed8"/>
+  <rect x="52" y="64" width="16" height="4" fill="#dc2626"/>
+  <rect x="50" y="72" width="20" height="4" fill="#1d4ed8"/>
 
-    <!-- Live green status beacon -->
-    <circle cx="96" cy="94" r="14" fill="#16a34a" stroke="#ffffff" stroke-width="3"/>
-    <path d="M90,94 L94.5,98.5 L102.5,89.5" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+  <!-- Live Green Status Pixel Beacon -->
+  <rect x="86" y="86" width="18" height="18" fill="#16a34a"/>
+  <rect x="90" y="90" width="10" height="10" fill="#4ade80"/>
 </svg>

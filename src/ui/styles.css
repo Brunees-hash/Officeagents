@@ -1,44 +1,44 @@
-/* Antigravity AI Office — 2D Isometric The Office Theme
+/* Antigravity AI Office — 2D Pixel Art Dunder Mifflin Theme
  * Honors MCP Apps host tokens while remaining crisp in Light & Dark themes.
  */
 
 :root {
-  --ao-bg: var(--color-background-primary, #f3efe6);
-  --ao-surface: var(--color-background-secondary, #fbf9f4);
-  --ao-surface-alt: var(--color-background-tertiary, #ebe5d8);
-  --ao-border: var(--color-border-primary, #d8cfc0);
-  --ao-text: var(--color-text-primary, #1f242d);
-  --ao-muted: var(--color-text-secondary, #5a6270);
+  --ao-bg: var(--color-background-primary, #efeae0);
+  --ao-surface: var(--color-background-secondary, #faf7f0);
+  --ao-surface-alt: var(--color-background-tertiary, #e7e0d2);
+  --ao-border: var(--color-border-primary, #cfc5b3);
+  --ao-text: var(--color-text-primary, #1d222b);
+  --ao-muted: var(--color-text-secondary, #596170);
   --ao-accent: #1d4ed8;
-  --ao-accent-soft: rgba(29, 78, 216, 0.12);
+  --ao-accent-soft: rgba(29, 78, 216, 0.14);
   --ao-working: #15803d;
-  --ao-working-bg: rgba(21, 128, 61, 0.13);
+  --ao-working-bg: rgba(21, 128, 61, 0.14);
   --ao-idle: #9a6b2f;
-  --ao-idle-bg: rgba(154, 107, 47, 0.14);
+  --ao-idle-bg: rgba(154, 107, 47, 0.15);
   --ao-error: #dc2626;
-  --ao-error-bg: rgba(220, 38, 38, 0.14);
-  --ao-shadow: 0 8px 24px rgba(31, 36, 45, 0.08);
+  --ao-error-bg: rgba(220, 38, 38, 0.15);
+  --ao-shadow: 0 8px 22px rgba(24, 28, 36, 0.09);
   --ao-font: var(--font-sans, "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif);
   --ao-mono: var(--font-mono, "Cascadia Code", "JetBrains Mono", ui-monospace, monospace);
 }
 
 [data-theme="dark"],
 .dark {
-  --ao-bg: var(--color-background-primary, #131720);
-  --ao-surface: var(--color-background-secondary, #1b2130);
-  --ao-surface-alt: var(--color-background-tertiary, #232b3e);
-  --ao-border: var(--color-border-primary, #2e384e);
-  --ao-text: var(--color-text-primary, #edf1f7);
+  --ao-bg: var(--color-background-primary, #121620);
+  --ao-surface: var(--color-background-secondary, #1a202e);
+  --ao-surface-alt: var(--color-background-tertiary, #232b3d);
+  --ao-border: var(--color-border-primary, #2f3a52);
+  --ao-text: var(--color-text-primary, #eef2f8);
   --ao-muted: var(--color-text-secondary, #98a4b8);
   --ao-accent: #60a5fa;
-  --ao-accent-soft: rgba(96, 165, 250, 0.16);
+  --ao-accent-soft: rgba(96, 165, 250, 0.18);
   --ao-working: #4ade80;
-  --ao-working-bg: rgba(74, 222, 128, 0.15);
+  --ao-working-bg: rgba(74, 222, 128, 0.16);
   --ao-idle: #fbbf24;
-  --ao-idle-bg: rgba(251, 191, 36, 0.14);
+  --ao-idle-bg: rgba(251, 191, 36, 0.15);
   --ao-error: #f87171;
   --ao-error-bg: rgba(248, 113, 113, 0.18);
-  --ao-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  --ao-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
 }
 
 * {
@@ -62,7 +62,19 @@ body {
   flex-direction: column;
   min-height: 100%;
   padding: 10px;
-  gap: 10px;
+  gap: 9px;
+}
+
+.pixel-portrait {
+  width: 26px;
+  height: 28px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  flex-shrink: 0;
+  background: var(--ao-surface-alt);
+  border: 1px solid var(--ao-border);
+  border-radius: 6px;
+  padding: 1px;
 }
 
 /* ==================== MINI-WIDGET MODE ==================== */
@@ -94,21 +106,22 @@ body {
 }
 
 .brand-mark {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 7px;
-  background: #c78b4b;
-  color: #fff;
+  background: #1e3a5f;
+  color: #ffffff;
+  border: 2px solid #93c5fd;
   display: grid;
   place-items: center;
-  font-weight: 800;
-  font-size: 12px;
+  font-family: var(--ao-mono);
+  font-weight: 900;
+  font-size: 11px;
   flex-shrink: 0;
-  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.22);
 }
 
 .brand-title {
-  font-weight: 700;
+  font-weight: 800;
   font-size: 13.5px;
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -133,7 +146,7 @@ body {
   padding: 3px 8px;
   border-radius: 999px;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
@@ -161,7 +174,12 @@ body {
 }
 
 .pulse-dot.live {
-  animation: pulse 1.8s ease-in-out infinite;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
 }
 
 .mini-agents {
@@ -175,7 +193,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 9px;
+  padding: 4px 9px 4px 5px;
   border-radius: 9px;
   border: 1px solid var(--ao-border);
   background: var(--ao-surface-alt);
@@ -183,11 +201,10 @@ body {
   font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 0.14s ease, border-color 0.14s ease;
+  font-family: inherit;
 }
 
 .mini-agent-pill:hover {
-  transform: translateY(-1px);
   border-color: var(--ao-accent);
 }
 
@@ -196,7 +213,7 @@ body {
   background: var(--ao-error-bg);
 }
 
-/* ==================== TOP HEADER ==================== */
+/* ==================== HEADERS & BUTTONS ==================== */
 
 .top-header {
   display: flex;
@@ -225,14 +242,14 @@ body {
   color: var(--ao-text);
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
   padding: 5px 9px;
   border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  transition: border-color 0.14s ease, transform 0.1s ease;
 }
 
 .btn:hover {
@@ -261,14 +278,25 @@ body {
   color: var(--ao-idle);
 }
 
-/* ==================== ZONE FILTER BAR ==================== */
+/* ==================== DIRECTOR ACTION BAR ==================== */
+
+.director-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--ao-surface);
+  border: 1px solid var(--ao-border);
+  border-radius: 11px;
+  padding: 7px 10px;
+}
 
 .zone-strip {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   overflow-x: auto;
-  padding-bottom: 2px;
 }
 
 .zone-tab {
@@ -277,16 +305,15 @@ body {
   background: var(--ao-surface);
   color: var(--ao-muted);
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  transition: all 0.15s ease;
+  gap: 5px;
 }
 
 .zone-tab.active {
@@ -296,18 +323,18 @@ body {
 }
 
 .zone-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
 }
 
-/* ==================== ISOMETRIC STAGE ==================== */
+/* ==================== 2D PIXEL STAGE ==================== */
 
 .stage-card {
   position: relative;
-  background: var(--ao-surface);
-  border: 1px solid var(--ao-border);
-  border-radius: 14px;
+  background: #141821;
+  border: 2px solid var(--ao-border);
+  border-radius: 13px;
   overflow: hidden;
   box-shadow: var(--ao-shadow);
 }
@@ -317,121 +344,61 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 6px 11px;
+  background: var(--ao-surface);
   border-bottom: 1px solid var(--ao-border);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ao-muted);
   flex-wrap: wrap;
 }
 
-.iso-viewport {
+.pixel-viewport {
   width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 4px;
+  background: #1b202b;
+  display: flex;
+  justify-content: center;
 }
 
-.iso-svg {
+.pixel-office-canvas {
   display: block;
   width: 100%;
-  min-width: 560px;
+  min-width: 580px;
+  max-width: 100%;
   height: auto;
+  aspect-ratio: 640 / 400;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
   user-select: none;
 }
 
-.agent-group {
-  cursor: pointer;
-  transition: filter 0.16s ease;
+.pixel-office-canvas.zoomed {
+  min-width: 880px;
 }
 
-.agent-group:hover {
-  filter: drop-shadow(0 4px 10px rgba(29, 78, 216, 0.28));
-}
-
-.agent-group.selected .desk-highlight {
-  opacity: 1;
-}
-
-.desk-highlight {
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-
-/* Typing micro-animations inside SVG */
-.anim-typing {
-  animation: typingBob 0.55s ease-in-out infinite alternate;
-  transform-box: fill-box;
-  transform-origin: center bottom;
-}
-
-.anim-steam {
-  animation: steamRise 2.4s ease-in-out infinite;
-  transform-box: fill-box;
-  transform-origin: center bottom;
-}
-
-.anim-alert {
-  animation: alertPulse 1.1s ease-in-out infinite;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.anim-screen {
-  animation: screenFlicker 1.9s ease-in-out infinite;
-}
-
-@keyframes typingBob {
-  0% { transform: translateY(0px); }
-  100% { transform: translateY(-1.8px); }
-}
-
-@keyframes steamRise {
-  0% { opacity: 0.15; transform: translateY(2px); }
-  50% { opacity: 0.7; transform: translateY(-2.5px); }
-  100% { opacity: 0.1; transform: translateY(-5px); }
-}
-
-@keyframes alertPulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.14); opacity: 0.78; }
-}
-
-@keyframes screenFlicker {
-  0%, 100% { opacity: 0.92; }
-  50% { opacity: 0.65; }
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
-}
-
-/* ==================== AGENT ROSTER CARDS ==================== */
+/* ==================== ROSTER CARDS ==================== */
 
 .roster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 8px;
 }
 
 .agent-card {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   background: var(--ao-surface);
   border: 1px solid var(--ao-border);
   border-radius: 11px;
-  padding: 9px 11px;
-  cursor: pointer;
-  text-align: left;
+  padding: 8px 10px;
   color: inherit;
-  font-family: inherit;
-  transition: border-color 0.15s ease, transform 0.14s ease;
+  transition: border-color 0.14s ease;
 }
 
 .agent-card:hover {
   border-color: var(--ao-accent);
-  transform: translateY(-1px);
 }
 
 .agent-card.selected {
@@ -447,36 +414,77 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 7px;
+}
+
+.agent-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  flex: 1;
 }
 
 .agent-name {
-  font-weight: 700;
-  font-size: 12.5px;
+  font-weight: 800;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .agent-role {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ao-muted);
-}
-
-.agent-bubble-preview {
-  font-size: 11.5px;
-  color: var(--ao-text);
-  background: var(--ao-surface-alt);
-  border-radius: 7px;
-  padding: 5px 7px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* ==================== ACTIVITY TICKER ==================== */
+.agent-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
 
-.ticker-card {
+.agent-bubble-preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ao-text);
+  background: var(--ao-surface-alt);
+  border-radius: 6px;
+  padding: 4px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mini-task-btn {
+  appearance: none;
+  border: 1px solid var(--ao-border);
+  background: var(--ao-surface-alt);
+  color: var(--ao-text);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mini-task-btn:hover {
+  border-color: var(--ao-accent);
+  background: var(--ao-accent-soft);
+}
+
+/* ==================== TICKER, SETTINGS & INSPECTOR ==================== */
+
+.ticker-card,
+.settings-panel {
   background: var(--ao-surface);
   border: 1px solid var(--ao-border);
   border-radius: 11px;
@@ -486,9 +494,10 @@ body {
   gap: 6px;
 }
 
-.ticker-title {
-  font-size: 11px;
-  font-weight: 700;
+.ticker-title,
+.section-label {
+  font-size: 10.5px;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--ao-muted);
@@ -526,12 +535,10 @@ body {
   white-space: nowrap;
 }
 
-/* ==================== INSPECTOR DRAWER ==================== */
-
 .inspector-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.38);
+  background: rgba(15, 23, 42, 0.44);
   display: flex;
   justify-content: flex-end;
   z-index: 40;
@@ -547,7 +554,7 @@ body {
   flex-direction: column;
   gap: 12px;
   overflow-y: auto;
-  box-shadow: -8px 0 30px rgba(0, 0, 0, 0.25);
+  box-shadow: -8px 0 30px rgba(0, 0, 0, 0.28);
 }
 
 .inspector-header {
@@ -563,14 +570,6 @@ body {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.section-label {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ao-muted);
 }
 
 .info-box {
@@ -618,19 +617,6 @@ body {
   font-family: var(--ao-mono);
   font-size: 10.5px;
   color: var(--ao-muted);
-}
-
-/* ==================== SETTINGS PANEL ==================== */
-
-.settings-panel {
-  background: var(--ao-surface);
-  border: 1px solid var(--ao-border);
-  border-radius: 11px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12px;
 }
 
 .settings-row {
