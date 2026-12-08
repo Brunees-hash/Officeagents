@@ -54,6 +54,8 @@ export interface OfficeAgent {
   errorMessage: string | null;
   stepsCount: number;
   isSubagent: boolean;
+  isTemporary?: boolean;
+  cloneIndex?: number;
   characterStyle: CharacterStyle;
 }
 

@@ -5,6 +5,7 @@ import type {
   AgentStatus,
   AgentStepSummary,
   BrainDirStatus,
+  CharacterStyle,
   ConversationDetail,
   OfficeAgent,
   OfficeEvent,
@@ -59,14 +60,41 @@ export interface ParsedTranscript {
   contentSample: string;
 }
 
+interface TelemetrySubagent {
+  tempId: string;
+  typeName: string;
+  role: string;
+  prompt: string;
+  status: AgentStatus;
+  spawnedAtMs: number;
+}
+
+interface TelemetrySession {
+  conversationId: string;
+  status: AgentStatus;
+  activeTool: string | null;
+  toolArgs: Record<string, unknown> | null;
+  lastUserInput: string;
+  transcriptPath: string;
+  cwd: string;
+  modelName: string;
+  error: string | null;
+  spawnedSubagents: TelemetrySubagent[];
+  definedSubagents: string[];
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
 interface CacheEntry {
   mtimeMs: number;
   size: number;
   parsed: ParsedTranscript;
 }
 
-const ACTIVE_RECENCY_MS = 45_000;
-const RECENT_CONVERSATION_LIMIT = 24;
+// Keep agents visibly working during long LLM reasoning / tool execution turns (up to 3 minutes)
+const ACTIVE_RECENCY_MS = 180_000;
+const SUBAGENT_TEMP_TTL_MS = 240_000;
+const RECENT_CONVERSATION_LIMIT = 36;
 
 export function stripEnvelopeTags(raw: string): string {
   if (!raw) return "";
@@ -110,8 +138,20 @@ function truncateText(text: string, maxLen: number): string {
   return `${oneLine.slice(0, maxLen - 1)}…`;
 }
 
+const TEMP_SHIRT_PALETTE = ["#dbeafe", "#fef3c7", "#dcfce7", "#fce7f3", "#e0e7ff", "#ffedd5"];
+
+function tempCharacterStyle(seed: number, fallback: CharacterStyle): CharacterStyle {
+  return {
+    shirt: TEMP_SHIRT_PALETTE[seed % TEMP_SHIRT_PALETTE.length],
+    hair: fallback.hair,
+    skin: fallback.skin,
+    tie: fallback.tie ?? "#1d4ed8",
+    accessory: "badge",
+  };
+}
+
 /**
- * Pure parser for Antigravity's transcript.jsonl format.
+ * Pure parser for Antigravity's transcript.jsonl / transcript_full.jsonl / chunked JSONL files.
  * Tolerant to partial trailing lines and Windows null-byte corruption.
  */
 export function parseTranscriptContent(
@@ -136,10 +176,13 @@ export function parseTranscriptContent(
   let errorMessage: string | null = null;
   let hasHumanTurn = false;
   let lastCreatedAt = new Date(meta.mtimeMs).toISOString();
+  let lastPlannerHadToolCalls = false;
+  let waitingOnSubagents = false;
 
   const recentTools: string[] = [];
   const definedSubagents = new Set<string>();
   const invokedSubagents: SubagentRef[] = [];
+  const completedSubagentIds = new Set<string>();
   const steps: AgentStepSummary[] = [];
   const contentParts: string[] = [];
 
@@ -151,7 +194,6 @@ export function parseTranscriptContent(
     try {
       record = JSON.parse(line) as RawTranscriptLine;
     } catch {
-      // Partial trailing write or malformed line: ignore safely
       continue;
     }
 
@@ -171,12 +213,22 @@ export function parseTranscriptContent(
         if (!title) title = truncateText(cleaned, 72);
         contentParts.push(cleaned.slice(0, 240));
       }
-    } else if (cleaned && contentParts.length < 6) {
-      contentParts.push(cleaned.slice(0, 160));
+    } else if (cleaned && contentParts.length < 8) {
+      contentParts.push(cleaned.slice(0, 180));
+    }
+
+    // Track subagent completion messages arriving in parent's SYSTEM_MESSAGE
+    if (type === "SYSTEM_MESSAGE" && /sender=([0-9a-f-]{16,64})/i.test(text)) {
+      const m = text.match(/sender=([0-9a-f-]{16,64})/i);
+      if (m) completedSubagentIds.add(m[1].toLowerCase());
     }
 
     const toolCalls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
     const stepToolNames: string[] = [];
+
+    if (type === "PLANNER_RESPONSE") {
+      lastPlannerHadToolCalls = toolCalls.length > 0;
+    }
 
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
@@ -189,6 +241,7 @@ export function parseTranscriptContent(
         definedSubagents.add(tc.args.name);
       }
       if (tc.name === "invoke_subagent" && tc.args && Array.isArray(tc.args.Subagents)) {
+        waitingOnSubagents = true;
         for (const sub of tc.args.Subagents) {
           if (!sub || typeof sub !== "object") continue;
           const subObj = sub as Record<string, unknown>;
@@ -205,20 +258,22 @@ export function parseTranscriptContent(
             role,
             promptSnippet: truncateText(prompt, 110),
             zone: classified.zone,
-            status: status === "RUNNING" ? "working" : "idle",
+            status: "working",
           });
         }
       }
     }
 
-    // Try extracting child conversationId references from tool outputs
-    if (cleaned && invokedSubagents.length > 0 && /conversation[_-]?id/i.test(cleaned)) {
-      const uuidMatches = cleaned.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
-      if (uuidMatches) {
-        let uIdx = 0;
-        for (const sub of invokedSubagents) {
-          if (!sub.conversationId && uIdx < uuidMatches.length) {
-            sub.conversationId = uuidMatches[uIdx++];
+    // Extract child conversationId UUIDs or hex IDs from invoke_subagent tool outputs
+    if (cleaned && invokedSubagents.length > 0 && /conversationId/i.test(cleaned)) {
+      const idMatches = cleaned.match(/"conversationId"\s*:\s*"([^"]+)"/gi);
+      if (idMatches) {
+        let uIdx = Math.max(0, invokedSubagents.length - idMatches.length);
+        for (const rawMatch of idMatches) {
+          const val = rawMatch.replace(/"conversationId"\s*:\s*"/i, "").replace(/"$/, "");
+          if (val && uIdx < invokedSubagents.length) {
+            invokedSubagents[uIdx].conversationId = val;
+            uIdx++;
           }
         }
       }
@@ -234,12 +289,15 @@ export function parseTranscriptContent(
     if (isStepError) {
       errorMessage = truncateText(record.error || cleaned || `Error en paso ${record.step_index ?? steps.length}`, 140);
     } else if (status === "RUNNING" || (type === "PLANNER_RESPONSE" && cleaned)) {
-      // Clear stale error once a newer step succeeds or resumes
       errorMessage = null;
     }
 
     if (type === "PLANNER_RESPONSE" && cleaned) {
       latestSummary = truncateText(cleaned, 180);
+      // If final planner turn has no tool calls, turn finished unless still waiting on background subagents
+      if (toolCalls.length === 0 && completedSubagentIds.size >= invokedSubagents.length) {
+        waitingOnSubagents = false;
+      }
     }
 
     steps.push({
@@ -260,20 +318,38 @@ export function parseTranscriptContent(
   }
 
   const ageMs = Math.max(0, nowMs - meta.mtimeMs);
+
+  // Update each invokedSubagent's status based on completion receipts and recency
+  for (const sub of invokedSubagents) {
+    const isCompleted = sub.conversationId && completedSubagentIds.has(sub.conversationId.toLowerCase());
+    if (isCompleted || ageMs > SUBAGENT_TEMP_TTL_MS) {
+      sub.status = "idle";
+    } else {
+      sub.status = "working";
+    }
+  }
+
+  const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
   const lastStep = steps[steps.length - 1];
 
   let computedStatus: AgentStatus = "idle";
   if (errorMessage && lastStep?.isError) {
     computedStatus = "error";
     currentAction = `Alerta: ${truncateText(errorMessage, 48)}`;
-  } else if (lastStatusRaw === "RUNNING" || (lastStep && lastStep.status === "RUNNING")) {
-    computedStatus = "working";
   } else if (
-    ageMs < ACTIVE_RECENCY_MS &&
-    lastStep &&
-    (lastStep.toolNames.length > 0 || lastStep.type === "USER_INPUT")
+    lastStatusRaw === "RUNNING" ||
+    lastStep?.status === "RUNNING" ||
+    (anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS) ||
+    (ageMs < ACTIVE_RECENCY_MS &&
+      lastStep &&
+      (lastPlannerHadToolCalls ||
+        waitingOnSubagents ||
+        lastStep.type !== "PLANNER_RESPONSE"))
   ) {
     computedStatus = "working";
+    if (!activeTool && lastStep?.type === "USER_INPUT") {
+      currentAction = "Analizando instrucción...";
+    }
   } else {
     computedStatus = "idle";
     currentAction = activeTool ? `En espera · último: ${activeTool}` : "Tomando café · en espera";
@@ -281,7 +357,7 @@ export function parseTranscriptContent(
 
   return {
     conversationId: meta.conversationId,
-    sourceApp: meta.sourceApp,
+    sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
     transcriptPath: meta.transcriptPath,
     mtimeMs: meta.mtimeMs,
     fileSize: meta.fileSize,
@@ -376,6 +452,39 @@ export class BrainWatcher {
     return dirs;
   }
 
+  public readHookTelemetrySessions(nowMs = Date.now()): TelemetrySession[] {
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    const byConv = new Map<string, TelemetrySession>();
+
+    for (const home of homes) {
+      const file = path.join(home, ".gemini", "ai-office-telemetry", "live-sessions.json");
+      if (!fs.existsSync(file)) continue;
+      try {
+        const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+          sessions?: Record<string, TelemetrySession>;
+        };
+        if (!raw?.sessions) continue;
+        for (const sess of Object.values(raw.sessions)) {
+          if (!sess?.conversationId) continue;
+          // Decay working hook sessions that stopped updating > 4 minutes ago
+          const age = nowMs - (sess.updatedAtMs || 0);
+          const normalized: TelemetrySession = {
+            ...sess,
+            status: sess.status === "working" && age > SUBAGENT_TEMP_TTL_MS ? "idle" : sess.status,
+          };
+          const prev = byConv.get(sess.conversationId);
+          if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
+            byConv.set(sess.conversationId, normalized);
+          }
+        }
+      } catch {
+        // ignore concurrent write
+      }
+    }
+
+    return Array.from(byConv.values());
+  }
+
   public discoverCustomAgentDefinitions(): Array<{
     name: string;
     description: string;
@@ -467,13 +576,8 @@ export class BrainWatcher {
     this.closeWatchers();
     for (const dirPath of desired) {
       try {
-        // Recursive fs.watch is supported on Windows & macOS; fallback gracefully on Linux
-        const watcher = fs.watch(dirPath, { recursive: process.platform !== "linux" }, () => {
-          // Cache invalidation occurs naturally via stat(mtimeMs, size) on next snapshot
-        });
-        watcher.on("error", () => {
-          // Ignore transient OS watch errors; polling stat keeps snapshots fresh
-        });
+        const watcher = fs.watch(dirPath, { recursive: process.platform !== "linux" }, () => {});
+        watcher.on("error", () => {});
         this.watchers.push(watcher);
         this.watchedPaths.add(dirPath);
       } catch {
@@ -494,11 +598,58 @@ export class BrainWatcher {
     this.watchedPaths.clear();
   }
 
+  /**
+   * Resolves the freshest transcript source inside a conversation folder:
+   * supports transcript.jsonl, transcript_full.jsonl, and logs/chunks/transcript/*.jsonl
+   */
+  private resolveConversationLogSource(convDir: string): {
+    primaryPath: string;
+    chunkPaths?: string[];
+  } | null {
+    const logsDir = path.join(convDir, ".system_generated", "logs");
+    if (!fs.existsSync(logsDir)) return null;
+
+    const compact = path.join(logsDir, "transcript.jsonl");
+    const full = path.join(logsDir, "transcript_full.jsonl");
+
+    if (fs.existsSync(compact) && fs.existsSync(full)) {
+      try {
+        const cStat = fs.statSync(compact);
+        const fStat = fs.statSync(full);
+        return { primaryPath: fStat.mtimeMs > cStat.mtimeMs ? full : compact };
+      } catch {
+        return { primaryPath: compact };
+      }
+    }
+    if (fs.existsSync(compact)) return { primaryPath: compact };
+    if (fs.existsSync(full)) return { primaryPath: full };
+
+    // Fallback to chunked logs written by some Antigravity Desktop 2.x builds
+    for (const sub of ["transcript", "transcript_full"]) {
+      const chunkDir = path.join(logsDir, "chunks", sub);
+      if (fs.existsSync(chunkDir)) {
+        try {
+          const files = fs
+            .readdirSync(chunkDir)
+            .filter((f) => f.endsWith(".jsonl"))
+            .sort()
+            .map((f) => path.join(chunkDir, f));
+          if (files.length > 0) {
+            return { primaryPath: files[files.length - 1], chunkPaths: files };
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return null;
+  }
+
   private findTranscriptFiles(
     rootDir: string,
     maxDepth = 6,
-  ): Array<{ conversationId: string; transcriptPath: string }> {
-    const results: Array<{ conversationId: string; transcriptPath: string }> = [];
+  ): Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }> {
+    const results: Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }> = [];
     if (!fs.existsSync(rootDir)) return results;
 
     const visit = (dir: string, depth: number) => {
@@ -514,11 +665,12 @@ export class BrainWatcher {
         if (!entry.isDirectory()) continue;
         if (entry.name.startsWith(".") && entry.name !== ".system_generated") continue;
         const fullDir = path.join(dir, entry.name);
-        const directTranscript = path.join(fullDir, ".system_generated", "logs", "transcript.jsonl");
-        if (fs.existsSync(directTranscript)) {
+        const logSource = this.resolveConversationLogSource(fullDir);
+        if (logSource) {
           results.push({
             conversationId: entry.name,
-            transcriptPath: directTranscript,
+            transcriptPath: logSource.primaryPath,
+            chunkPaths: logSource.chunkPaths,
           });
           continue;
         }
@@ -543,6 +695,7 @@ export class BrainWatcher {
     const found: Array<{
       conversationId: string;
       transcriptPath: string;
+      chunkPaths?: string[];
       sourceApp: "antigravity" | "antigravity-ide" | "antigravity-cli";
       mtimeMs: number;
       size: number;
@@ -571,20 +724,32 @@ export class BrainWatcher {
       for (const file of files) {
         try {
           const stat = fs.statSync(file.transcriptPath);
+          // Also check conversations/<uuid>.db mtime if present right next to brain/
+          let effectiveMtime = stat.mtimeMs;
+          const siblingDb = path.resolve(candidate.dirPath, "..", "conversations", `${file.conversationId}.db`);
+          if (fs.existsSync(siblingDb)) {
+            try {
+              const dbStat = fs.statSync(siblingDb);
+              if (dbStat.mtimeMs > effectiveMtime) effectiveMtime = dbStat.mtimeMs;
+            } catch {
+              // ignore
+            }
+          }
+
           found.push({
             conversationId: file.conversationId,
             transcriptPath: file.transcriptPath,
+            chunkPaths: file.chunkPaths,
             sourceApp: candidate.sourceApp,
-            mtimeMs: stat.mtimeMs,
+            mtimeMs: effectiveMtime,
             size: stat.size,
           });
         } catch {
-          // File may have been moved or locked briefly on Windows
+          // File locked briefly on Windows
         }
       }
     }
 
-    // Sort newest first and cap to most recent conversations for fast response
     found.sort((a, b) => b.mtimeMs - a.mtimeMs);
     const recent = found.slice(0, RECENT_CONVERSATION_LIMIT);
 
@@ -594,7 +759,6 @@ export class BrainWatcher {
     for (const item of recent) {
       const cached = this.cache.get(item.transcriptPath);
       if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
-        // Re-evaluate recency-based working→idle decay without re-reading disk
         const refreshed = { ...cached.parsed };
         if (
           refreshed.status === "working" &&
@@ -611,7 +775,10 @@ export class BrainWatcher {
       }
 
       try {
-        const rawText = fs.readFileSync(item.transcriptPath, "utf8");
+        const rawText = item.chunkPaths
+          ? item.chunkPaths.map((cp) => fs.readFileSync(cp, "utf8")).join("\n")
+          : fs.readFileSync(item.transcriptPath, "utf8");
+
         const parsed = parseTranscriptContent(
           rawText,
           {
@@ -639,12 +806,77 @@ export class BrainWatcher {
   }
 
   public buildLiveSnapshot(preferences: OfficePreferences): OfficeSnapshot {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const { brainDirs, transcripts } = this.scanLiveTranscripts(preferences);
-    const nowIso = new Date().toISOString();
+    const hookSessions = this.readHookTelemetrySessions(nowMs);
 
-    // Map child subagent metadata from parent transcripts
-    const subagentHintsById = new Map<string, { parentId: string; ref: SubagentRef }>();
+    // 1. Merge real-time Hook Telemetry onto parsed transcripts (or create synthetic live transcripts if JSONL hasn't flushed yet!)
+    const transcriptById = new Map<string, ParsedTranscript>();
     for (const t of transcripts) {
+      transcriptById.set(t.conversationId, { ...t });
+    }
+
+    for (const hs of hookSessions) {
+      const existing = transcriptById.get(hs.conversationId);
+      const hookAction = hs.activeTool
+        ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? undefined)
+        : hs.status === "working"
+          ? "Procesando en vivo..."
+          : "En espera";
+
+      const hookSubs: SubagentRef[] = (hs.spawnedSubagents ?? []).map((s) => {
+        const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
+        return {
+          conversationId: s.tempId,
+          typeName: s.typeName,
+          role: s.role,
+          promptSnippet: truncateText(s.prompt, 110),
+          zone: cl.zone,
+          status: s.status,
+        };
+      });
+
+      if (existing) {
+        if (hs.updatedAtMs >= existing.mtimeMs - 5000) {
+          existing.status = hs.status;
+          if (hs.activeTool) existing.activeTool = hs.activeTool;
+          if (hs.status === "working") existing.currentAction = hookAction;
+          if (hs.error) existing.errorMessage = hs.error;
+          if (hookSubs.length > existing.invokedSubagents.length) {
+            existing.invokedSubagents = hookSubs;
+          }
+        }
+      } else {
+        transcriptById.set(hs.conversationId, {
+          conversationId: hs.conversationId,
+          sourceApp: "antigravity",
+          transcriptPath: hs.transcriptPath || "",
+          mtimeMs: hs.updatedAtMs,
+          fileSize: 0,
+          title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesión ${hs.conversationId.slice(0, 8)}`,
+          summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesión activa capturada por telemetría en vivo.",
+          status: hs.status,
+          activeTool: hs.activeTool,
+          currentAction: hookAction,
+          recentTools: hs.activeTool ? [hs.activeTool] : [],
+          definedSubagents: hs.definedSubagents ?? [],
+          invokedSubagents: hookSubs,
+          errorMessage: hs.error,
+          stepsCount: 1,
+          steps: [],
+          hasHumanTurn: Boolean(hs.lastUserInput),
+          lastUpdatedAt: hs.updatedAt || nowIso,
+          contentSample: hs.lastUserInput || "",
+        });
+      }
+    }
+
+    const mergedTranscripts = Array.from(transcriptById.values());
+
+    // 2. Map child subagent metadata from parent transcripts
+    const subagentHintsById = new Map<string, { parentId: string; ref: SubagentRef }>();
+    for (const t of mergedTranscripts) {
       for (const sub of t.invokedSubagents) {
         if (sub.conversationId) {
           subagentHintsById.set(sub.conversationId, { parentId: t.conversationId, ref: sub });
@@ -652,7 +884,7 @@ export class BrainWatcher {
       }
     }
 
-    // Start with the 7 canonical office desks in idle/standby state
+    // 3. Initialize canonical office desks in idle state
     const deskAssignments = new Map<string, OfficeAgent>();
     for (const desk of DEFAULT_OFFICE_ROSTER) {
       deskAssignments.set(desk.deskId, {
@@ -679,10 +911,10 @@ export class BrainWatcher {
       });
     }
 
-    const overflowAgents: OfficeAgent[] = [];
+    const dynamicAgents: OfficeAgent[] = [];
     const claimedCustomDesks = new Set<string>();
 
-    // Hydrate from real custom agents/*.md files discovered in plugin, workspace, and ~/.gemini/config/agents
+    // Hydrate from custom agents/*.md files
     const customDefs = this.discoverCustomAgentDefinitions();
     for (const def of customDefs) {
       const classified = classifyAgentZone({
@@ -698,7 +930,7 @@ export class BrainWatcher {
       } else if (!claimedCustomDesks.has(`custom-${def.name}`)) {
         claimedCustomDesks.add(`custom-${def.name}`);
         const baseDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
-        overflowAgents.push({
+        dynamicAgents.push({
           id: `custom-${def.name}`,
           deskId: `desk-custom-${def.name}`,
           name: def.name,
@@ -723,10 +955,12 @@ export class BrainWatcher {
       }
     }
 
+    // 4. Bind real conversations + spawn CLONES when multiple chats use the same agent (e.g. 2 Odoo chats!)
     const boundDesks = new Set<string>();
+    const deskCloneCount = new Map<string, number>();
+    const representedChildIds = new Set<string>();
 
-    // Prioritize WORKING and ERROR transcripts first so live agents claim primary desks
-    const prioritized = [...transcripts].sort((a, b) => {
+    const prioritized = [...mergedTranscripts].sort((a, b) => {
       const rank = (s: AgentStatus) => (s === "error" ? 0 : s === "working" ? 1 : 2);
       const diff = rank(a.status) - rank(b.status);
       return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
@@ -734,20 +968,28 @@ export class BrainWatcher {
 
     for (const t of prioritized) {
       const hint = subagentHintsById.get(t.conversationId);
-      const classified = classifyAgentZone({
-        typeName: hint?.ref.typeName,
-        role: hint?.ref.role,
-        title: t.title,
-        activeTool: t.activeTool,
-        recentTools: t.recentTools,
-        contentSample: t.contentSample,
-      });
+      if (hint) representedChildIds.add(t.conversationId);
+
+      // Keep main human-initiated orchestrator conversations on Escritorio Principal unless explicitly a subagent or using specialized domain
+      const isMainOrchestratorChat = t.hasHumanTurn && !hint && t.invokedSubagents.length > 0;
+      const classified = isMainOrchestratorChat
+        ? { zone: "principal" as ZoneId, preferredDeskId: "desk-principal-boss", displayName: "Antigravity", displayRole: "Orquestador Principal" }
+        : classifyAgentZone({
+            typeName: hint?.ref.typeName,
+            role: hint?.ref.role,
+            title: t.title,
+            activeTool: t.activeTool,
+            recentTools: t.recentTools,
+            contentSample: t.contentSample,
+          });
 
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+      const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
+
       const baseAgent: OfficeAgent = {
         id: t.conversationId,
         deskId: targetDesk.deskId,
-        name: classified.displayName || hint?.ref.role || targetDesk.name,
+        name: baseName,
         role: classified.displayRole || hint?.ref.typeName || targetDesk.role,
         zone: classified.zone,
         status: t.status,
@@ -769,18 +1011,134 @@ export class BrainWatcher {
 
       if (!boundDesks.has(targetDesk.deskId)) {
         boundDesks.add(targetDesk.deskId);
+        deskCloneCount.set(targetDesk.deskId, 1);
         deskAssignments.set(targetDesk.deskId, baseAgent);
       } else if (t.status === "working" || t.status === "error") {
-        // Parallel active conversation in the same wing gets an overflow seat
-        overflowAgents.push({
+        // Multi-chat reinforcement! Another active chat is using the same agent/desk simultaneously:
+        // Walk a numbered Reinforcement Clone in through the main entrance door!
+        const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
+        deskCloneCount.set(targetDesk.deskId, nextNum);
+        dynamicAgents.push({
           ...baseAgent,
-          deskId: `${targetDesk.deskId}-extra-${overflowAgents.length + 1}`,
-          name: `${baseAgent.name} #${overflowAgents.length + 2}`,
+          deskId: `${targetDesk.deskId}-clone-${nextNum}-${t.conversationId.slice(0, 6)}`,
+          name: `${baseName} #${nextNum}`,
+          role: `Refuerzo Chat #${nextNum} · ${baseAgent.role}`,
+          isTemporary: true,
+          cloneIndex: nextNum,
+          characterStyle: tempCharacterStyle(nextNum, targetDesk.characterStyle),
         });
       }
     }
 
-    const agents = [...deskAssignments.values(), ...overflowAgents];
+    // 5. Materialize EVERY invoked/temporary subagent (`research`, `self`, `browser`, `odoo-qa-auditor`, etc.)
+    // even if Antigravity did not write a separate child transcript.jsonl folder on disk!
+    let tempVisitorSeed = 0;
+    for (const parent of prioritized) {
+      if (parent.invokedSubagents.length === 0) continue;
+      // Only materialize subagents from recent or currently active parent sessions
+      const isRecentParent = parent.status === "working" || nowMs - parent.mtimeMs < SUBAGENT_TEMP_TTL_MS;
+      if (!isRecentParent) continue;
+
+      for (let idx = 0; idx < parent.invokedSubagents.length; idx++) {
+        const sub = parent.invokedSubagents[idx];
+        if (sub.conversationId && representedChildIds.has(sub.conversationId)) {
+          continue; // Already materialized from its own child transcript
+        }
+
+        const subClassified = classifyAgentZone({
+          typeName: sub.typeName,
+          role: sub.role,
+          contentSample: sub.promptSnippet,
+        });
+        const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === subClassified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+        const isKnownPermanentType = [
+          "analista-en-vivo",
+          "analista_en_vivo",
+          "ejecutor-sandbox",
+          "ejecutor_sandbox",
+          "revisor-tecnico",
+          "revisor_tecnico",
+          "odoo-qa-auditor",
+          "odoo_qa_auditor",
+          "odoo-finanzas",
+          "odoo_finanzas",
+          "generador-imagenes",
+          "generador_imagenes",
+        ].includes(sub.typeName.toLowerCase());
+
+        const subId = sub.conversationId || `temp-${parent.conversationId.slice(0, 8)}-${idx}`;
+
+        // If the matching permanent desk is currently IDLE/unbound and this subagent matches it, wake up that permanent desk!
+        if (!boundDesks.has(targetDesk.deskId) && targetDesk.deskId !== "desk-principal-boss" && (isKnownPermanentType || sub.typeName === "browser")) {
+          boundDesks.add(targetDesk.deskId);
+          deskCloneCount.set(targetDesk.deskId, 1);
+          deskAssignments.set(targetDesk.deskId, {
+            id: subId,
+            deskId: targetDesk.deskId,
+            name: sub.role && sub.role !== sub.typeName ? `${targetDesk.name} (${truncateText(sub.role, 18)})` : targetDesk.name,
+            role: subClassified.displayRole || targetDesk.role,
+            zone: subClassified.zone,
+            status: sub.status,
+            currentAction: sub.promptSnippet || `Subagente ${sub.typeName} trabajando`,
+            activeTool: sub.typeName,
+            conversationId: sub.conversationId ?? parent.conversationId,
+            parentConversationId: parent.conversationId,
+            conversationTitle: `Convocado por: ${parent.title}`,
+            summary: sub.promptSnippet || `Subagente ${sub.typeName} ejecutándose en paralelo.`,
+            subagentsCount: 0,
+            subagents: [],
+            lastUpdatedAt: parent.lastUpdatedAt,
+            sourceApp: parent.sourceApp,
+            errorMessage: null,
+            stepsCount: 1,
+            isSubagent: true,
+            characterStyle: targetDesk.characterStyle,
+          });
+        } else if (sub.status === "working") {
+          // Otherwise (either the desk is already busy in another chat, OR it's an ad-hoc/temporary subagent like `research`, `self`, custom Role):
+          // Spawn a visible Temporary / Visiting Agent that walks in through the office entrance!
+          tempVisitorSeed++;
+          const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
+          deskCloneCount.set(targetDesk.deskId, nextNum);
+
+          const cleanLabel =
+            isKnownPermanentType
+              ? `${subClassified.displayName || sub.typeName} #${nextNum}`
+              : sub.role && sub.role.toLowerCase() !== sub.typeName.toLowerCase()
+                ? `${truncateText(sub.role, 18)} [Temp]`
+                : `${sub.typeName} [Temp #${tempVisitorSeed}]`;
+
+          dynamicAgents.push({
+            id: subId,
+            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${idx}`,
+            name: cleanLabel,
+            role: isKnownPermanentType
+              ? `Refuerzo Paralelo #${nextNum}`
+              : `Subagente Temporal (${sub.typeName})`,
+            zone: subClassified.zone,
+            status: "working",
+            currentAction: sub.promptSnippet || `Ejecutando tarea (${sub.typeName})`,
+            activeTool: sub.typeName,
+            conversationId: sub.conversationId ?? parent.conversationId,
+            parentConversationId: parent.conversationId,
+            conversationTitle: `Subagente temporal de: ${parent.title}`,
+            summary: sub.promptSnippet || `Subagente temporal invocado con TypeName="${sub.typeName}".`,
+            subagentsCount: 0,
+            subagents: [],
+            lastUpdatedAt: parent.lastUpdatedAt,
+            sourceApp: parent.sourceApp,
+            errorMessage: null,
+            stepsCount: 1,
+            isSubagent: true,
+            isTemporary: true,
+            cloneIndex: nextNum,
+            characterStyle: tempCharacterStyle(tempVisitorSeed, targetDesk.characterStyle),
+          });
+        }
+      }
+    }
+
+    const agents = [...deskAssignments.values(), ...dynamicAgents];
 
     const counts = {
       total: agents.length,
@@ -801,7 +1159,7 @@ export class BrainWatcher {
       };
     });
 
-    const recentEvents: OfficeEvent[] = transcripts.slice(0, 8).map((t) => {
+    const recentEvents: OfficeEvent[] = mergedTranscripts.slice(0, 8).map((t) => {
       const classified = classifyAgentZone({
         title: t.title,
         activeTool: t.activeTool,
@@ -821,7 +1179,7 @@ export class BrainWatcher {
     return {
       generatedAt: nowIso,
       dataMode: "live",
-      liveAvailable: transcripts.length > 0 || customDefs.length > 0 || brainDirs.some((d) => d.exists),
+      liveAvailable: mergedTranscripts.length > 0 || customDefs.length > 0 || brainDirs.some((d) => d.exists),
       brainDirs,
       preferences,
       counts,
@@ -836,7 +1194,9 @@ export class BrainWatcher {
     const agent = snapshot.agents.find((a) => a.id === agentId || a.conversationId === agentId || a.deskId === agentId);
     if (!agent) return null;
 
-    const parsed = this.lastParsed.find((t) => t.conversationId === agent.conversationId);
+    const parsed = this.lastParsed.find(
+      (t) => t.conversationId === agent.conversationId || t.conversationId === agent.parentConversationId,
+    );
     const customNames = this.discoverCustomAgentDefinitions().map((d) => d.name);
     const mergedDefined = Array.from(new Set([...(parsed?.definedSubagents ?? []), ...customNames]));
 

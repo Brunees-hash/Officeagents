@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ai-office",
   "displayName": "AI Office",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Live 2D pixel-art Dunder Mifflin control room that visualizes active Antigravity conversations, tools, and custom subagents in real time.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

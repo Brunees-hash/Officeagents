@@ -262,3 +262,123 @@ test("MCP server watches local transcript.jsonl, classifies 4 wings, and exposes
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telemetry work end-to-end", async () => {
+  // 1. Validate hooks.json and telemetry-hook.mjs PreToolUse contract
+  const hooksJson = JSON.parse(fs.readFileSync(path.join(rootDir, "hooks.json"), "utf8"));
+  assert.ok(hooksJson["ai-office-telemetry"].PreToolUse);
+  assert.ok(fs.existsSync(path.join(rootDir, "scripts", "telemetry-hook.mjs")));
+
+  const hookOut = await new Promise((resolve, reject) => {
+    const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    hp.stdout.on("data", (d) => (out += d.toString()));
+    hp.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`hook exit ${code}`))));
+    hp.stdin.write(
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        conversationId: "hook-conv-999",
+        lastUserInput: "Auditar FRUTY-DEV en paralelo",
+        toolCall: {
+          id: "tc1",
+          name: "invoke_subagent",
+          args: {
+            Subagents: [
+              { TypeName: "odoo-qa-auditor", Role: "Auditor Operativo Ventas", Prompt: "Analizar ventas" },
+              { TypeName: "odoo-finanzas", Role: "Auditor Financiero Ventas", Prompt: "Analizar facturas" },
+              { TypeName: "research", Role: "Explorador Temporal", Prompt: "Buscar modelos XML" },
+            ],
+          },
+        },
+      }),
+    );
+    hp.stdin.end();
+  });
+  assert.deepEqual(JSON.parse(hookOut), { decision: "allow" });
+
+  // 2. Verify two simultaneous Odoo Finanzas chats spawn Browser Finanzas + Browser Finanzas #2 clone, AND temporary subagent appears!
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-clones-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const now = new Date().toISOString();
+
+  const chatA = path.join(brainDir, "aaaa1111-1111-1111-1111-111111111111", ".system_generated", "logs");
+  const chatB = path.join(brainDir, "bbbb2222-2222-2222-2222-222222222222", ".system_generated", "logs");
+  fs.mkdirSync(chatA, { recursive: true });
+  fs.mkdirSync(chatB, { recursive: true });
+
+  // Chat A: uses odoo-finanzas
+  fs.writeFileSync(
+    path.join(chatA, "transcript.jsonl"),
+    [
+      JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: now, content: "Revisar finanzas y contabilidad en Odoo Chat 1" }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "RUNNING", created_at: now, tool_calls: [{ name: "browser", args: {} }] }),
+    ].join("\n"),
+  );
+
+  // Chat B: ALSO uses odoo-finanzas at the exact same time in a second chat!
+  fs.writeFileSync(
+    path.join(chatB, "transcript.jsonl"),
+    [
+      JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: now, content: "Conciliar facturas y finanzas en Odoo Chat 2" }),
+      JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "RUNNING", created_at: now, tool_calls: [{ name: "browser", args: {} }] }),
+    ].join("\n"),
+  );
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: { ...process.env, BRAIN_DIR: brainDir },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(t);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  try {
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "clone-test", version: "1.0.0" },
+    });
+    const res = await rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snap = res.result.structuredContent;
+
+    const odooWorking = snap.agents.filter((a) => a.zone === "odoo" && a.status === "working");
+    assert.ok(odooWorking.length >= 2, `Expected >=2 simultaneous working Odoo agents, got ${odooWorking.length}`);
+    assert.ok(
+      snap.agents.some((a) => a.isTemporary === true),
+      "Expected at least one temporary/reinforcement clone agent materialized in the office",
+    );
+  } finally {
+    proc.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+

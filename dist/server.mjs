@@ -28994,8 +28994,9 @@ function formatToolActionSpanish(toolName, args) {
 }
 
 // src/server/brain-watcher.ts
-var ACTIVE_RECENCY_MS = 45e3;
-var RECENT_CONVERSATION_LIMIT = 24;
+var ACTIVE_RECENCY_MS = 18e4;
+var SUBAGENT_TEMP_TTL_MS = 24e4;
+var RECENT_CONVERSATION_LIMIT = 36;
 function stripEnvelopeTags(raw) {
   if (!raw) return "";
   const reqMatch = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
@@ -29027,6 +29028,16 @@ function truncateText(text, maxLen) {
   if (oneLine.length <= maxLen) return oneLine;
   return `${oneLine.slice(0, maxLen - 1)}\u2026`;
 }
+var TEMP_SHIRT_PALETTE = ["#dbeafe", "#fef3c7", "#dcfce7", "#fce7f3", "#e0e7ff", "#ffedd5"];
+function tempCharacterStyle(seed, fallback) {
+  return {
+    shirt: TEMP_SHIRT_PALETTE[seed % TEMP_SHIRT_PALETTE.length],
+    hair: fallback.hair,
+    skin: fallback.skin,
+    tie: fallback.tie ?? "#1d4ed8",
+    accessory: "badge"
+  };
+}
 function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   const sanitized = rawText.replace(/\u0000/g, "");
   const lines = sanitized.split(/\r?\n/);
@@ -29038,9 +29049,12 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   let errorMessage = null;
   let hasHumanTurn = false;
   let lastCreatedAt = new Date(meta.mtimeMs).toISOString();
+  let lastPlannerHadToolCalls = false;
+  let waitingOnSubagents = false;
   const recentTools = [];
   const definedSubagents = /* @__PURE__ */ new Set();
   const invokedSubagents = [];
+  const completedSubagentIds = /* @__PURE__ */ new Set();
   const steps = [];
   const contentParts = [];
   for (let i = 0; i < lines.length; i++) {
@@ -29066,11 +29080,18 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
         if (!title) title = truncateText(cleaned, 72);
         contentParts.push(cleaned.slice(0, 240));
       }
-    } else if (cleaned && contentParts.length < 6) {
-      contentParts.push(cleaned.slice(0, 160));
+    } else if (cleaned && contentParts.length < 8) {
+      contentParts.push(cleaned.slice(0, 180));
+    }
+    if (type === "SYSTEM_MESSAGE" && /sender=([0-9a-f-]{16,64})/i.test(text)) {
+      const m2 = text.match(/sender=([0-9a-f-]{16,64})/i);
+      if (m2) completedSubagentIds.add(m2[1].toLowerCase());
     }
     const toolCalls = Array.isArray(record2.tool_calls) ? record2.tool_calls : [];
     const stepToolNames = [];
+    if (type === "PLANNER_RESPONSE") {
+      lastPlannerHadToolCalls = toolCalls.length > 0;
+    }
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
       stepToolNames.push(tc.name);
@@ -29081,6 +29102,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
         definedSubagents.add(tc.args.name);
       }
       if (tc.name === "invoke_subagent" && tc.args && Array.isArray(tc.args.Subagents)) {
+        waitingOnSubagents = true;
         for (const sub of tc.args.Subagents) {
           if (!sub || typeof sub !== "object") continue;
           const subObj = sub;
@@ -29097,18 +29119,20 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
             role,
             promptSnippet: truncateText(prompt, 110),
             zone: classified.zone,
-            status: status === "RUNNING" ? "working" : "idle"
+            status: "working"
           });
         }
       }
     }
-    if (cleaned && invokedSubagents.length > 0 && /conversation[_-]?id/i.test(cleaned)) {
-      const uuidMatches = cleaned.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
-      if (uuidMatches) {
-        let uIdx = 0;
-        for (const sub of invokedSubagents) {
-          if (!sub.conversationId && uIdx < uuidMatches.length) {
-            sub.conversationId = uuidMatches[uIdx++];
+    if (cleaned && invokedSubagents.length > 0 && /conversationId/i.test(cleaned)) {
+      const idMatches = cleaned.match(/"conversationId"\s*:\s*"([^"]+)"/gi);
+      if (idMatches) {
+        let uIdx = Math.max(0, invokedSubagents.length - idMatches.length);
+        for (const rawMatch of idMatches) {
+          const val = rawMatch.replace(/"conversationId"\s*:\s*"/i, "").replace(/"$/, "");
+          if (val && uIdx < invokedSubagents.length) {
+            invokedSubagents[uIdx].conversationId = val;
+            uIdx++;
           }
         }
       }
@@ -29121,6 +29145,9 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     }
     if (type === "PLANNER_RESPONSE" && cleaned) {
       latestSummary = truncateText(cleaned, 180);
+      if (toolCalls.length === 0 && completedSubagentIds.size >= invokedSubagents.length) {
+        waitingOnSubagents = false;
+      }
     }
     steps.push({
       stepIndex: typeof record2.step_index === "number" ? record2.step_index : steps.length,
@@ -29134,22 +29161,32 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     });
   }
   const ageMs = Math.max(0, nowMs - meta.mtimeMs);
+  for (const sub of invokedSubagents) {
+    const isCompleted = sub.conversationId && completedSubagentIds.has(sub.conversationId.toLowerCase());
+    if (isCompleted || ageMs > SUBAGENT_TEMP_TTL_MS) {
+      sub.status = "idle";
+    } else {
+      sub.status = "working";
+    }
+  }
+  const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
   const lastStep = steps[steps.length - 1];
   let computedStatus = "idle";
   if (errorMessage && lastStep?.isError) {
     computedStatus = "error";
     currentAction = `Alerta: ${truncateText(errorMessage, 48)}`;
-  } else if (lastStatusRaw === "RUNNING" || lastStep && lastStep.status === "RUNNING") {
+  } else if (lastStatusRaw === "RUNNING" || lastStep?.status === "RUNNING" || anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS || ageMs < ACTIVE_RECENCY_MS && lastStep && (lastPlannerHadToolCalls || waitingOnSubagents || lastStep.type !== "PLANNER_RESPONSE")) {
     computedStatus = "working";
-  } else if (ageMs < ACTIVE_RECENCY_MS && lastStep && (lastStep.toolNames.length > 0 || lastStep.type === "USER_INPUT")) {
-    computedStatus = "working";
+    if (!activeTool && lastStep?.type === "USER_INPUT") {
+      currentAction = "Analizando instrucci\xF3n...";
+    }
   } else {
     computedStatus = "idle";
     currentAction = activeTool ? `En espera \xB7 \xFAltimo: ${activeTool}` : "Tomando caf\xE9 \xB7 en espera";
   }
   return {
     conversationId: meta.conversationId,
-    sourceApp: meta.sourceApp,
+    sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
     transcriptPath: meta.transcriptPath,
     mtimeMs: meta.mtimeMs,
     fileSize: meta.fileSize,
@@ -29223,6 +29260,32 @@ var BrainWatcher = class {
       }
     }
     return dirs;
+  }
+  readHookTelemetrySessions(nowMs = Date.now()) {
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    const byConv = /* @__PURE__ */ new Map();
+    for (const home of homes) {
+      const file2 = path.join(home, ".gemini", "ai-office-telemetry", "live-sessions.json");
+      if (!fs.existsSync(file2)) continue;
+      try {
+        const raw = JSON.parse(fs.readFileSync(file2, "utf8"));
+        if (!raw?.sessions) continue;
+        for (const sess of Object.values(raw.sessions)) {
+          if (!sess?.conversationId) continue;
+          const age = nowMs - (sess.updatedAtMs || 0);
+          const normalized = {
+            ...sess,
+            status: sess.status === "working" && age > SUBAGENT_TEMP_TTL_MS ? "idle" : sess.status
+          };
+          const prev = byConv.get(sess.conversationId);
+          if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
+            byConv.set(sess.conversationId, normalized);
+          }
+        }
+      } catch {
+      }
+    }
+    return Array.from(byConv.values());
   }
   discoverCustomAgentDefinitions() {
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
@@ -29320,6 +29383,40 @@ var BrainWatcher = class {
     this.watchers = [];
     this.watchedPaths.clear();
   }
+  /**
+   * Resolves the freshest transcript source inside a conversation folder:
+   * supports transcript.jsonl, transcript_full.jsonl, and logs/chunks/transcript/*.jsonl
+   */
+  resolveConversationLogSource(convDir) {
+    const logsDir = path.join(convDir, ".system_generated", "logs");
+    if (!fs.existsSync(logsDir)) return null;
+    const compact = path.join(logsDir, "transcript.jsonl");
+    const full = path.join(logsDir, "transcript_full.jsonl");
+    if (fs.existsSync(compact) && fs.existsSync(full)) {
+      try {
+        const cStat = fs.statSync(compact);
+        const fStat = fs.statSync(full);
+        return { primaryPath: fStat.mtimeMs > cStat.mtimeMs ? full : compact };
+      } catch {
+        return { primaryPath: compact };
+      }
+    }
+    if (fs.existsSync(compact)) return { primaryPath: compact };
+    if (fs.existsSync(full)) return { primaryPath: full };
+    for (const sub of ["transcript", "transcript_full"]) {
+      const chunkDir = path.join(logsDir, "chunks", sub);
+      if (fs.existsSync(chunkDir)) {
+        try {
+          const files = fs.readdirSync(chunkDir).filter((f2) => f2.endsWith(".jsonl")).sort().map((f2) => path.join(chunkDir, f2));
+          if (files.length > 0) {
+            return { primaryPath: files[files.length - 1], chunkPaths: files };
+          }
+        } catch {
+        }
+      }
+    }
+    return null;
+  }
   findTranscriptFiles(rootDir, maxDepth = 6) {
     const results = [];
     if (!fs.existsSync(rootDir)) return results;
@@ -29335,11 +29432,12 @@ var BrainWatcher = class {
         if (!entry.isDirectory()) continue;
         if (entry.name.startsWith(".") && entry.name !== ".system_generated") continue;
         const fullDir = path.join(dir, entry.name);
-        const directTranscript = path.join(fullDir, ".system_generated", "logs", "transcript.jsonl");
-        if (fs.existsSync(directTranscript)) {
+        const logSource = this.resolveConversationLogSource(fullDir);
+        if (logSource) {
           results.push({
             conversationId: entry.name,
-            transcriptPath: directTranscript
+            transcriptPath: logSource.primaryPath,
+            chunkPaths: logSource.chunkPaths
           });
           continue;
         }
@@ -29377,11 +29475,21 @@ var BrainWatcher = class {
       for (const file2 of files) {
         try {
           const stat = fs.statSync(file2.transcriptPath);
+          let effectiveMtime = stat.mtimeMs;
+          const siblingDb = path.resolve(candidate.dirPath, "..", "conversations", `${file2.conversationId}.db`);
+          if (fs.existsSync(siblingDb)) {
+            try {
+              const dbStat = fs.statSync(siblingDb);
+              if (dbStat.mtimeMs > effectiveMtime) effectiveMtime = dbStat.mtimeMs;
+            } catch {
+            }
+          }
           found.push({
             conversationId: file2.conversationId,
             transcriptPath: file2.transcriptPath,
+            chunkPaths: file2.chunkPaths,
             sourceApp: candidate.sourceApp,
-            mtimeMs: stat.mtimeMs,
+            mtimeMs: effectiveMtime,
             size: stat.size
           });
         } catch {
@@ -29404,7 +29512,7 @@ var BrainWatcher = class {
         continue;
       }
       try {
-        const rawText = fs.readFileSync(item.transcriptPath, "utf8");
+        const rawText = item.chunkPaths ? item.chunkPaths.map((cp) => fs.readFileSync(cp, "utf8")).join("\n") : fs.readFileSync(item.transcriptPath, "utf8");
         const parsed = parseTranscriptContent(
           rawText,
           {
@@ -29429,10 +29537,65 @@ var BrainWatcher = class {
     return { brainDirs, transcripts: parsedList };
   }
   buildLiveSnapshot(preferences) {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const { brainDirs, transcripts } = this.scanLiveTranscripts(preferences);
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const subagentHintsById = /* @__PURE__ */ new Map();
+    const hookSessions = this.readHookTelemetrySessions(nowMs);
+    const transcriptById = /* @__PURE__ */ new Map();
     for (const t of transcripts) {
+      transcriptById.set(t.conversationId, { ...t });
+    }
+    for (const hs of hookSessions) {
+      const existing = transcriptById.get(hs.conversationId);
+      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? void 0) : hs.status === "working" ? "Procesando en vivo..." : "En espera";
+      const hookSubs = (hs.spawnedSubagents ?? []).map((s) => {
+        const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
+        return {
+          conversationId: s.tempId,
+          typeName: s.typeName,
+          role: s.role,
+          promptSnippet: truncateText(s.prompt, 110),
+          zone: cl.zone,
+          status: s.status
+        };
+      });
+      if (existing) {
+        if (hs.updatedAtMs >= existing.mtimeMs - 5e3) {
+          existing.status = hs.status;
+          if (hs.activeTool) existing.activeTool = hs.activeTool;
+          if (hs.status === "working") existing.currentAction = hookAction;
+          if (hs.error) existing.errorMessage = hs.error;
+          if (hookSubs.length > existing.invokedSubagents.length) {
+            existing.invokedSubagents = hookSubs;
+          }
+        }
+      } else {
+        transcriptById.set(hs.conversationId, {
+          conversationId: hs.conversationId,
+          sourceApp: "antigravity",
+          transcriptPath: hs.transcriptPath || "",
+          mtimeMs: hs.updatedAtMs,
+          fileSize: 0,
+          title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesi\xF3n ${hs.conversationId.slice(0, 8)}`,
+          summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesi\xF3n activa capturada por telemetr\xEDa en vivo.",
+          status: hs.status,
+          activeTool: hs.activeTool,
+          currentAction: hookAction,
+          recentTools: hs.activeTool ? [hs.activeTool] : [],
+          definedSubagents: hs.definedSubagents ?? [],
+          invokedSubagents: hookSubs,
+          errorMessage: hs.error,
+          stepsCount: 1,
+          steps: [],
+          hasHumanTurn: Boolean(hs.lastUserInput),
+          lastUpdatedAt: hs.updatedAt || nowIso,
+          contentSample: hs.lastUserInput || ""
+        });
+      }
+    }
+    const mergedTranscripts = Array.from(transcriptById.values());
+    const subagentHintsById = /* @__PURE__ */ new Map();
+    for (const t of mergedTranscripts) {
       for (const sub of t.invokedSubagents) {
         if (sub.conversationId) {
           subagentHintsById.set(sub.conversationId, { parentId: t.conversationId, ref: sub });
@@ -29464,7 +29627,7 @@ var BrainWatcher = class {
         characterStyle: desk.characterStyle
       });
     }
-    const overflowAgents = [];
+    const dynamicAgents = [];
     const claimedCustomDesks = /* @__PURE__ */ new Set();
     const customDefs = this.discoverCustomAgentDefinitions();
     for (const def of customDefs) {
@@ -29481,7 +29644,7 @@ var BrainWatcher = class {
       } else if (!claimedCustomDesks.has(`custom-${def.name}`)) {
         claimedCustomDesks.add(`custom-${def.name}`);
         const baseDesk = DEFAULT_OFFICE_ROSTER.find((d2) => d2.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
-        overflowAgents.push({
+        dynamicAgents.push({
           id: `custom-${def.name}`,
           deskId: `desk-custom-${def.name}`,
           name: def.name,
@@ -29506,14 +29669,18 @@ var BrainWatcher = class {
       }
     }
     const boundDesks = /* @__PURE__ */ new Set();
-    const prioritized = [...transcripts].sort((a, b) => {
+    const deskCloneCount = /* @__PURE__ */ new Map();
+    const representedChildIds = /* @__PURE__ */ new Set();
+    const prioritized = [...mergedTranscripts].sort((a, b) => {
       const rank = (s) => s === "error" ? 0 : s === "working" ? 1 : 2;
       const diff = rank(a.status) - rank(b.status);
       return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
     });
     for (const t of prioritized) {
       const hint = subagentHintsById.get(t.conversationId);
-      const classified = classifyAgentZone({
+      if (hint) representedChildIds.add(t.conversationId);
+      const isMainOrchestratorChat = t.hasHumanTurn && !hint && t.invokedSubagents.length > 0;
+      const classified = isMainOrchestratorChat ? { zone: "principal", preferredDeskId: "desk-principal-boss", displayName: "Antigravity", displayRole: "Orquestador Principal" } : classifyAgentZone({
         typeName: hint?.ref.typeName,
         role: hint?.ref.role,
         title: t.title,
@@ -29522,10 +29689,11 @@ var BrainWatcher = class {
         contentSample: t.contentSample
       });
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d2) => d2.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+      const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
       const baseAgent = {
         id: t.conversationId,
         deskId: targetDesk.deskId,
-        name: classified.displayName || hint?.ref.role || targetDesk.name,
+        name: baseName,
         role: classified.displayRole || hint?.ref.typeName || targetDesk.role,
         zone: classified.zone,
         status: t.status,
@@ -29546,16 +29714,111 @@ var BrainWatcher = class {
       };
       if (!boundDesks.has(targetDesk.deskId)) {
         boundDesks.add(targetDesk.deskId);
+        deskCloneCount.set(targetDesk.deskId, 1);
         deskAssignments.set(targetDesk.deskId, baseAgent);
       } else if (t.status === "working" || t.status === "error") {
-        overflowAgents.push({
+        const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
+        deskCloneCount.set(targetDesk.deskId, nextNum);
+        dynamicAgents.push({
           ...baseAgent,
-          deskId: `${targetDesk.deskId}-extra-${overflowAgents.length + 1}`,
-          name: `${baseAgent.name} #${overflowAgents.length + 2}`
+          deskId: `${targetDesk.deskId}-clone-${nextNum}-${t.conversationId.slice(0, 6)}`,
+          name: `${baseName} #${nextNum}`,
+          role: `Refuerzo Chat #${nextNum} \xB7 ${baseAgent.role}`,
+          isTemporary: true,
+          cloneIndex: nextNum,
+          characterStyle: tempCharacterStyle(nextNum, targetDesk.characterStyle)
         });
       }
     }
-    const agents = [...deskAssignments.values(), ...overflowAgents];
+    let tempVisitorSeed = 0;
+    for (const parent of prioritized) {
+      if (parent.invokedSubagents.length === 0) continue;
+      const isRecentParent = parent.status === "working" || nowMs - parent.mtimeMs < SUBAGENT_TEMP_TTL_MS;
+      if (!isRecentParent) continue;
+      for (let idx = 0; idx < parent.invokedSubagents.length; idx++) {
+        const sub = parent.invokedSubagents[idx];
+        if (sub.conversationId && representedChildIds.has(sub.conversationId)) {
+          continue;
+        }
+        const subClassified = classifyAgentZone({
+          typeName: sub.typeName,
+          role: sub.role,
+          contentSample: sub.promptSnippet
+        });
+        const targetDesk = DEFAULT_OFFICE_ROSTER.find((d2) => d2.deskId === subClassified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+        const isKnownPermanentType = [
+          "analista-en-vivo",
+          "analista_en_vivo",
+          "ejecutor-sandbox",
+          "ejecutor_sandbox",
+          "revisor-tecnico",
+          "revisor_tecnico",
+          "odoo-qa-auditor",
+          "odoo_qa_auditor",
+          "odoo-finanzas",
+          "odoo_finanzas",
+          "generador-imagenes",
+          "generador_imagenes"
+        ].includes(sub.typeName.toLowerCase());
+        const subId = sub.conversationId || `temp-${parent.conversationId.slice(0, 8)}-${idx}`;
+        if (!boundDesks.has(targetDesk.deskId) && targetDesk.deskId !== "desk-principal-boss" && (isKnownPermanentType || sub.typeName === "browser")) {
+          boundDesks.add(targetDesk.deskId);
+          deskCloneCount.set(targetDesk.deskId, 1);
+          deskAssignments.set(targetDesk.deskId, {
+            id: subId,
+            deskId: targetDesk.deskId,
+            name: sub.role && sub.role !== sub.typeName ? `${targetDesk.name} (${truncateText(sub.role, 18)})` : targetDesk.name,
+            role: subClassified.displayRole || targetDesk.role,
+            zone: subClassified.zone,
+            status: sub.status,
+            currentAction: sub.promptSnippet || `Subagente ${sub.typeName} trabajando`,
+            activeTool: sub.typeName,
+            conversationId: sub.conversationId ?? parent.conversationId,
+            parentConversationId: parent.conversationId,
+            conversationTitle: `Convocado por: ${parent.title}`,
+            summary: sub.promptSnippet || `Subagente ${sub.typeName} ejecut\xE1ndose en paralelo.`,
+            subagentsCount: 0,
+            subagents: [],
+            lastUpdatedAt: parent.lastUpdatedAt,
+            sourceApp: parent.sourceApp,
+            errorMessage: null,
+            stepsCount: 1,
+            isSubagent: true,
+            characterStyle: targetDesk.characterStyle
+          });
+        } else if (sub.status === "working") {
+          tempVisitorSeed++;
+          const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
+          deskCloneCount.set(targetDesk.deskId, nextNum);
+          const cleanLabel = isKnownPermanentType ? `${subClassified.displayName || sub.typeName} #${nextNum}` : sub.role && sub.role.toLowerCase() !== sub.typeName.toLowerCase() ? `${truncateText(sub.role, 18)} [Temp]` : `${sub.typeName} [Temp #${tempVisitorSeed}]`;
+          dynamicAgents.push({
+            id: subId,
+            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${idx}`,
+            name: cleanLabel,
+            role: isKnownPermanentType ? `Refuerzo Paralelo #${nextNum}` : `Subagente Temporal (${sub.typeName})`,
+            zone: subClassified.zone,
+            status: "working",
+            currentAction: sub.promptSnippet || `Ejecutando tarea (${sub.typeName})`,
+            activeTool: sub.typeName,
+            conversationId: sub.conversationId ?? parent.conversationId,
+            parentConversationId: parent.conversationId,
+            conversationTitle: `Subagente temporal de: ${parent.title}`,
+            summary: sub.promptSnippet || `Subagente temporal invocado con TypeName="${sub.typeName}".`,
+            subagentsCount: 0,
+            subagents: [],
+            lastUpdatedAt: parent.lastUpdatedAt,
+            sourceApp: parent.sourceApp,
+            errorMessage: null,
+            stepsCount: 1,
+            isSubagent: true,
+            isTemporary: true,
+            cloneIndex: nextNum,
+            characterStyle: tempCharacterStyle(tempVisitorSeed, targetDesk.characterStyle)
+          });
+        }
+      }
+    }
+    const agents = [...deskAssignments.values(), ...dynamicAgents];
     const counts = {
       total: agents.length,
       working: agents.filter((a) => a.status === "working").length,
@@ -29573,7 +29836,7 @@ var BrainWatcher = class {
         error: inZone.filter((a) => a.status === "error").length
       };
     });
-    const recentEvents = transcripts.slice(0, 8).map((t) => {
+    const recentEvents = mergedTranscripts.slice(0, 8).map((t) => {
       const classified = classifyAgentZone({
         title: t.title,
         activeTool: t.activeTool,
@@ -29592,7 +29855,7 @@ var BrainWatcher = class {
     return {
       generatedAt: nowIso,
       dataMode: "live",
-      liveAvailable: transcripts.length > 0 || customDefs.length > 0 || brainDirs.some((d2) => d2.exists),
+      liveAvailable: mergedTranscripts.length > 0 || customDefs.length > 0 || brainDirs.some((d2) => d2.exists),
       brainDirs,
       preferences,
       counts,
@@ -29605,7 +29868,9 @@ var BrainWatcher = class {
     const snapshot = this.buildLiveSnapshot(preferences);
     const agent = snapshot.agents.find((a) => a.id === agentId || a.conversationId === agentId || a.deskId === agentId);
     if (!agent) return null;
-    const parsed = this.lastParsed.find((t) => t.conversationId === agent.conversationId);
+    const parsed = this.lastParsed.find(
+      (t) => t.conversationId === agent.conversationId || t.conversationId === agent.parentConversationId
+    );
     const customNames = this.discoverCustomAgentDefinitions().map((d2) => d2.name);
     const mergedDefined = Array.from(/* @__PURE__ */ new Set([...parsed?.definedSubagents ?? [], ...customNames]));
     return {

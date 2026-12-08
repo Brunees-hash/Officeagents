@@ -107,11 +107,21 @@ export const OFFICE_POIS: Record<string, GridPoint> = {
   confBot2: { tx: 18, ty: 7, facing: "up" },
   confBot3: { tx: 20, ty: 7, facing: "up" },
 
-  // Department errand spots
+  // Main Entrance Door (for Reinforcement Clones & Temporary Subagents arriving!)
+  mainEntranceDoor: { tx: 1, ty: 13, facing: "right" },
+
+  // Department errand & hot-desk spots for parallel clones / temporary subagents
   ciscoRack: { tx: 22, ty: 13, facing: "up" },
+  ciscoHotDesk1: { tx: 18, ty: 16, facing: "up" },
+  ciscoHotDesk2: { tx: 20, ty: 16, facing: "up" },
+  ciscoHotDesk3: { tx: 13, ty: 14, facing: "right" },
   odooCabinets: { tx: 37, ty: 13, facing: "up" },
+  odooHotDesk1: { tx: 28, ty: 15, facing: "down" },
+  odooHotDesk2: { tx: 32, ty: 13, facing: "down" },
+  odooHotDesk3: { tx: 33, ty: 16, facing: "up" },
   creativeEasel: { tx: 11, ty: 21, facing: "up" },
   creativePlotter: { tx: 4, ty: 21, facing: "up" },
+  creativeHotDesk1: { tx: 9, ty: 21, facing: "down" },
   hallwayChatA: { tx: 22, ty: 19, facing: "right" },
   hallwayChatB: { tx: 24, ty: 19, facing: "left" },
 };

@@ -178,12 +178,12 @@ export class PixelOfficeSimulation {
   private getDeskSeat(deskId: string, zone: ZoneId, indexHint: number): GridPoint {
     const direct = DESK_STATIONS[deskId];
     if (direct) return direct.seat;
-    // Overflow agent seat fallback near their wing
+    // Hot-desks for parallel clones & temporary subagents in each wing
     const fallbacks: Record<ZoneId, GridPoint[]> = {
-      principal: [OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight],
-      cisco: [OFFICE_POIS.ciscoRack, { tx: 18, ty: 16, facing: "up" }],
-      odoo: [OFFICE_POIS.odooCabinets, { tx: 32, ty: 15, facing: "up" }],
-      creativo: [OFFICE_POIS.creativeEasel, OFFICE_POIS.creativePlotter],
+      principal: [OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight, OFFICE_POIS.confTop1],
+      cisco: [OFFICE_POIS.ciscoHotDesk1, OFFICE_POIS.ciscoHotDesk2, OFFICE_POIS.ciscoHotDesk3, OFFICE_POIS.ciscoRack],
+      odoo: [OFFICE_POIS.odooHotDesk1, OFFICE_POIS.odooHotDesk2, OFFICE_POIS.odooHotDesk3, OFFICE_POIS.odooCabinets],
+      creativo: [OFFICE_POIS.creativeHotDesk1, OFFICE_POIS.creativeEasel, OFFICE_POIS.creativePlotter],
     };
     const pool = fallbacks[zone];
     return pool[indexHint % pool.length];
@@ -206,7 +206,6 @@ export class PixelOfficeSimulation {
     const seenKeys = new Set<string>();
 
     snapshot.agents.forEach((agent, idx) => {
-      // Key by deskId so the physical employee persists smoothly even when conversationId changes
       const actorKey = agent.deskId || agent.id;
       seenKeys.add(actorKey);
 
@@ -214,14 +213,18 @@ export class PixelOfficeSimulation {
       let actor = this.actors.get(actorKey);
 
       if (!actor) {
-        // Spawn some agents mid-errand so the office is bustling with movement from second 0!
-        const walkInFromBriefing = agent.status === "working" && (idx === 1 || idx === 3);
-        const walkToCoffeeNow = agent.status === "idle";
-        const spawnTile = walkInFromBriefing
-          ? idx === 1
-            ? OFFICE_POIS.bossGuestRight
-            : OFFICE_POIS.copier
-          : seat;
+        // Temporary subagents & multi-chat reinforcement clones enter directly through the Dunder Mifflin main door!
+        const isArrivingReinforcement = Boolean(agent.isTemporary);
+        const walkInFromBriefing = !isArrivingReinforcement && agent.status === "working" && (idx === 1 || idx === 3);
+        const walkToCoffeeNow = !isArrivingReinforcement && agent.status === "idle";
+
+        const spawnTile = isArrivingReinforcement
+          ? OFFICE_POIS.mainEntranceDoor
+          : walkInFromBriefing
+            ? idx === 1
+              ? OFFICE_POIS.bossGuestRight
+              : OFFICE_POIS.copier
+            : seat;
         const pos = tileCenterPx(spawnTile.tx, spawnTile.ty);
 
         actor = {
@@ -236,26 +239,30 @@ export class PixelOfficeSimulation {
           facing: spawnTile.facing ?? "down",
           targetFacing: spawnTile.facing ?? "down",
           path: [],
-          speedPx: 58,
+          speedPx: isArrivingReinforcement ? 74 : 58,
           routine:
             agent.status === "error"
               ? "error_panic"
-              : walkInFromBriefing
+              : isArrivingReinforcement || walkInFromBriefing
                 ? "walking_to_desk_task"
                 : agent.status === "working"
                   ? "at_desk_working"
                   : "at_desk_idle",
           routineTimer: 1.5 + (idx * 1.4) % 5,
-          heldItem: walkInFromBriefing ? "folder" : "none",
+          heldItem: isArrivingReinforcement || walkInFromBriefing ? "folder" : "none",
           reaction:
             agent.status === "error"
               ? "🚨 ¡Error!"
-              : walkInFromBriefing
-                ? "📋 ¡Llevando tarea!"
-                : walkToCoffeeNow
-                  ? "☕ Voy por café"
-                  : "⚡ Trabajando",
-          reactionTimer: 3.2,
+              : isArrivingReinforcement
+                ? agent.cloneIndex && agent.cloneIndex > 1
+                  ? `🚪 ¡Refuerzo #${agent.cloneIndex} llegó!`
+                  : "🚪 ¡Subagente temporal!"
+                : walkInFromBriefing
+                  ? "📋 ¡Llevando tarea!"
+                  : walkToCoffeeNow
+                    ? "☕ Voy por café"
+                    : "⚡ Trabajando",
+          reactionTimer: 3.8,
           overrideStatus: null,
           overrideAction: null,
           overrideTimer: 0,
@@ -264,8 +271,8 @@ export class PixelOfficeSimulation {
         };
         this.actors.set(actorKey, actor);
 
-        if (walkInFromBriefing) {
-          this.navigateActorTo(actor, seat, 64);
+        if (isArrivingReinforcement || walkInFromBriefing) {
+          this.navigateActorTo(actor, seat, isArrivingReinforcement ? 74 : 64);
         } else if (walkToCoffeeNow) {
           this.startCoffeeRun(actor);
         }
@@ -276,13 +283,11 @@ export class PixelOfficeSimulation {
       actor.agent = agent;
       actor.appearance = getPixelAppearance(agent.deskId, agent.characterStyle);
 
-      // Detect real state transitions from transcript.jsonl or Demo Simulator!
       const prevStatus = actor.lastServerStatus;
       const prevAction = actor.lastServerAction;
       actor.lastServerStatus = agent.status;
       actor.lastServerAction = agent.currentAction;
 
-      // Don't interrupt an active manual user command override unless override expired
       if (actor.overrideTimer > 0) return;
 
       if (agent.status === "error" && prevStatus !== "error") {
@@ -292,15 +297,28 @@ export class PixelOfficeSimulation {
       } else if (agent.status === "working" && agent.currentAction !== prevAction) {
         this.setReaction(actor, "⚡ " + (agent.activeTool || "Ejecutando"), 2.4);
       } else if (agent.status === "idle" && prevStatus === "working") {
-        // Just finished a task! Celebrate and head for a well-earned coffee!
         this.setReaction(actor, "✅ ¡Tarea lista! Voy por café", 3.5);
         this.startCoffeeRun(actor);
       }
     });
 
-    for (const key of this.actors.keys()) {
+    // For temporary/clone actors that finished and disappeared from snapshot, walk them out the main entrance door before deleting!
+    for (const [key, actor] of this.actors.entries()) {
       if (!seenKeys.has(key)) {
-        this.actors.delete(key);
+        if (actor.agent.isTemporary && key !== "__exiting__" && !key.endsWith("::exit")) {
+          this.actors.delete(key);
+          const exitKey = `${key}::exit`;
+          actor.deskId = exitKey;
+          actor.heldItem = "none";
+          this.setReaction(actor, "👋 ¡Misión cumplida!", 3.2);
+          this.navigateActorTo(actor, OFFICE_POIS.mainEntranceDoor, 68);
+          this.actors.set(exitKey, actor);
+          window.setTimeout(() => {
+            this.actors.delete(exitKey);
+          }, 4200);
+        } else if (!key.endsWith("::exit")) {
+          this.actors.delete(key);
+        }
       }
     }
   }
@@ -423,6 +441,83 @@ export class PixelOfficeSimulation {
     target.overrideAction = "Alerta: conflicto VLAN 40 en router";
     target.overrideTimer = 12;
     this.sendActorToError(target);
+  }
+
+  /**
+   * Spawns a new visual reinforcement / temporary subagent walking in through the main entrance door
+   * to a hot-desk in the target wing (useful both when user clicks "+ Convocar" and to preview multi-chat clones!).
+   */
+  public spawnVisualReinforcement(params: {
+    name: string;
+    role: string;
+    zone: ZoneId;
+    taskText: string;
+  }): void {
+    const existingInZone = Array.from(this.actors.values()).filter((a) => a.agent.zone === params.zone);
+    const cloneNum = existingInZone.length + 1;
+    const tempKey = `desk-summoned-${params.zone}-${Date.now().toString(36)}`;
+    const spawnTile = OFFICE_POIS.mainEntranceDoor;
+    const pos = tileCenterPx(spawnTile.tx, spawnTile.ty);
+    const seat = this.getDeskSeat(tempKey, params.zone, cloneNum);
+
+    const syntheticAgent: OfficeAgent = {
+      id: tempKey,
+      deskId: tempKey,
+      name: `${params.name} #${cloneNum}`,
+      role: params.role,
+      zone: params.zone,
+      status: "working",
+      currentAction: params.taskText,
+      activeTool: "invoke_subagent",
+      conversationId: tempKey,
+      parentConversationId: null,
+      conversationTitle: params.taskText,
+      summary: `Agente convocado desde AI Office (${params.role}).`,
+      subagentsCount: 0,
+      subagents: [],
+      lastUpdatedAt: new Date().toISOString(),
+      sourceApp: "antigravity",
+      errorMessage: null,
+      stepsCount: 1,
+      isSubagent: true,
+      isTemporary: true,
+      cloneIndex: cloneNum,
+      characterStyle: {
+        shirt: ["#dbeafe", "#fef3c7", "#dcfce7", "#fce7f3"][cloneNum % 4],
+        hair: "#27272a",
+        skin: "#f2c6a0",
+        tie: "#1d4ed8",
+        accessory: "badge",
+      },
+    };
+
+    const actor: SimActor = {
+      id: tempKey,
+      deskId: tempKey,
+      agent: syntheticAgent,
+      appearance: getPixelAppearance(tempKey, syntheticAgent.characterStyle),
+      x: pos.x,
+      y: pos.y,
+      tx: spawnTile.tx,
+      ty: spawnTile.ty,
+      facing: "right",
+      targetFacing: seat.facing ?? "down",
+      path: [],
+      speedPx: 76,
+      routine: "walking_to_desk_task",
+      routineTimer: 18,
+      heldItem: "folder",
+      reaction: `🚪 ¡Llegó refuerzo ${params.name}!`,
+      reactionTimer: 4.2,
+      overrideStatus: "working",
+      overrideAction: params.taskText,
+      overrideTimer: 22,
+      lastServerStatus: "working",
+      lastServerAction: params.taskText,
+    };
+
+    this.actors.set(tempKey, actor);
+    this.navigateActorTo(actor, seat, 76);
   }
 
   // ==================== UPDATE LOOP ====================

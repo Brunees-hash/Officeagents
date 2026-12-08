@@ -21,6 +21,7 @@ const POLL_INTERVAL_MS = 2200;
 interface UiState {
   connectedToHost: boolean;
   canAttachContext: boolean;
+  canSendMessage: boolean;
   isDark: boolean;
   zoomed: boolean;
   snapshot: OfficeSnapshot | null;
@@ -28,6 +29,9 @@ interface UiState {
   inspectorDetail: ConversationDetail | null;
   inspectorLoading: boolean;
   settingsOpen: boolean;
+  summonOpen: boolean;
+  summonAgentType: string;
+  summonNewChat: boolean;
   toast: string | null;
 }
 
@@ -43,6 +47,7 @@ const localFallbackPrefs: OfficePreferences = {
 const state: UiState = {
   connectedToHost: false,
   canAttachContext: false,
+  canSendMessage: false,
   isDark: window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   zoomed: false,
   snapshot: null,
@@ -50,6 +55,9 @@ const state: UiState = {
   inspectorDetail: null,
   inspectorLoading: false,
   settingsOpen: false,
+  summonOpen: false,
+  summonAgentType: "odoo-qa-auditor",
+  summonNewChat: false,
   toast: null,
 };
 
@@ -457,23 +465,68 @@ function renderChrome(): void {
         : ""
     }
 
+    ${
+      state.summonOpen
+        ? `<section class="settings-panel" aria-label="Convocar subagente real o temporal">
+             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+               <div class="section-label">🚪 Convocar Agente / Refuerzo a la Oficina</div>
+               <button class="btn" data-action="toggle-summon">✕</button>
+             </div>
+             <div class="brand-sub">
+               Envía una orden directa a Antigravity para invocar un subagente (permanente o temporal) y haz que entre caminando por la puerta principal a trabajar.
+             </div>
+             <div class="settings-row">
+               <select id="summon-agent-select" class="text-input" style="flex:0 1 240px;">
+                 <option value="odoo-qa-auditor" ${state.summonAgentType === "odoo-qa-auditor" ? "selected" : ""}>Ala Odoo · odoo-qa-auditor (QA & Auditoría)</option>
+                 <option value="odoo-finanzas" ${state.summonAgentType === "odoo-finanzas" ? "selected" : ""}>Ala Odoo · odoo-finanzas (Finanzas & Contabilidad)</option>
+                 <option value="browser" ${state.summonAgentType === "browser" ? "selected" : ""}>Ala Odoo · browser (Navegador Web en vivo)</option>
+                 <option value="analista-en-vivo" ${state.summonAgentType === "analista-en-vivo" ? "selected" : ""}>Ala Cisco · analista-en-vivo (Telemetría Red)</option>
+                 <option value="ejecutor-sandbox" ${state.summonAgentType === "ejecutor-sandbox" ? "selected" : ""}>Ala Cisco · ejecutor-sandbox (Mega-Desk Lab)</option>
+                 <option value="revisor-tecnico" ${state.summonAgentType === "revisor-tecnico" ? "selected" : ""}>Ala Cisco · revisor-tecnico (Auditoría CIS/ACL)</option>
+                 <option value="generador-imagenes" ${state.summonAgentType === "generador-imagenes" ? "selected" : ""}>Rincón Creativo · generador-imagenes (Diseño)</option>
+                 <option value="research" ${state.summonAgentType === "research" ? "selected" : ""}>Temporal · research (Investigador de código)</option>
+                 <option value="self" ${state.summonAgentType === "self" ? "selected" : ""}>Temporal · self (Clon temporal de refuerzo)</option>
+               </select>
+               <input type="text" id="summon-task-input" class="text-input"
+                 placeholder="Instrucción para el agente (ej: Auditar ventas y facturas pendientes en FRUTY-DEV)" />
+             </div>
+             <div class="settings-row" style="justify-content:space-between;">
+               <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11.5px;">
+                 <input type="checkbox" id="summon-new-chat" ${state.summonNewChat ? "checked" : ""} />
+                 Abrir en conversación nueva en segundo plano (ideal para correr varios Odoo en paralelo)
+               </label>
+               <div class="controls-row">
+                 <button class="btn" data-action="spawn-clone-preview" title="Ver cómo entra un clon de refuerzo caminando por la puerta">
+                   🚪 Probar llegada de clon
+                 </button>
+                 <button class="btn primary" data-action="submit-summon">
+                   🚀 Convocar Ahora
+                 </button>
+               </div>
+             </div>
+           </section>`
+        : ""
+    }
+
     <div class="director-bar">
       <div class="controls-row">
-        <span class="section-label" style="margin-right:2px;">Acciones en vivo:</span>
-        <button class="btn primary" data-action="sim-task-all" title="Asigna tarea y míralos caminar desde la cafetería a sus escritorios">
-          ⚡ Enviar Tarea
+        <button class="btn primary" data-action="toggle-summon" title="Convocar un subagente real o temporal a la oficina">
+          ➕ Convocar Agente
+        </button>
+        <button class="btn" data-action="sim-task-all" title="Asigna tarea y míralos caminar desde la cafetería a sus escritorios">
+          ⚡ Tarea
         </button>
         <button class="btn" data-action="sim-coffee" title="Todos caminan a la cafetera, dispensador de agua o máquinas expendedoras">
-          ☕ Hora de Café
+          ☕ Café
         </button>
         <button class="btn" data-action="sim-meeting" title="¡Sala de juntas en 5 minutos! Todos caminan a la sala de conferencias">
-          📣 Junta en Sala
+          📣 Junta
         </button>
         <button class="btn" data-action="sim-alert" title="Simular error crítico con reacción de alerta">
           🚨 Alerta
         </button>
         <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
-          🔍 ${state.zoomed ? "Ajustar" : "Zoom 1.5x"}
+          🔍 ${state.zoomed ? "1x" : "1.5x"}
         </button>
       </div>
 
@@ -669,13 +722,115 @@ root.addEventListener("click", (event) => {
   if (action === "sim-alert") {
     sim.triggerSimulatedAlert();
     showToast("🚨 ¡Alerta simulada en Ala Redes / Cisco!");
+    return;
+  }
+
+  if (action === "toggle-summon") {
+    state.summonOpen = !state.summonOpen;
+    renderChrome();
+    return;
+  }
+
+  if (action === "spawn-clone-preview") {
+    const sel = document.getElementById("summon-agent-select") as HTMLSelectElement | null;
+    const taskInput = document.getElementById("summon-task-input") as HTMLInputElement | null;
+    const agentType = sel?.value || state.summonAgentType;
+    state.summonAgentType = agentType;
+
+    const zoneMap: Record<string, { name: string; role: string; zone: ZoneId }> = {
+      "odoo-qa-auditor": { name: "Browser QA Odoo", role: "Refuerzo QA Odoo", zone: "odoo" },
+      "odoo-finanzas": { name: "Browser Finanzas", role: "Refuerzo Finanzas Odoo", zone: "odoo" },
+      browser: { name: "Browser Odoo", role: "Refuerzo Web Browser", zone: "odoo" },
+      "analista-en-vivo": { name: "analista_en_vivo", role: "Refuerzo Telemetría Cisco", zone: "cisco" },
+      "ejecutor-sandbox": { name: "ejecutor_sandbox", role: "Refuerzo Sandbox Cisco", zone: "cisco" },
+      "revisor-tecnico": { name: "revisor_tecnico", role: "Refuerzo Auditoría Cisco", zone: "cisco" },
+      "generador-imagenes": { name: "Generador Imágenes", role: "Refuerzo Creativo", zone: "creativo" },
+      research: { name: "research [Temp]", role: "Subagente Temporal Investigación", zone: "principal" },
+      self: { name: "self [Temp]", role: "Clon Temporal Antigravity", zone: "principal" },
+    };
+    const meta = zoneMap[agentType] ?? { name: agentType, role: "Subagente Convocado", zone: "odoo" as ZoneId };
+    sim.spawnVisualReinforcement({
+      name: meta.name,
+      role: meta.role,
+      zone: meta.zone,
+      taskText: taskInput?.value.trim() || `Trabajando en paralelo (${agentType})`,
+    });
+    showToast(`🚪 ¡${meta.name} entró por la puerta principal!`);
+    return;
+  }
+
+  if (action === "submit-summon") {
+    const sel = document.getElementById("summon-agent-select") as HTMLSelectElement | null;
+    const taskInput = document.getElementById("summon-task-input") as HTMLInputElement | null;
+    const newChatChk = document.getElementById("summon-new-chat") as HTMLInputElement | null;
+
+    const agentType = sel?.value || state.summonAgentType;
+    const taskText = taskInput?.value.trim() || `Ejecutar análisis especializado con ${agentType}`;
+    const openInNewChat = Boolean(newChatChk?.checked);
+    state.summonAgentType = agentType;
+    state.summonNewChat = openInNewChat;
+
+    // Immediately walk the summoned agent / clone in through the main entrance door visually!
+    const zone: ZoneId =
+      agentType.includes("odoo") || agentType === "browser"
+        ? "odoo"
+        : agentType.includes("analista") || agentType.includes("sandbox") || agentType.includes("revisor")
+          ? "cisco"
+          : agentType.includes("generador")
+            ? "creativo"
+            : "principal";
+
+    sim.spawnVisualReinforcement({
+      name: agentType,
+      role: openInNewChat ? "Refuerzo en Nuevo Chat" : "Subagente Convocado",
+      zone,
+      taskText,
+    });
+
+    const promptText = `Invoca al subagente \`${agentType}\` usando \`invoke_subagent\` para realizar esta tarea: ${taskText}`;
+
+    if (state.connectedToHost) {
+      void (async () => {
+        try {
+          const msgParams: Parameters<App["sendMessage"]>[0] = {
+            role: "user",
+            content: [{ type: "text", text: promptText }],
+            ...(openInNewChat
+              ? { _meta: { "com.google.antigravity/message": { target: "new" } } }
+              : {}),
+          };
+          const res = await app.sendMessage(msgParams);
+          if (res?.isError) {
+            showToast("El panel global no tiene un chat activo; abre AI Office en el panel lateral de un chat");
+          } else {
+            state.summonOpen = false;
+            renderChrome();
+            showToast(
+              openInNewChat
+                ? `🚀 ¡${agentType} convocado en una nueva conversación en paralelo!`
+                : `🚀 ¡${agentType} convocado en tu chat actual!`,
+            );
+          }
+        } catch {
+          showToast("Abre AI Office en el panel lateral de un chat para enviar órdenes directas");
+        }
+      })();
+    } else {
+      state.summonOpen = false;
+      renderChrome();
+      showToast(`🚪 ¡${agentType} entró por la puerta a ejecutar: ${taskText.slice(0, 32)}!`);
+    }
   }
 });
 
 root.addEventListener("change", (event) => {
-  const target = event.target as HTMLInputElement | null;
-  if (target?.id === "watch-all-apps") {
+  const target = event.target as HTMLInputElement | HTMLSelectElement | null;
+  if (target?.id === "watch-all-apps" && "checked" in target) {
     void updatePreferences({ watchAllApps: target.checked });
+  } else if (target?.id === "summon-agent-select") {
+    state.summonAgentType = target.value;
+  } else if (target?.id === "summon-new-chat" && "checked" in target) {
+    state.summonNewChat = target.checked;
   }
 });
 
@@ -732,7 +887,9 @@ async function bootstrap(): Promise<void> {
       state.connectedToHost = true;
       const hostCtx = app.getHostContext();
       syncTheme(hostCtx);
-      state.canAttachContext = Boolean(app.getHostCapabilities()?.updateModelContext);
+      const caps = app.getHostCapabilities();
+      state.canAttachContext = Boolean(caps?.updateModelContext);
+      state.canSendMessage = Boolean(caps?.message);
       await fetchSnapshot();
     } catch {
       state.connectedToHost = false;
