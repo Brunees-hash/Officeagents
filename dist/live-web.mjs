@@ -390,6 +390,15 @@ var BrainWatcher = class {
   watchers = [];
   watchedPaths = /* @__PURE__ */ new Set();
   lastParsed = [];
+  getWslWindowsHomes() {
+    if (process.platform !== "linux" || !fs.existsSync("/mnt/c/Users")) return [];
+    const skip = /* @__PURE__ */ new Set(["Public", "Default", "Default User", "All Users"]);
+    try {
+      return fs.readdirSync("/mnt/c/Users", { withFileTypes: true }).filter((e) => e.isDirectory() && !skip.has(e.name) && !e.name.startsWith(".")).map((e) => path.join("/mnt/c/Users", e.name)).filter((homeDir) => fs.existsSync(path.join(homeDir, ".gemini")));
+    } catch {
+      return [];
+    }
+  }
   getCandidateBrainDirs(preferences2) {
     const dirs = [];
     const customDir = preferences2.customBrainDir?.trim() || process.env.BRAIN_DIR?.trim();
@@ -401,42 +410,47 @@ var BrainWatcher = class {
       });
       return dirs;
     }
-    const home = os.homedir();
-    dirs.push({
-      label: "Antigravity App",
-      sourceApp: "antigravity",
-      dirPath: path.join(home, ".gemini", "antigravity", "brain")
-    });
-    if (preferences2.watchAllApps) {
-      dirs.push(
-        {
-          label: "Antigravity IDE",
-          sourceApp: "antigravity-ide",
-          dirPath: path.join(home, ".gemini", "antigravity-ide", "brain")
-        },
-        {
-          label: "Antigravity CLI",
-          sourceApp: "antigravity-cli",
-          dirPath: path.join(home, ".gemini", "antigravity-cli", "brain")
-        },
-        {
-          label: "Antigravity Remote",
-          sourceApp: "antigravity",
-          dirPath: path.join(home, ".gemini", "jetski", "brain")
-        }
-      );
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    for (const home of homes) {
+      const suffix = home.startsWith("/mnt/c/") ? " (Windows via WSL)" : "";
+      dirs.push({
+        label: `Antigravity App${suffix}`,
+        sourceApp: "antigravity",
+        dirPath: path.join(home, ".gemini", "antigravity", "brain")
+      });
+      if (preferences2.watchAllApps) {
+        dirs.push(
+          {
+            label: `Antigravity IDE${suffix}`,
+            sourceApp: "antigravity-ide",
+            dirPath: path.join(home, ".gemini", "antigravity-ide", "brain")
+          },
+          {
+            label: `Antigravity CLI${suffix}`,
+            sourceApp: "antigravity-cli",
+            dirPath: path.join(home, ".gemini", "antigravity-cli", "brain")
+          },
+          {
+            label: `Antigravity Remote${suffix}`,
+            sourceApp: "antigravity",
+            dirPath: path.join(home, ".gemini", "jetski", "brain")
+          }
+        );
+      }
     }
     return dirs;
   }
   discoverCustomAgentDefinitions() {
-    const home = os.homedir();
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
     const candidateDirs = [
       process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "agents") : "",
       path.resolve(process.cwd(), "agents"),
       path.resolve(process.cwd(), ".agents", "agents"),
-      path.join(home, ".gemini", "config", "agents"),
-      path.join(home, ".gemini", "antigravity", "agents"),
-      path.join(home, ".gemini", "antigravity-cli", "agents")
+      ...homes.flatMap((h) => [
+        path.join(h, ".gemini", "config", "agents"),
+        path.join(h, ".gemini", "antigravity", "agents"),
+        path.join(h, ".gemini", "antigravity-cli", "agents")
+      ])
     ].filter(Boolean);
     const seenNames = /* @__PURE__ */ new Set();
     const discovered = [];
