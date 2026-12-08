@@ -171,19 +171,29 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
   const toolsText = (input.recentTools ?? []).join(" ").toLowerCase();
   const combined = `${typeName} ${role} ${input.title ?? ""} ${activeTool} ${toolsText} ${input.contentSample ?? ""}`.toLowerCase();
 
-  // 1. Explicit Cisco / Networks subagent identities
-  if (combined.includes("analista_en_vivo")) {
+  // 1. Explicit Cisco / Networks subagent identities (snake_case & kebab-case)
+  if (combined.includes("analista_en_vivo") || combined.includes("analista-en-vivo")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-analista", displayName: "analista_en_vivo", displayRole: "Telemetría & Diagnóstico Cisco" };
   }
-  if (combined.includes("ejecutor_sandbox")) {
+  if (combined.includes("ejecutor_sandbox") || combined.includes("ejecutor-sandbox")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-sandbox", displayName: "ejecutor_sandbox", displayRole: "Pruebas & Lab Sandbox" };
   }
-  if (combined.includes("revisor_tecnico")) {
+  if (combined.includes("revisor_tecnico") || combined.includes("revisor-tecnico")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-revisor", displayName: "revisor_tecnico", displayRole: "Auditoría Técnica & Seguridad Red" };
   }
 
-  // 2. Creative Corner (image generation tools or creative subagents)
+  // 2. Explicit Odoo custom subagents
+  if (combined.includes("odoo-qa-auditor") || combined.includes("odoo_qa_auditor")) {
+    return { zone: "odoo", preferredDeskId: "desk-odoo-qa", displayName: "Browser QA Odoo", displayRole: "QA & Auditoría ERP" };
+  }
+  if (combined.includes("odoo-finanzas") || combined.includes("odoo_finanzas")) {
+    return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
+  }
+
+  // 3. Creative Corner (image generation tools or creative subagents)
   if (
+    combined.includes("generador-imagenes") ||
+    combined.includes("generador_imagenes") ||
     activeTool.includes("generate_image") ||
     toolsText.includes("generate_image") ||
     /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico)\b/.test(combined)
@@ -191,7 +201,7 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
     return { zone: "creativo", preferredDeskId: "desk-creativo-gen", displayName: "Generador de Imágenes", displayRole: "Diseño Visual & Mockups" };
   }
 
-  // 3. Odoo ERP Wing (browser subagents or Odoo / QA / Finance work)
+  // 4. Odoo ERP Wing (browser subagents or Odoo / QA / Finance work)
   if (
     typeName === "browser" ||
     activeTool.includes("browser") ||

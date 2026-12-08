@@ -134,6 +134,14 @@ function showToast(msg: string): void {
   }, 2600);
 }
 
+function hasLocalHttpBridge(): boolean {
+  return (
+    !state.connectedToHost &&
+    (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+    window.location.origin !== "null"
+  );
+}
+
 async function fetchSnapshot(): Promise<void> {
   if (pollInFlight) return;
   pollInFlight = true;
@@ -146,6 +154,13 @@ async function fetchSnapshot(): Promise<void> {
       if (res.structuredContent) {
         state.snapshot = res.structuredContent as unknown as OfficeSnapshot;
       }
+    } else if (hasLocalHttpBridge()) {
+      const res = await fetch("/api/snapshot", { cache: "no-store" });
+      if (res.ok) {
+        state.snapshot = (await res.json()) as OfficeSnapshot;
+      } else {
+        state.snapshot = buildDemoSnapshot(localFallbackPrefs);
+      }
     } else {
       state.snapshot = buildDemoSnapshot(localFallbackPrefs);
     }
@@ -154,7 +169,11 @@ async function fetchSnapshot(): Promise<void> {
     }
     renderChrome();
   } catch {
-    // Keep last good snapshot on transient poll errors
+    if (!state.snapshot) {
+      state.snapshot = buildDemoSnapshot(localFallbackPrefs);
+      sim.syncSnapshot(state.snapshot);
+      renderChrome();
+    }
   } finally {
     pollInFlight = false;
   }
@@ -172,6 +191,20 @@ async function updatePreferences(patch: Partial<OfficePreferences>): Promise<voi
       }
     } catch {
       showToast("No se pudieron guardar las preferencias");
+    }
+  } else if (hasLocalHttpBridge()) {
+    try {
+      const res = await fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        state.snapshot = (await res.json()) as OfficeSnapshot;
+      }
+    } catch {
+      Object.assign(localFallbackPrefs, patch);
+      state.snapshot = buildDemoSnapshot(localFallbackPrefs);
     }
   } else {
     Object.assign(localFallbackPrefs, patch);
@@ -198,6 +231,14 @@ async function openInspector(agentId: string): Promise<void> {
       const payload = res.structuredContent as unknown as (ConversationDetail & { found?: boolean }) | undefined;
       if (payload && payload.found !== false && payload.agent) {
         state.inspectorDetail = payload;
+      }
+    } else if (hasLocalHttpBridge()) {
+      const res = await fetch(`/api/detail?agentId=${encodeURIComponent(agentId)}`, { cache: "no-store" });
+      if (res.ok) {
+        const payload = (await res.json()) as ConversationDetail & { found?: boolean };
+        if (payload && payload.found !== false && payload.agent) {
+          state.inspectorDetail = payload;
+        }
       }
     } else {
       state.inspectorDetail = buildDemoConversationDetail(agentId, localFallbackPrefs);

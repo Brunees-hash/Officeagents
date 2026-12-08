@@ -2,22 +2,28 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ai-office",
   "displayName": "AI Office",
-  "version": "1.0.0",
-  "description": "Live 2D isometric The Office-style control room that visualizes active Antigravity conversations, tools, and subagents in real time.",
+  "version": "1.1.0",
+  "description": "Live 2D pixel-art Dunder Mifflin control room that visualizes active Antigravity conversations, tools, and custom subagents in real time.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open the AI Office side panel to watch my active agents live",
     "Show me a quick summary of all running agents and subagents right now",
-    "Open AI Office in Demo Simulator mode to preview all four office wings"
+    "Delegate a network check to analista-en-vivo and watch it in AI Office"
   ],
+  "author": {
+    "name": "Brunees-hash",
+    "url": "https://github.com/Brunees-hash"
+  },
+  "homepage": "https://github.com/Brunees-hash/Officeagents",
+  "repository": "https://github.com/Brunees-hash/Officeagents",
   "license": "MIT",
   "keywords": [
     "office",
-    "isometric",
+    "pixel-art",
     "monitoring",
     "subagents",
-    "transcripts",
-    "mcp-app",
-    "side-panel"
+    "odoo",
+    "cisco",
+    "mcp-app"
   ]
 }

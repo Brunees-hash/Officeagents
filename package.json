@@ -1,10 +1,15 @@
 {
   "name": "antigravity-ai-office",
-  "version": "1.0.0",
-  "description": "Antigravity AI Office — Real-time 2D isometric The Office-style MCP App plugin for monitoring live Antigravity agents and subagents.",
+  "version": "1.1.0",
+  "description": "Antigravity AI Office — Live 2D Pixel Art Dunder Mifflin MCP App plugin & custom subagents bundle.",
   "type": "module",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Brunees-hash/Officeagents.git"
+  },
   "scripts": {
+    "start": "node dist/live-web.mjs",
     "build": "node scripts/build.mjs",
     "build:ui": "vite build",
     "build:server": "node scripts/build.mjs --server-only",

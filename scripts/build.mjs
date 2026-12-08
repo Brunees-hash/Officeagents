@@ -25,6 +25,13 @@ if (!serverOnly) {
   console.log(`[build] UI bundle ready: dist/office.html (${htmlSizeKb} KiB)`);
 }
 
+const esbuildBanner = {
+  js: [
+    "import { createRequire as __createRequire } from 'node:module';",
+    "const require = __createRequire(import.meta.url);",
+  ].join("\n"),
+};
+
 console.log("[build] Bundling self-contained stdio MCP server with esbuild...");
 await esbuild.build({
   entryPoints: [path.join(rootDir, "src/server/index.ts")],
@@ -34,13 +41,19 @@ await esbuild.build({
   target: "node20",
   format: "esm",
   sourcemap: false,
-  banner: {
-    js: [
-      "import { createRequire as __createRequire } from 'node:module';",
-      "const require = __createRequire(import.meta.url);",
-    ].join("\n"),
-  },
+  banner: esbuildBanner,
+});
+
+await esbuild.build({
+  entryPoints: [path.join(rootDir, "src/server/live-web.ts")],
+  outfile: path.join(distDir, "live-web.mjs"),
+  bundle: true,
+  platform: "node",
+  target: "node20",
+  format: "esm",
+  sourcemap: false,
+  banner: esbuildBanner,
 });
 
 const serverSizeKb = (fs.statSync(path.join(distDir, "server.mjs")).size / 1024).toFixed(1);
-console.log(`[build] Server bundle ready: dist/server.mjs (${serverSizeKb} KiB)`);
+console.log(`[build] Server bundles ready: dist/server.mjs (${serverSizeKb} KiB) & dist/live-web.mjs`);

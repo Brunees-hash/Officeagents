@@ -348,10 +348,88 @@ export class BrainWatcher {
           sourceApp: "antigravity-cli",
           dirPath: path.join(home, ".gemini", "antigravity-cli", "brain"),
         },
+        {
+          label: "Antigravity Remote",
+          sourceApp: "antigravity",
+          dirPath: path.join(home, ".gemini", "jetski", "brain"),
+        },
       );
     }
 
     return dirs;
+  }
+
+  public discoverCustomAgentDefinitions(): Array<{
+    name: string;
+    description: string;
+    filePath: string;
+  }> {
+    const home = os.homedir();
+    const candidateDirs = [
+      process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "agents") : "",
+      path.resolve(process.cwd(), "agents"),
+      path.resolve(process.cwd(), ".agents", "agents"),
+      path.join(home, ".gemini", "config", "agents"),
+      path.join(home, ".gemini", "antigravity", "agents"),
+      path.join(home, ".gemini", "antigravity-cli", "agents"),
+    ].filter(Boolean);
+
+    const seenNames = new Set<string>();
+    const discovered: Array<{ name: string; description: string; filePath: string }> = [];
+
+    for (const dir of candidateDirs) {
+      if (!fs.existsSync(dir)) continue;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        let mdPath: string | null = null;
+        if (entry.isFile() && entry.name.endsWith(".md")) {
+          mdPath = path.join(dir, entry.name);
+        } else if (entry.isDirectory()) {
+          const nested = path.join(dir, entry.name, "agent.md");
+          if (fs.existsSync(nested)) mdPath = nested;
+        }
+        if (!mdPath) continue;
+
+        try {
+          const raw = fs.readFileSync(mdPath, "utf8");
+          const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+          const fallbackName = path.basename(mdPath, ".md");
+          let name = fallbackName;
+          let description = "Agente personalizado registrado en Antigravity.";
+
+          if (fm) {
+            const nameMatch = fm[1].match(/^name:\s*(.+)$/m);
+            if (nameMatch) name = nameMatch[1].trim().replace(/^["']|["']$/g, "");
+
+            const descInline = fm[1].match(/^description:\s*(?!>-|>|\|)(.+)$/m);
+            if (descInline) {
+              description = descInline[1].trim().replace(/^["']|["']$/g, "");
+            } else {
+              const descBlock = fm[1].match(/^description:\s*[>|]-?\r?\n((?:[ \t]+.+\r?\n?)+)/m);
+              if (descBlock) {
+                description = descBlock[1].replace(/\s+/g, " ").trim();
+              }
+            }
+          }
+
+          const normKey = name.toLowerCase().replace(/_/g, "-");
+          if (!seenNames.has(normKey)) {
+            seenNames.add(normKey);
+            discovered.push({ name, description, filePath: mdPath });
+          }
+        } catch {
+          // Ignore unreadable files
+        }
+      }
+    }
+
+    return discovered;
   }
 
   private ensureWatchers(dirPaths: string[]): void {
@@ -399,7 +477,7 @@ export class BrainWatcher {
 
   private findTranscriptFiles(
     rootDir: string,
-    maxDepth = 4,
+    maxDepth = 6,
   ): Array<{ conversationId: string; transcriptPath: string }> {
     const results: Array<{ conversationId: string; transcriptPath: string }> = [];
     if (!fs.existsSync(rootDir)) return results;
@@ -565,12 +643,12 @@ export class BrainWatcher {
         role: desk.role,
         zone: desk.zone,
         status: "idle",
-        currentAction: "Tomando café · sin sesión activa",
+        currentAction: "Tomando café · listo para orden",
         activeTool: null,
         conversationId: null,
         parentConversationId: null,
-        conversationTitle: "En espera de asignación",
-        summary: "Este escritorio se iluminará automáticamente cuando una conversación o subagente use esta zona.",
+        conversationTitle: "Agente registrado · en espera",
+        summary: "Este escritorio se activará automáticamente cuando una conversación o subagente use esta zona.",
         subagentsCount: 0,
         subagents: [],
         lastUpdatedAt: nowIso,
@@ -583,6 +661,49 @@ export class BrainWatcher {
     }
 
     const overflowAgents: OfficeAgent[] = [];
+    const claimedCustomDesks = new Set<string>();
+
+    // Hydrate from real custom agents/*.md files discovered in plugin, workspace, and ~/.gemini/config/agents
+    const customDefs = this.discoverCustomAgentDefinitions();
+    for (const def of customDefs) {
+      const classified = classifyAgentZone({
+        typeName: def.name,
+        role: def.name,
+        contentSample: def.description,
+      });
+      const existing = deskAssignments.get(classified.preferredDeskId);
+      if (existing && !claimedCustomDesks.has(classified.preferredDeskId) && classified.preferredDeskId !== "desk-principal-boss") {
+        claimedCustomDesks.add(classified.preferredDeskId);
+        existing.summary = def.description;
+        existing.conversationTitle = `Agente instalado: ${def.name}`;
+      } else if (!claimedCustomDesks.has(`custom-${def.name}`)) {
+        claimedCustomDesks.add(`custom-${def.name}`);
+        const baseDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+        overflowAgents.push({
+          id: `custom-${def.name}`,
+          deskId: `desk-custom-${def.name}`,
+          name: def.name,
+          role: classified.displayRole || "Subagente Personalizado",
+          zone: classified.zone,
+          status: "idle",
+          currentAction: "En cafetería · agente listo",
+          activeTool: null,
+          conversationId: null,
+          parentConversationId: null,
+          conversationTitle: `Agente personalizado: ${def.name}`,
+          summary: def.description,
+          subagentsCount: 0,
+          subagents: [],
+          lastUpdatedAt: nowIso,
+          sourceApp: "antigravity",
+          errorMessage: null,
+          stepsCount: 0,
+          isSubagent: true,
+          characterStyle: baseDesk.characterStyle,
+        });
+      }
+    }
+
     const boundDesks = new Set<string>();
 
     // Prioritize WORKING and ERROR transcripts first so live agents claim primary desks
@@ -681,7 +802,7 @@ export class BrainWatcher {
     return {
       generatedAt: nowIso,
       dataMode: "live",
-      liveAvailable: transcripts.length > 0 || brainDirs.some((d) => d.exists),
+      liveAvailable: transcripts.length > 0 || customDefs.length > 0 || brainDirs.some((d) => d.exists),
       brainDirs,
       preferences,
       counts,
@@ -697,11 +818,14 @@ export class BrainWatcher {
     if (!agent) return null;
 
     const parsed = this.lastParsed.find((t) => t.conversationId === agent.conversationId);
+    const customNames = this.discoverCustomAgentDefinitions().map((d) => d.name);
+    const mergedDefined = Array.from(new Set([...(parsed?.definedSubagents ?? []), ...customNames]));
+
     return {
       agent,
       transcriptPath: parsed?.transcriptPath ?? null,
       steps: parsed?.steps ?? [],
-      definedSubagents: parsed?.definedSubagents ?? [],
+      definedSubagents: mergedDefined,
       invokedSubagents: parsed?.invokedSubagents ?? agent.subagents,
     };
   }

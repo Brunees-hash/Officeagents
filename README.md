@@ -1,72 +1,58 @@
-# Antigravity AI Office
+# Antigravity AI Office (`Officeagents`)
 
-Panel visual en tiempo real con estética de **oficina isométrica 2D estilo *The Office*** empaquetado como **Plugin + MCP App oficial de Antigravity**. Vigila automáticamente tus sesiones locales y muestra a tus agentes y subagentes trabajando en vivo sin encender ningún servidor manual.
+Panel visual en tiempo real con estética de **oficina 2D Pixel Art estilo *The Office* (Dunder Mifflin Scranton)** empaquetado como **Plugin + MCP App oficial de Antigravity**, con tus **subagentes personalizados incluidos**.
 
-## Zonas de tu oficina
+## Agentes incluidos en `agents/`
 
-1. **Escritorio Principal (`Antigravity`)** — Orquestador principal en oficina de gerencia con partición de vidrio.
-2. **Ala Odoo ERP** — Agentes `browser` especializados en QA, auditoría, reportes y finanzas.
-3. **Ala Redes / Cisco** — `analista_en_vivo`, `ejecutor_sandbox` y `revisor_tecnico` junto al rack de switches.
-4. **Rincón Creativo** — `Generador de Imágenes` (`generate_image`) con caballete y estudio visual.
+Al instalar este plugin en Antigravity, se registran automáticamente tanto la **Oficina 2D Pixel Art** como los siguientes agentes especializados (además de detectar automáticamente cualquier otro agente `.md` que tengas en `~/.gemini/config/agents/` o `.agents/agents/`):
 
-## Funciones principales
+| Agente (`agents/*.md`) | Zona en Dunder Mifflin | Rol principal |
+| --- | --- | --- |
+| `Antigravity` *(principal)* | **Escritorio Principal (Gerencia)** | Orquestador principal en oficina con persianas y trofeo Dundie |
+| `analista-en-vivo` (`analista_en_vivo`) | **Ala Redes / Cisco** | Telemetría en vivo, BGP/OSPF/WAN y syslog Cisco IOS-XE / NX-OS |
+| `ejecutor-sandbox` (`ejecutor_sandbox`) | **Ala Redes / Cisco** | Laboratorio Sandbox, validación VLAN/subredes y playbooks Netmiko |
+| `revisor-tecnico` (`revisor_tecnico`) | **Ala Redes / Cisco** | Auditoría de seguridad, ACLs, hardening CIS y dictamen de cambios |
+| `odoo-qa-auditor` (`Browser QA Odoo`) | **Contabilidad · Ala Odoo ERP** | QA funcional, flujos `account.move`, permisos `ir.rule` y pruebas web |
+| `odoo-finanzas` (`Browser Finanzas`) | **Contabilidad · Ala Odoo ERP** | Reportes financieros, libro mayor, impuestos y conciliación bancaria |
+| `generador-imagenes` | **Rincón Creativo** | Diseño visual, generación de imágenes, mockups UI y banners |
 
-- **Modo Mini-Widget y Vista Expandida**: alterna en 1 clic entre una barra compacta para programar sin distracciones y la oficina isométrica completa.
-- **Lectura en vivo de `transcript.jsonl`**: vigila automáticamente:
-  - Windows: `C:\Users\<TU_USUARIO>\.gemini\antigravity\brain\<conversation-id>\.system_generated\logs\transcript.jsonl`
-  - macOS / Linux: `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
-  - Opcionalmente también `antigravity-ide` y `antigravity-cli` (activado por defecto en ⚙ Carpetas).
-- **Estados visuales en vivo**:
-  - **Trabajando**: personaje tecleando + monitor encendido + burbuja flotante con la herramienta/acción actual.
-  - **En espera / Café (`idle`)**: taza de café humeante en el escritorio.
-  - **Alerta (`error`)**: baliza roja pulsante + pantalla de error + detalle del fallo en el inspector.
-- **Inspector de conversación**: haz clic en cualquier agente o escritorio para ver el título, resumen, herramienta activa, subagentes invocados (`define_subagent` / `invoke_subagent`) y los últimos pasos del transcript.
-- **Modo Simulador Demo**: botón integrado para previsualizar toda la oficina animada aunque no haya conversaciones corriendo en ese momento.
+## Vida en vivo en la oficina (60 FPS + Pathfinding)
 
-## Instalación nativa en Antigravity (Windows / macOS / Linux)
+- **Lectura en vivo de `transcript.jsonl`**: vigila `C:\Users\<USUARIO>\.gemini\antigravity\brain\<conversation-id>\.system_generated\logs\transcript.jsonl` (y opcionalmente `antigravity-ide` y `antigravity-cli`).
+- **Caminatas y rutinas reales**:
+  - **Ida por café (`idle`)**: los agentes se levantan de su silla, caminan por los pasillos hasta la cafetera de la cocina, sirven café, llevan la taza blanca humeante en la mano al dispensador de agua o mesas y charlan entre ellos.
+  - **Ejecución de tareas (`working`)**: al recibir una tarea real o simulada, reaccionan (`❗`), pasan por la oficina de gerencia o caminan desde la cafetería con carpeta en mano hasta su escritorio, teclean en vivo y hacen recados físicos al **Rack Cisco**, la **Copiadora Xerox**, los **Archiveros de Contabilidad** o el **Caballete de Arte**.
+  - **Sala de Juntas y Alertas**: juntas alrededor de la mesa de caoba (con el logo DVD rebotando en la TV) y chispas/reacción de alerta cuando un paso reporta error.
+- **Modo Mini-Widget y Vista Expandida**: barra compacta con retratos pixel-art cuando estás programando y oficina completa en 1 clic.
 
-El repositorio ya incluye los artefactos compilados en `dist/` (`dist/server.mjs` y `dist/office.html`), y `mcp_config.json` usa `"command": "node"` (el runtime de Node.js integrado en Antigravity), por lo que **no necesitas instalar dependencias ni levantar procesos manualmente**.
+## Instalación directa en Antigravity (Windows / macOS / Linux)
 
 ```powershell
-# 1. Clona tu repositorio en tu PC (Windows)
-git clone <URL_DE_TU_REPO_GITHUB>
-cd antigravity-ai-office
+git clone https://github.com/Brunees-hash/Officeagents.git
+cd Officeagents
 
-# 2. Valida el manifiesto del plugin
+# Validar e instalar como Plugin + MCP App nativo (sin encender servidores manuales)
 agy plugin validate --strict .
-
-# 3. Instala el plugin en Antigravity
 agy plugin install .
 ```
 
-### Cómo abrirlo en el panel lateral
+También puedes instalarlo directo desde GitHub si tu versión de `agy` tiene acceso al repositorio:
 
-Una vez instalado:
-1. El servidor MCP `ai-office_office` se inicia automáticamente cada vez que abres Antigravity.
-2. Abre la oficina en el **panel lateral** desde `+ → Plugins → AI Office`, desde `Overview → Plugins`, o escribiendo `/ai-office` en cualquier chat.
-3. También puedes abrirla a pantalla completa desde **Plugins** en la barra lateral izquierda (`global` entrypoint).
+```powershell
+agy plugin install https://github.com/Brunees-hash/Officeagents.git
+```
 
-## Desarrollo y compilación
+### Cómo abrirlo en Antigravity
+
+1. El servidor MCP (`ai-office_office`) y los 6 subagentes se cargan solos al abrir Antigravity.
+2. En el panel lateral abre **`+` → `Plugins` → `AI Office`** (o escribe `/ai-office` en el chat).
+3. Si deseas correrlo también en navegador local independiente: `npm start` (`http://localhost:4173`).
+
+## Desarrollo
 
 ```bash
 npm install
 npm run typecheck
 npm run build
 npm test
-```
-
-## Estructura del plugin
-
-```text
-antigravity-ai-office/
-├── plugin.json                 # Manifiesto oficial (schema v1)
-├── mcp_config.json             # Servidor stdio usando ${PLUGIN_ROOT} y ${PLUGIN_DATA}
-├── assets/logo.svg             # Ícono cuadrado 1:1 (Light & Dark)
-├── skills/ai-office/SKILL.md   # Comando /ai-office
-├── src/
-│   ├── server/                 # Servidor MCP, watcher transcript.jsonl, clasificador y simulador
-│   └── ui/                     # Escena isométrica 2D, mini-widget, inspector y puente ext-apps
-├── scripts/build.mjs           # Genera dist/office.html (singlefile) y dist/server.mjs
-├── dist/                       # Artefactos listos para ejecución directa
-└── tests/                      # Pruebas unitarias e integración MCP stdio
 ```

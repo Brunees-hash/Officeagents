@@ -28928,16 +28928,22 @@ function classifyAgentZone(input) {
   const activeTool = (input.activeTool ?? "").toLowerCase();
   const toolsText = (input.recentTools ?? []).join(" ").toLowerCase();
   const combined = `${typeName} ${role} ${input.title ?? ""} ${activeTool} ${toolsText} ${input.contentSample ?? ""}`.toLowerCase();
-  if (combined.includes("analista_en_vivo")) {
+  if (combined.includes("analista_en_vivo") || combined.includes("analista-en-vivo")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-analista", displayName: "analista_en_vivo", displayRole: "Telemetr\xEDa & Diagn\xF3stico Cisco" };
   }
-  if (combined.includes("ejecutor_sandbox")) {
+  if (combined.includes("ejecutor_sandbox") || combined.includes("ejecutor-sandbox")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-sandbox", displayName: "ejecutor_sandbox", displayRole: "Pruebas & Lab Sandbox" };
   }
-  if (combined.includes("revisor_tecnico")) {
+  if (combined.includes("revisor_tecnico") || combined.includes("revisor-tecnico")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-revisor", displayName: "revisor_tecnico", displayRole: "Auditor\xEDa T\xE9cnica & Seguridad Red" };
   }
-  if (activeTool.includes("generate_image") || toolsText.includes("generate_image") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico)\b/.test(combined)) {
+  if (combined.includes("odoo-qa-auditor") || combined.includes("odoo_qa_auditor")) {
+    return { zone: "odoo", preferredDeskId: "desk-odoo-qa", displayName: "Browser QA Odoo", displayRole: "QA & Auditor\xEDa ERP" };
+  }
+  if (combined.includes("odoo-finanzas") || combined.includes("odoo_finanzas")) {
+    return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
+  }
+  if (combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico)\b/.test(combined)) {
     return { zone: "creativo", preferredDeskId: "desk-creativo-gen", displayName: "Generador de Im\xE1genes", displayRole: "Dise\xF1o Visual & Mockups" };
   }
   if (typeName === "browser" || activeTool.includes("browser") || /\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|auditor[ií]a\s+erp|qa\s+odoo|reportes\s+financieros)\b/.test(combined)) {
@@ -29196,10 +29202,74 @@ var BrainWatcher = class {
           label: "Antigravity CLI",
           sourceApp: "antigravity-cli",
           dirPath: path.join(home, ".gemini", "antigravity-cli", "brain")
+        },
+        {
+          label: "Antigravity Remote",
+          sourceApp: "antigravity",
+          dirPath: path.join(home, ".gemini", "jetski", "brain")
         }
       );
     }
     return dirs;
+  }
+  discoverCustomAgentDefinitions() {
+    const home = os.homedir();
+    const candidateDirs = [
+      process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "agents") : "",
+      path.resolve(process.cwd(), "agents"),
+      path.resolve(process.cwd(), ".agents", "agents"),
+      path.join(home, ".gemini", "config", "agents"),
+      path.join(home, ".gemini", "antigravity", "agents"),
+      path.join(home, ".gemini", "antigravity-cli", "agents")
+    ].filter(Boolean);
+    const seenNames = /* @__PURE__ */ new Set();
+    const discovered = [];
+    for (const dir of candidateDirs) {
+      if (!fs.existsSync(dir)) continue;
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        let mdPath = null;
+        if (entry.isFile() && entry.name.endsWith(".md")) {
+          mdPath = path.join(dir, entry.name);
+        } else if (entry.isDirectory()) {
+          const nested = path.join(dir, entry.name, "agent.md");
+          if (fs.existsSync(nested)) mdPath = nested;
+        }
+        if (!mdPath) continue;
+        try {
+          const raw = fs.readFileSync(mdPath, "utf8");
+          const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+          const fallbackName = path.basename(mdPath, ".md");
+          let name = fallbackName;
+          let description = "Agente personalizado registrado en Antigravity.";
+          if (fm) {
+            const nameMatch = fm[1].match(/^name:\s*(.+)$/m);
+            if (nameMatch) name = nameMatch[1].trim().replace(/^["']|["']$/g, "");
+            const descInline = fm[1].match(/^description:\s*(?!>-|>|\|)(.+)$/m);
+            if (descInline) {
+              description = descInline[1].trim().replace(/^["']|["']$/g, "");
+            } else {
+              const descBlock = fm[1].match(/^description:\s*[>|]-?\r?\n((?:[ \t]+.+\r?\n?)+)/m);
+              if (descBlock) {
+                description = descBlock[1].replace(/\s+/g, " ").trim();
+              }
+            }
+          }
+          const normKey = name.toLowerCase().replace(/_/g, "-");
+          if (!seenNames.has(normKey)) {
+            seenNames.add(normKey);
+            discovered.push({ name, description, filePath: mdPath });
+          }
+        } catch {
+        }
+      }
+    }
+    return discovered;
   }
   ensureWatchers(dirPaths) {
     const desired = new Set(dirPaths.filter((p2) => fs.existsSync(p2)));
@@ -29236,7 +29306,7 @@ var BrainWatcher = class {
     this.watchers = [];
     this.watchedPaths.clear();
   }
-  findTranscriptFiles(rootDir, maxDepth = 4) {
+  findTranscriptFiles(rootDir, maxDepth = 6) {
     const results = [];
     if (!fs.existsSync(rootDir)) return results;
     const visit = (dir, depth) => {
@@ -29364,12 +29434,12 @@ var BrainWatcher = class {
         role: desk.role,
         zone: desk.zone,
         status: "idle",
-        currentAction: "Tomando caf\xE9 \xB7 sin sesi\xF3n activa",
+        currentAction: "Tomando caf\xE9 \xB7 listo para orden",
         activeTool: null,
         conversationId: null,
         parentConversationId: null,
-        conversationTitle: "En espera de asignaci\xF3n",
-        summary: "Este escritorio se iluminar\xE1 autom\xE1ticamente cuando una conversaci\xF3n o subagente use esta zona.",
+        conversationTitle: "Agente registrado \xB7 en espera",
+        summary: "Este escritorio se activar\xE1 autom\xE1ticamente cuando una conversaci\xF3n o subagente use esta zona.",
         subagentsCount: 0,
         subagents: [],
         lastUpdatedAt: nowIso,
@@ -29381,6 +29451,46 @@ var BrainWatcher = class {
       });
     }
     const overflowAgents = [];
+    const claimedCustomDesks = /* @__PURE__ */ new Set();
+    const customDefs = this.discoverCustomAgentDefinitions();
+    for (const def of customDefs) {
+      const classified = classifyAgentZone({
+        typeName: def.name,
+        role: def.name,
+        contentSample: def.description
+      });
+      const existing = deskAssignments.get(classified.preferredDeskId);
+      if (existing && !claimedCustomDesks.has(classified.preferredDeskId) && classified.preferredDeskId !== "desk-principal-boss") {
+        claimedCustomDesks.add(classified.preferredDeskId);
+        existing.summary = def.description;
+        existing.conversationTitle = `Agente instalado: ${def.name}`;
+      } else if (!claimedCustomDesks.has(`custom-${def.name}`)) {
+        claimedCustomDesks.add(`custom-${def.name}`);
+        const baseDesk = DEFAULT_OFFICE_ROSTER.find((d2) => d2.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+        overflowAgents.push({
+          id: `custom-${def.name}`,
+          deskId: `desk-custom-${def.name}`,
+          name: def.name,
+          role: classified.displayRole || "Subagente Personalizado",
+          zone: classified.zone,
+          status: "idle",
+          currentAction: "En cafeter\xEDa \xB7 agente listo",
+          activeTool: null,
+          conversationId: null,
+          parentConversationId: null,
+          conversationTitle: `Agente personalizado: ${def.name}`,
+          summary: def.description,
+          subagentsCount: 0,
+          subagents: [],
+          lastUpdatedAt: nowIso,
+          sourceApp: "antigravity",
+          errorMessage: null,
+          stepsCount: 0,
+          isSubagent: true,
+          characterStyle: baseDesk.characterStyle
+        });
+      }
+    }
     const boundDesks = /* @__PURE__ */ new Set();
     const prioritized = [...transcripts].sort((a, b) => {
       const rank = (s) => s === "error" ? 0 : s === "working" ? 1 : 2;
@@ -29468,7 +29578,7 @@ var BrainWatcher = class {
     return {
       generatedAt: nowIso,
       dataMode: "live",
-      liveAvailable: transcripts.length > 0 || brainDirs.some((d2) => d2.exists),
+      liveAvailable: transcripts.length > 0 || customDefs.length > 0 || brainDirs.some((d2) => d2.exists),
       brainDirs,
       preferences,
       counts,
@@ -29482,11 +29592,13 @@ var BrainWatcher = class {
     const agent = snapshot.agents.find((a) => a.id === agentId || a.conversationId === agentId || a.deskId === agentId);
     if (!agent) return null;
     const parsed = this.lastParsed.find((t) => t.conversationId === agent.conversationId);
+    const customNames = this.discoverCustomAgentDefinitions().map((d2) => d2.name);
+    const mergedDefined = Array.from(/* @__PURE__ */ new Set([...parsed?.definedSubagents ?? [], ...customNames]));
     return {
       agent,
       transcriptPath: parsed?.transcriptPath ?? null,
       steps: parsed?.steps ?? [],
-      definedSubagents: parsed?.definedSubagents ?? [],
+      definedSubagents: mergedDefined,
       invokedSubagents: parsed?.invokedSubagents ?? agent.subagents
     };
   }

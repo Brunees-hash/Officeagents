@@ -23,7 +23,24 @@ test("plugin.json and mcp_config.json follow Antigravity official schema", () =>
   assert.equal(mcpConfig.mcpServers.office.command, "node");
   assert.ok(mcpConfig.mcpServers.office.args.some((a) => a.includes("${PLUGIN_ROOT}")));
   assert.ok(fs.existsSync(path.join(rootDir, "dist", "server.mjs")));
+  assert.ok(fs.existsSync(path.join(rootDir, "dist", "live-web.mjs")));
   assert.ok(fs.existsSync(path.join(rootDir, "dist", "office.html")));
+
+  const expectedAgents = [
+    "analista-en-vivo",
+    "ejecutor-sandbox",
+    "revisor-tecnico",
+    "odoo-qa-auditor",
+    "odoo-finanzas",
+    "generador-imagenes",
+  ];
+  for (const agentName of expectedAgents) {
+    const agentFile = path.join(rootDir, "agents", `${agentName}.md`);
+    assert.ok(fs.existsSync(agentFile), `Missing bundled agent ${agentFile}`);
+    const content = fs.readFileSync(agentFile, "utf8");
+    assert.match(content, new RegExp(`^---[\\s\\S]*?name:\\s*${agentName}[\\s\\S]*?---`));
+    assert.match(content, /subagent:\s*true/);
+  }
 });
 
 // End-to-end test over stdio JSON-RPC against dist/server.mjs with real simulated transcript.jsonl files
