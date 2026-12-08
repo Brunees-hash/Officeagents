@@ -1,0 +1,247 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+
+// Verify plugin.json and mcp_config.json strictly match Antigravity spec
+test("plugin.json and mcp_config.json follow Antigravity official schema", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin.json"), "utf8"));
+  const mcpConfig = JSON.parse(fs.readFileSync(path.join(rootDir, "mcp_config.json"), "utf8"));
+
+  assert.equal(manifest.$schema, "https://antigravity.google/schemas/v1/plugin.json");
+  assert.match(manifest.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+  assert.ok(manifest.displayName && !/^antigravity/i.test(manifest.displayName));
+  assert.ok(Array.isArray(manifest.suggestedPrompts) && manifest.suggestedPrompts.length <= 3);
+  assert.ok(fs.existsSync(path.join(rootDir, manifest.logo)));
+
+  assert.equal(mcpConfig.mcpServers.office.command, "node");
+  assert.ok(mcpConfig.mcpServers.office.args.some((a) => a.includes("${PLUGIN_ROOT}")));
+  assert.ok(fs.existsSync(path.join(rootDir, "dist", "server.mjs")));
+  assert.ok(fs.existsSync(path.join(rootDir, "dist", "office.html")));
+});
+
+// End-to-end test over stdio JSON-RPC against dist/server.mjs with real simulated transcript.jsonl files
+test("MCP server watches local transcript.jsonl, classifies 4 wings, and exposes aux_pane + global entrypoints", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-test-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "plugin-data");
+
+  // Create 4 simulated conversations representing the user's real wings
+  const fixtures = [
+    {
+      id: "11111111-1111-1111-1111-111111111111",
+      lines: [
+        {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          content: "<USER_REQUEST>Orquestar auditoría Odoo y revisión de routers Cisco</USER_REQUEST>",
+        },
+        {
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "RUNNING",
+          created_at: new Date().toISOString(),
+          content: "Delegando subagentes especializados.",
+          tool_calls: [
+            {
+              name: "define_subagent",
+              args: { name: "analista_en_vivo" },
+            },
+            {
+              name: "invoke_subagent",
+              args: {
+                Subagents: [
+                  { TypeName: "browser", Role: "QA Odoo ERP", Prompt: "Auditar facturación en Odoo" },
+                  { TypeName: "analista_en_vivo", Role: "analista_en_vivo", Prompt: "Revisar BGP Cisco" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "22222222-2222-2222-2222-222222222222",
+      lines: [
+        {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          content: "<USER_REQUEST>Auditar reportes y finanzas en Odoo ERP usando browser</USER_REQUEST>",
+        },
+        {
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "RUNNING",
+          created_at: new Date().toISOString(),
+          tool_calls: [{ name: "browser", args: { url: "https://odoo.local/accounting" } }],
+        },
+      ],
+    },
+    {
+      id: "33333333-3333-3333-3333-333333333333",
+      lines: [
+        {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          content: "<USER_REQUEST>ejecutor_sandbox probar VLAN 40 en router Cisco</USER_REQUEST>",
+        },
+        {
+          step_index: 1,
+          source: "SYSTEM",
+          type: "ERROR_MESSAGE",
+          status: "ERROR",
+          created_at: new Date().toISOString(),
+          content: "Cisco IOS % 10.40.0.0 overlaps with Vlan14",
+        },
+      ],
+    },
+    {
+      id: "44444444-4444-4444-4444-444444444444",
+      lines: [
+        {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          content: "<USER_REQUEST>Diseñar mockup de portada</USER_REQUEST>",
+        },
+        {
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "RUNNING",
+          created_at: new Date().toISOString(),
+          tool_calls: [{ name: "generate_image", args: { ImageName: "office_banner" } }],
+        },
+      ],
+    },
+  ];
+
+  for (const fx of fixtures) {
+    const logsDir = path.join(brainDir, fx.id, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    // Append an intentional partial line to verify parser resilience
+    const content = fx.lines.map((l) => JSON.stringify(l)).join("\n") + '\n{"truncated_partial":';
+    fs.writeFileSync(path.join(logsDir, "transcript.jsonl"), content, "utf8");
+  }
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: { ...process.env, BRAIN_DIR: brainDir },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buffer = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => reject(new Error(`RPC timeout for ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  try {
+    const initRes = await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {
+        extensions: {
+          "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+          "com.google.antigravity/ui": { entrypoints: ["aux_pane", "global", "file"] },
+        },
+      },
+      clientInfo: { name: "test-host", version: "1.0.0" },
+    });
+    assert.equal(initRes.result.serverInfo.name, "antigravity-ai-office");
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+    const toolsRes = await rpc("tools/list");
+    const openTool = toolsRes.result.tools.find((t) => t.name === "open_ai_office");
+    assert.ok(openTool, "open_ai_office tool must exist");
+    assert.equal(openTool._meta.ui.resourceUri, "ui://ai-office/office.html");
+    const entrypoints = openTool._meta["com.google.antigravity/ui"].entrypoints.map((e) => e.type);
+    assert.deepEqual(entrypoints, ["aux_pane", "global"]);
+
+    const pollTool = toolsRes.result.tools.find((t) => t.name === "app_get_office_snapshot");
+    assert.deepEqual(pollTool._meta.ui.visibility, ["app"]);
+
+    const resList = await rpc("resources/list");
+    const uiRes = resList.result.resources.find((r) => r.uri === "ui://ai-office/office.html");
+    assert.ok(uiRes);
+    assert.equal(uiRes.mimeType, "text/html;profile=mcp-app");
+
+    const callRes = await rpc("tools/call", {
+      name: "open_ai_office",
+      arguments: { mode: "live", view: "expanded" },
+    });
+    const snap = callRes.result.structuredContent;
+    assert.equal(snap.dataMode, "live");
+    assert.ok(snap.counts.working >= 3, `expected >=3 working agents, got ${snap.counts.working}`);
+    assert.equal(snap.counts.error, 1, "expected 1 error agent for ejecutor_sandbox");
+
+    const ciscoSandbox = snap.agents.find((a) => a.deskId === "desk-cisco-sandbox");
+    assert.equal(ciscoSandbox.status, "error");
+    assert.match(ciscoSandbox.errorMessage, /Vlan14/);
+
+    const creativo = snap.agents.find((a) => a.deskId === "desk-creativo-gen");
+    assert.equal(creativo.status, "working");
+    assert.equal(creativo.activeTool, "generate_image");
+
+    // Verify conversation detail inspector call
+    const detailRes = await rpc("tools/call", {
+      name: "app_get_conversation_detail",
+      arguments: { agentId: "11111111-1111-1111-1111-111111111111" },
+    });
+    const detail = detailRes.result.structuredContent;
+    assert.equal(detail.found, true);
+    assert.ok(detail.definedSubagents.includes("analista_en_vivo"));
+    assert.equal(detail.invokedSubagents.length, 2);
+
+    // Verify preference persistence in PLUGIN_DATA
+    await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: { viewMode: "mini" },
+    });
+    const savedPrefs = JSON.parse(fs.readFileSync(path.join(dataDir, "preferences.json"), "utf8"));
+    assert.equal(savedPrefs.viewMode, "mini");
+  } finally {
+    proc.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

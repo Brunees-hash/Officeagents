@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AI Office logo">
+  <!-- 10% transparent padding around a crisp 2D isometric office tile -->
+  <g transform="translate(0, 2)">
+    <!-- Isometric floor slab -->
+    <polygon points="64,18 112,44 64,70 16,44" fill="#d9cbb8" stroke="#3b332b" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="16,44 64,70 64,82 16,56" fill="#9c8b78" stroke="#3b332b" stroke-width="2.5" stroke-linejoin="round"/>
+    <polygon points="112,44 64,70 64,82 112,56" fill="#7c6d5d" stroke="#3b332b" stroke-width="2.5" stroke-linejoin="round"/>
+
+    <!-- Cubicle divider back walls -->
+    <polygon points="64,18 112,44 112,28 64,2" transform="translate(0,12)" fill="#4d6d8a" stroke="#243544" stroke-width="2.2" stroke-linejoin="round" opacity="0.92"/>
+    <polygon points="64,18 16,44 16,28 64,2" transform="translate(0,12)" fill="#5f84a4" stroke="#243544" stroke-width="2.2" stroke-linejoin="round" opacity="0.92"/>
+
+    <!-- Manager oak desk -->
+    <polygon points="64,40 90,54 64,68 38,54" fill="#c78b4b" stroke="#3b2612" stroke-width="2.2" stroke-linejoin="round"/>
+    <polygon points="38,54 64,68 64,77 38,63" fill="#9f6a34" stroke="#3b2612" stroke-width="2.2" stroke-linejoin="round"/>
+    <polygon points="90,54 64,68 64,77 90,63" fill="#7d5024" stroke="#3b2612" stroke-width="2.2" stroke-linejoin="round"/>
+
+    <!-- Glowing monitor on desk -->
+    <polygon points="56,43 72,35 72,49 56,57" fill="#1e293b" stroke="#0f172a" stroke-width="2" stroke-linejoin="round"/>
+    <polygon points="58,44.5 70,38.5 70,47.5 58,53.5" fill="#38bdf8"/>
+
+    <!-- World's Best Orchestrator coffee mug -->
+    <ellipse cx="77" cy="53" rx="5" ry="3" fill="#f8fafc" stroke="#334155" stroke-width="1.6"/>
+    <path d="M72,53 L72,60 C72,62 82,62 82,60 L82,53" fill="#f8fafc" stroke="#334155" stroke-width="1.6"/>
+    <ellipse cx="77" cy="53" rx="3.4" ry="1.8" fill="#6b3e26"/>
+
+    <!-- Live green status beacon -->
+    <circle cx="96" cy="94" r="14" fill="#16a34a" stroke="#ffffff" stroke-width="3"/>
+    <path d="M90,94 L94.5,98.5 L102.5,89.5" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

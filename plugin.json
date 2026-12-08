@@ -1,0 +1,23 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "ai-office",
+  "displayName": "AI Office",
+  "version": "1.0.0",
+  "description": "Live 2D isometric The Office-style control room that visualizes active Antigravity conversations, tools, and subagents in real time.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the AI Office side panel to watch my active agents live",
+    "Show me a quick summary of all running agents and subagents right now",
+    "Open AI Office in Demo Simulator mode to preview all four office wings"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "office",
+    "isometric",
+    "monitoring",
+    "subagents",
+    "transcripts",
+    "mcp-app",
+    "side-panel"
+  ]
+}
