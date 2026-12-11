@@ -19,6 +19,9 @@
   --ao-error-bg: rgba(220, 38, 38, 0.15);
   --ao-canceled: #ea580c;
   --ao-canceled-bg: rgba(234, 88, 12, 0.16);
+  --ao-annex: #7c3aed;
+  --ao-annex-soft: rgba(124, 58, 237, 0.14);
+  --ao-annex-border: rgba(124, 58, 237, 0.34);
   --ao-shadow: 0 8px 22px rgba(24, 28, 36, 0.09);
   --ao-font: var(--font-sans, "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif);
   --ao-mono: var(--font-mono, "Cascadia Code", "JetBrains Mono", ui-monospace, monospace);
@@ -42,6 +45,9 @@
   --ao-error-bg: rgba(248, 113, 113, 0.18);
   --ao-canceled: #fb923c;
   --ao-canceled-bg: rgba(251, 146, 60, 0.18);
+  --ao-annex: #a78bfa;
+  --ao-annex-soft: rgba(124, 58, 237, 0.22);
+  --ao-annex-border: rgba(167, 139, 250, 0.42);
   --ao-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
 }
 
@@ -172,6 +178,17 @@ body {
 .stat-chip.canceled {
   background: var(--ao-canceled-bg);
   color: var(--ao-canceled);
+}
+
+.stat-chip.scheduled {
+  background: var(--ao-annex-soft);
+  color: var(--ao-annex);
+}
+
+.stat-chip.paused {
+  background: var(--ao-surface-alt);
+  color: var(--ao-muted);
+  border: 1px solid var(--ao-border);
 }
 
 .pulse-dot {
@@ -336,6 +353,22 @@ body {
   border-color: var(--ao-text);
 }
 
+.zone-tab.annex-tab {
+  border-color: var(--ao-annex-border);
+  background: var(--ao-annex-soft);
+  color: var(--ao-annex);
+}
+
+.zone-tab.annex-tab:hover {
+  border-color: #7c3aed;
+}
+
+.zone-tab.annex-tab.active {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #ffffff;
+}
+
 .zone-dot {
   width: 7px;
   height: 7px;
@@ -497,6 +530,135 @@ body {
 .mini-task-btn:hover {
   border-color: var(--ao-accent);
   background: var(--ao-accent-soft);
+}
+
+.mini-task-btn.annex-btn:hover {
+  border-color: #7c3aed;
+  background: var(--ao-annex-soft);
+  color: var(--ao-annex);
+}
+
+/* ==================== AUTOMATIONS ANNEX PANEL ==================== */
+
+.automations-panel {
+  background: var(--ao-surface);
+  border: 1px solid var(--ao-annex-border);
+  border-radius: 12px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background-image: linear-gradient(180deg, var(--ao-annex-soft) 0%, transparent 56px);
+}
+
+.automations-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.automations-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.automation-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: var(--ao-surface);
+  border: 1px solid var(--ao-annex-border);
+  border-radius: 11px;
+  padding: 8px 10px;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+
+.automation-card:hover {
+  border-color: #7c3aed;
+  box-shadow: 0 4px 12px var(--ao-annex-soft);
+}
+
+.automation-card.selected {
+  border-color: #7c3aed;
+  box-shadow: 0 0 0 2px var(--ao-annex-soft);
+}
+
+.automation-card.error {
+  border-color: var(--ao-error);
+  background: linear-gradient(180deg, var(--ao-error-bg) 0%, var(--ao-surface) 44px);
+}
+
+.automation-card.error:hover,
+.automation-card.error.selected {
+  border-color: var(--ao-error);
+  box-shadow: 0 0 0 2px var(--ao-error-bg);
+}
+
+.automation-card.canceled {
+  border-color: var(--ao-canceled);
+  background: linear-gradient(180deg, var(--ao-canceled-bg) 0%, var(--ao-surface) 44px);
+}
+
+.automation-card.canceled:hover,
+.automation-card.canceled.selected {
+  border-color: var(--ao-canceled);
+  box-shadow: 0 0 0 2px var(--ao-canceled-bg);
+}
+
+.automation-card.paused {
+  opacity: 0.84;
+  border-style: dashed;
+}
+
+.automation-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.automation-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.automation-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 16px;
+  line-height: 1;
+  background: var(--ao-annex-soft);
+  border: 1px solid var(--ao-annex-border);
+}
+
+.automation-cron-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--ao-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ao-annex);
+  background: var(--ao-annex-soft);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ==================== TICKER, SETTINGS & INSPECTOR ==================== */

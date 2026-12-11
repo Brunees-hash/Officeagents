@@ -21,10 +21,17 @@ function formatTime(isoStr: string): string {
   }
 }
 
-function statusLabel(status: OfficeAgent["status"]): string {
-  if (status === "working") return "Trabajando en vivo";
-  if (status === "canceled") return "Cancelada (💥)";
-  if (status === "error") return "Alerta / Error";
+function statusLabel(agent: OfficeAgent): string {
+  if (agent.automationMeta) {
+    if (agent.automationMeta.paused) return "⏸ Pausada";
+    if (agent.status === "working") return "⚡ Ejecutando ahora";
+    if (agent.status === "canceled") return "Cancelada (💥)";
+    if (agent.status === "error") return "Alerta / Error";
+    return "⏱ Programada (Esperando horario)";
+  }
+  if (agent.status === "working") return "Trabajando en vivo";
+  if (agent.status === "canceled") return "Cancelada (💥)";
+  if (agent.status === "error") return "Alerta / Error";
   return "En espera / Café";
 }
 
@@ -62,15 +69,15 @@ export function renderInspectorDrawer(options: {
         <div class="inspector-header">
           <div>
             <div class="brand-title">${escapeHtml(agent.name)}</div>
-            <div class="brand-sub">${escapeHtml(agent.role)} · ${escapeHtml(zone.name)}</div>
+            <div class="brand-sub">${escapeHtml(agent.automationMeta ? "Automatización Programada" : agent.role)} · ${escapeHtml(zone.name)}</div>
           </div>
           <button class="btn" data-action="close-inspector" aria-label="Cerrar inspector">✕</button>
         </div>
 
         <div class="stat-strip">
-          <span class="stat-chip ${agent.status}">
-            <span class="pulse-dot ${agent.status === "working" ? "live" : ""}"></span>
-            ${statusLabel(agent.status)}
+          <span class="stat-chip ${agent.automationMeta?.paused ? "paused" : agent.automationMeta && agent.status === "idle" ? "scheduled" : agent.status}">
+            <span class="pulse-dot ${agent.status === "working" && !agent.automationMeta?.paused ? "live" : ""}"></span>
+            ${statusLabel(agent)}
           </span>
           <span class="stat-chip" style="background: var(--ao-surface-alt); color: var(--ao-muted);">
             ${escapeHtml(agent.sourceApp)}

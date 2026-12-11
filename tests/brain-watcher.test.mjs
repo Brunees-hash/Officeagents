@@ -382,7 +382,7 @@ test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telem
   }
 });
 
-test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dynamic Automation Annex", async () => {
+test("v1.3.0: turn-level working stability, USER_CANCELLED status, and clean dynamic Automation Annex", async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v130-"));
   const brainDir = path.join(tempRoot, "brain");
   const dataDir = path.join(tempRoot, "data");
@@ -445,7 +445,7 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
     ].join("\n"),
   );
 
-  // 3. Stop hook with USER_CANCELED -> status "canceled"
+  // 3. Stop hook with USER_CANCELLED (2 L's, fullyIdle: false) followed by PostInvocation -> preserves "canceled"
   const cancelConvId = "eeee5555-5555-5555-5555-555555555555";
   const cancelDir = path.join(brainDir, cancelConvId, ".system_generated", "logs");
   fs.mkdirSync(cancelDir, { recursive: true });
@@ -485,11 +485,27 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
     });
 
   await runHook({
-    hookEventName: "Stop",
+    hookEventName: "PreInvocation",
     conversationId: cancelConvId,
-    terminationReason: "USER_CANCELED",
     lastUserInput: "Ejecutar auditoría completa en Odoo",
   });
+  await runHook({
+    hookEventName: "Stop",
+    conversationId: cancelConvId,
+    terminationReason: "USER_CANCELLED",
+    fullyIdle: false,
+    lastUserInput: "Ejecutar auditoría completa en Odoo",
+  });
+  await runHook({
+    hookEventName: "PostInvocation",
+    conversationId: cancelConvId,
+  });
+
+  const telemetryStore = JSON.parse(
+    fs.readFileSync(path.join(tempRoot, ".gemini", "ai-office-telemetry", "live-sessions.json"), "utf8"),
+  );
+  assert.equal(telemetryStore.sessions[cancelConvId]?.status, "canceled");
+  assert.equal(telemetryStore.sessions[cancelConvId]?.turnActive, false);
 
   const spawnRpc = (sidecarsDir) => {
     const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
@@ -527,7 +543,7 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
   };
 
   try {
-    // Phase A: Empty SIDECARS_DIR -> Annex must stay completely empty (0 automation agents!)
+    // Phase A: Empty SIDECARS_DIR -> Annex must stay completely empty
     const a = spawnRpc(emptySidecars);
     try {
       await a.rpc("initialize", {
@@ -538,8 +554,18 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
       const resA = await a.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
       const snapA = resA.result.structuredContent;
 
+      assert.equal(
+        snapA.automations.length,
+        0,
+        "Empty sidecars must produce 0 automations",
+      );
       const autoAgentsA = snapA.agents.filter((ag) => ag.zone === "automatizaciones");
-      assert.equal(autoAgentsA.length, 0, "Annex must have 0 agents when 0 automations are configured");
+      assert.equal(autoAgentsA.length, 0, "snapshot.agents must have 0 automatizaciones entries");
+      assert.deepEqual(
+        snapA.zones.map((z) => z.id),
+        ["principal", "odoo", "cisco", "creativo"],
+        "snapshot.zones must only cover the 4 agent wings",
+      );
 
       const midTurnAgent = snapA.agents.find((ag) => ag.conversationId === "cccc3333-3333-3333-3333-333333333333");
       assert.ok(midTurnAgent, "Expected mid-turn conversation agent");
@@ -551,13 +577,22 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
 
       const canceledAgent = snapA.agents.find((ag) => ag.conversationId === cancelConvId);
       assert.ok(canceledAgent, "Expected canceled conversation agent");
-      assert.equal(canceledAgent.status, "canceled", "Stop USER_CANCELED must set status to canceled");
+      assert.equal(
+        canceledAgent.status,
+        "canceled",
+        "Stop USER_CANCELLED followed by PostInvocation must stay canceled",
+      );
+      assert.notEqual(
+        canceledAgent.currentAction,
+        "💭 Procesando consulta...",
+        "PostInvocation after Stop USER_CANCELLED must not revert to thinking",
+      );
       assert.ok(snapA.counts.canceled >= 1, "Snapshot counts.canceled must reflect canceled agent");
     } finally {
       a.proc.kill("SIGTERM");
     }
 
-    // Phase B: Populated SIDECARS_DIR -> Annex dynamically creates themed mail & erp agents + respects hidePausedAutomations
+    // Phase B: Populated SIDECARS_DIR -> snapshot.automations holds sidecars while snapshot.agents/counts/zones stay strictly 4 wings
     fs.writeFileSync(
       path.join(fullSidecars, "mail-daily", "sidecar.json"),
       JSON.stringify({
@@ -588,15 +623,61 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
       });
       const resB1 = await b.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
       const snapB1 = resB1.result.structuredContent;
-      const autoB1 = snapB1.agents.filter((ag) => ag.zone === "automatizaciones");
-      assert.equal(autoB1.length, 2, "Expected 2 dynamic automation agents when 2 sidecars exist");
 
-      const mailAgent = autoB1.find((ag) => ag.automationMeta?.id === "mail-daily");
-      const erpAgent = autoB1.find((ag) => ag.automationMeta?.id === "odoo-weekly");
+      assert.equal(
+        snapB1.agents.filter((ag) => ag.zone === "automatizaciones").length,
+        0,
+        "snapshot.agents must contain 0 zone === 'automatizaciones' entries",
+      );
+      assert.equal(
+        snapB1.automations.length,
+        2,
+        "Expected 2 dynamic automations in snapshot.automations when 2 sidecars exist",
+      );
+
+      const mailAgent = snapB1.automations.find((ag) => ag.automationMeta?.id === "mail-daily");
+      const erpAgent = snapB1.automations.find((ag) => ag.automationMeta?.id === "odoo-weekly");
+      assert.equal(mailAgent?.zone, "automatizaciones");
       assert.equal(mailAgent?.automationMeta?.propType, "mail");
       assert.equal(mailAgent?.automationMeta?.paused, false);
+      assert.equal(erpAgent?.zone, "automatizaciones");
       assert.equal(erpAgent?.automationMeta?.propType, "erp");
       assert.equal(erpAgent?.automationMeta?.paused, true);
+
+      // Verify counts and zones reflect snapshot.agents only across the 4 wings
+      assert.deepEqual(
+        snapB1.zones.map((z) => z.id),
+        ["principal", "odoo", "cisco", "creativo"],
+      );
+      assert.equal(snapB1.counts.total, snapB1.agents.length);
+      assert.equal(
+        snapB1.counts.working,
+        snapB1.agents.filter((ag) => ag.status === "working").length,
+      );
+      assert.equal(
+        snapB1.counts.idle,
+        snapB1.agents.filter((ag) => ag.status === "idle").length,
+      );
+      assert.equal(
+        snapB1.counts.error,
+        snapB1.agents.filter((ag) => ag.status === "error").length,
+      );
+      assert.equal(
+        snapB1.counts.canceled,
+        snapB1.agents.filter((ag) => ag.status === "canceled").length,
+      );
+      assert.equal(
+        snapB1.zones.reduce((sum, z) => sum + z.total, 0),
+        snapB1.agents.length,
+      );
+
+      // Verify inspector detail lookup works across snapshot.automations
+      const detailAutoRes = await b.rpc("tools/call", {
+        name: "app_get_conversation_detail",
+        arguments: { agentId: mailAgent.id },
+      });
+      assert.equal(detailAutoRes.result.structuredContent.found, true);
+      assert.equal(detailAutoRes.result.structuredContent.agent.automationMeta?.id, "mail-daily");
 
       // Toggle hidePausedAutomations = true
       const resB2 = await b.rpc("tools/call", {
@@ -604,9 +685,13 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
         arguments: { hidePausedAutomations: true },
       });
       const snapB2 = resB2.result.structuredContent;
-      const autoB2 = snapB2.agents.filter((ag) => ag.zone === "automatizaciones");
-      assert.equal(autoB2.length, 1, "hidePausedAutomations=true should hide paused automation from Annex");
-      assert.equal(autoB2[0].automationMeta?.id, "mail-daily");
+      assert.equal(snapB2.agents.filter((ag) => ag.zone === "automatizaciones").length, 0);
+      assert.equal(
+        snapB2.automations.length,
+        1,
+        "hidePausedAutomations=true should hide paused automation from snapshot.automations",
+      );
+      assert.equal(snapB2.automations[0].automationMeta?.id, "mail-daily");
     } finally {
       b.proc.kill("SIGTERM");
     }
@@ -615,4 +700,495 @@ test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dyna
   }
 });
 
+test("v1.3.0 regressions: transcript cancel text, hook teardown guard, and historical subagent isolation", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v130-reg-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const emptySidecars = path.join(tempRoot, "sidecars");
+  fs.mkdirSync(emptySidecars, { recursive: true });
 
+  const now = new Date().toISOString();
+
+  // 1. Transcript with "User cancelled agent execution." -> status "canceled"
+  const txCancelId = "1111aaaa-1111-1111-1111-111111111111";
+  const txCancelDir = path.join(brainDir, txCancelId, ".system_generated", "logs");
+  fs.mkdirSync(txCancelDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(txCancelDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Auditar firewall Cisco en vivo</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [{ name: "run_command", args: { CommandLine: "show running-config" } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "SYSTEM",
+        type: "ERROR_MESSAGE",
+        status: "ERROR",
+        created_at: now,
+        content: "User cancelled agent execution.",
+      }),
+    ].join("\n"),
+  );
+
+  // 2. Historical completed subagent in Turn 1 + new RUNNING Turn 2 in same conversation -> subagent stays idle
+  const histRunId = "2222bbbb-2222-2222-2222-222222222222";
+  const histRunDir = path.join(brainDir, histRunId, ".system_generated", "logs");
+  fs.mkdirSync(histRunDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(histRunDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Turno 1: investigar archivos antiguos</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [
+          {
+            name: "invoke_subagent",
+            args: {
+              Subagents: [
+                {
+                  TypeName: "research",
+                  Role: "Investigador Turno 1",
+                  Prompt: "Revisar historial antiguo",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "SYSTEM",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: now,
+        content: '{"conversationId":"aaaa0001-0001-0001-0001-000000000001"}',
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: now,
+        content: "<SYSTEM_MESSAGE>sender=aaaa0001-0001-0001-0001-000000000001 completed</SYSTEM_MESSAGE>",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        content: "Turno 1 completado con éxito.",
+      }),
+      JSON.stringify({
+        step_index: 5,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Turno 2: ejecutar chequeo directo</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 6,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: now,
+        tool_calls: [{ name: "run_command", args: { CommandLine: "show ip route" } }],
+      }),
+    ].join("\n"),
+  );
+
+  // 3. Historical completed subagent in Turn 1 + canceled Turn 2 -> Turn 1 subagent stays idle, never wakes up canceled
+  const histCancelId = "3333cccc-3333-3333-3333-333333333333";
+  const histCancelDir = path.join(brainDir, histCancelId, ".system_generated", "logs");
+  fs.mkdirSync(histCancelDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(histCancelDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Turno 1: revisar facturas viejas</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [
+          {
+            name: "invoke_subagent",
+            args: {
+              Subagents: [
+                {
+                  TypeName: "research",
+                  Role: "Explorador Viejo Cancel",
+                  Prompt: "Buscar facturas de hace 4 horas",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "SYSTEM",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: now,
+        content: '{"conversationId":"bbbb0002-0002-0002-0002-000000000002"}',
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: now,
+        content: "<SYSTEM_MESSAGE>sender=bbbb0002-0002-0002-0002-000000000002 completed</SYSTEM_MESSAGE>",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        content: "Turno 1 finalizado.",
+      }),
+      JSON.stringify({
+        step_index: 5,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Turno 2: nueva consulta luego cancelada</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 6,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [{ name: "browser", args: { url: "https://odoo.local" } }],
+      }),
+      JSON.stringify({
+        step_index: 7,
+        source: "SYSTEM",
+        type: "ERROR_MESSAGE",
+        status: "ERROR",
+        created_at: now,
+        content: "User cancelled agent execution.",
+      }),
+    ].join("\n"),
+  );
+
+  // 4. Hook Stop USER_CANCELLED (fullyIdle: false) -> PostInvocation -> PostToolUse preserves canceled + turnActive:false
+  const hookCancelId = "4444dddd-4444-4444-4444-444444444444";
+  const hookCancelDir = path.join(brainDir, hookCancelId, ".system_generated", "logs");
+  fs.mkdirSync(hookCancelDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(hookCancelDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Conciliación bancaria Odoo</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: now,
+        tool_calls: [{ name: "browser", args: {} }],
+      }),
+    ].join("\n"),
+  );
+
+  const runHook = (payload) =>
+    new Promise((resolve, reject) => {
+      const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
+        env: { ...process.env, HOME: tempRoot },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      hp.stdout.on("data", (d) => (out += d.toString()));
+      hp.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`hook exit ${code}`))));
+      hp.stdin.write(JSON.stringify(payload));
+      hp.stdin.end();
+    });
+
+  await runHook({
+    hookEventName: "PreToolUse",
+    conversationId: hookCancelId,
+    lastUserInput: "Conciliación bancaria Odoo",
+    toolCall: { name: "browser", args: {} },
+  });
+  await runHook({
+    hookEventName: "Stop",
+    conversationId: hookCancelId,
+    terminationReason: "USER_CANCELLED",
+    fullyIdle: false,
+  });
+  await runHook({
+    hookEventName: "PostInvocation",
+    conversationId: hookCancelId,
+  });
+  await runHook({
+    hookEventName: "PostToolUse",
+    conversationId: hookCancelId,
+    toolCall: { name: "browser", args: {} },
+  });
+
+  const store = JSON.parse(
+    fs.readFileSync(path.join(tempRoot, ".gemini", "ai-office-telemetry", "live-sessions.json"), "utf8"),
+  );
+  assert.equal(store.sessions[hookCancelId]?.status, "canceled");
+  assert.equal(store.sessions[hookCancelId]?.turnActive, false);
+  assert.equal(store.sessions[hookCancelId]?.activeTool, null);
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: emptySidecars },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(t);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  try {
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "v130-regression", version: "1.3.0" },
+    });
+
+    const snapRes = await rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snap = snapRes.result.structuredContent;
+
+    const txCanceled = snap.agents.find((a) => a.conversationId === txCancelId);
+    assert.ok(txCanceled, "Expected transcript-canceled agent");
+    assert.equal(txCanceled.status, "canceled");
+    assert.equal(txCanceled.errorMessage, null);
+    assert.equal(txCanceled.currentAction, "💥 Solicitud cancelada");
+
+    const hookCanceled = snap.agents.find((a) => a.conversationId === hookCancelId);
+    assert.ok(hookCanceled, "Expected hook-canceled agent");
+    assert.equal(hookCanceled.status, "canceled");
+    assert.equal(hookCanceled.turnState, "canceled");
+    assert.equal(hookCanceled.currentAction, "💥 Solicitud cancelada");
+
+    // Historical subagents from older turns must remain idle and never wake up in snapshot.agents
+    const histRunAgent = snap.agents.find((a) => a.conversationId === histRunId);
+    assert.ok(histRunAgent, "Expected active Turn 2 parent agent");
+    assert.equal(histRunAgent.status, "working");
+
+    const histCancelAgent = snap.agents.find((a) => a.conversationId === histCancelId);
+    assert.ok(histCancelAgent, "Expected canceled Turn 2 parent agent");
+    assert.equal(histCancelAgent.status, "canceled");
+
+    const wokenHistRunSubs = snap.agents.filter(
+      (a) => a.parentConversationId === histRunId && a.status !== "idle",
+    );
+    assert.equal(wokenHistRunSubs.length, 0, "Historical Turn 1 subagent must not wake up when Turn 2 runs");
+
+    const wokenHistCancelSubs = snap.agents.filter(
+      (a) => a.parentConversationId === histCancelId && a.status !== "idle",
+    );
+    assert.equal(
+      wokenHistCancelSubs.length,
+      0,
+      "Historical Turn 1 subagent must not wake up when Turn 2 cancels",
+    );
+
+    const histRunDetail = await rpc("tools/call", {
+      name: "app_get_conversation_detail",
+      arguments: { agentId: histRunId },
+    });
+    assert.equal(histRunDetail.result.structuredContent.found, true);
+    assert.equal(histRunDetail.result.structuredContent.invokedSubagents.length, 1);
+    assert.equal(histRunDetail.result.structuredContent.invokedSubagents[0].status, "idle");
+
+    const histCancelDetail = await rpc("tools/call", {
+      name: "app_get_conversation_detail",
+      arguments: { agentId: histCancelId },
+    });
+    assert.equal(histCancelDetail.result.structuredContent.found, true);
+    assert.equal(histCancelDetail.result.structuredContent.invokedSubagents.length, 1);
+    assert.equal(histCancelDetail.result.structuredContent.invokedSubagents[0].status, "idle");
+
+    // Verify Demo Mode also keeps automations separate from agents and counts/zones
+    const demoRes = await rpc("tools/call", {
+      name: "open_ai_office",
+      arguments: { mode: "demo", view: "expanded" },
+    });
+    const demoSnap = demoRes.result.structuredContent;
+    assert.equal(demoSnap.dataMode, "demo");
+    assert.equal(demoSnap.agents.filter((a) => a.zone === "automatizaciones").length, 0);
+    assert.equal(demoSnap.automations.length, 2);
+    assert.equal(demoSnap.counts.total, demoSnap.agents.length);
+    assert.deepEqual(
+      demoSnap.zones.map((z) => z.id),
+      ["principal", "odoo", "cisco", "creativo"],
+    );
+  } finally {
+    proc.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.3.0: internal schedule tool calls with DurationSeconds produce 0 automations", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v130-timers-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const emptySidecars = path.join(tempRoot, "sidecars");
+  fs.mkdirSync(emptySidecars, { recursive: true });
+
+  const now = new Date().toISOString();
+  const timerConvId = "ffff6666-6666-6666-6666-666666666666";
+  const timerDir = path.join(brainDir, timerConvId, ".system_generated", "logs");
+  fs.mkdirSync(timerDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(timerDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Coordinar swarm y vigilar tareas</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: now,
+        tool_calls: [
+          {
+            name: "schedule",
+            args: {
+              DurationSeconds: 180,
+              Prompt: "[monitor] tick: check active swarm workers",
+            },
+          },
+          {
+            name: "schedule",
+            args: {
+              DurationSeconds: 45,
+              Prompt: "Check task-979 status and notify coordinator",
+            },
+          },
+        ],
+      }),
+    ].join("\n"),
+  );
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: emptySidecars },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(t);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  try {
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "v130-timers", version: "1.3.0" },
+    });
+
+    const snapRes = await rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snap = snapRes.result.structuredContent;
+    assert.equal(snap.automations.length, 0, "Internal DurationSeconds schedule calls must produce 0 automations");
+    assert.equal(
+      snap.agents.filter((a) => a.zone === "automatizaciones").length,
+      0,
+      "snapshot.agents must have 0 automatizaciones entries",
+    );
+  } finally {
+    proc.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

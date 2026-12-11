@@ -88,7 +88,7 @@ export const DEFAULT_OFFICE_ROSTER: RosterDesk[] = [
     name: "Browser Finanzas",
     role: "Reportes & Finanzas Odoo",
     zone: "odoo",
-    matchTokens: ["finanzas", "reportes", "contabilidad", "facturacion", "facturación", "invoice", "accounting"],
+    matchTokens: ["finanzas", "reportes", "contabilidad", "facturacion", "facturación", "invoice", "accounting", "balance", "produccion", "producción", "mayor"],
     characterStyle: {
       shirt: "#e0f2fe",
       hair: "#1f2937",

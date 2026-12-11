@@ -127,6 +127,7 @@ export interface OfficeSnapshot {
   };
   zones: ZoneSummary[];
   agents: OfficeAgent[];
+  automations: OfficeAgent[];
   recentEvents: OfficeEvent[];
 }
 

@@ -5,6 +5,7 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import type {
+  AutomationPropType,
   ConversationDetail,
   OfficeAgent,
   OfficePreferences,
@@ -112,6 +113,93 @@ function formatClock(isoStr: string): string {
   } catch {
     return "";
   }
+}
+
+function getEffectiveZoneFilter(snapshot?: OfficeSnapshot | null): ZoneId | "all" {
+  const filter = snapshot?.preferences.activeZoneFilter ?? "all";
+  if (filter === "automatizaciones" && (snapshot?.automations?.length ?? 0) === 0) {
+    return "all";
+  }
+  return filter;
+}
+
+function automationPropIcon(propType?: AutomationPropType): string {
+  switch (propType) {
+    case "mail":
+      return "📬";
+    case "erp":
+      return "🖨️";
+    case "network":
+      return "📡";
+    case "code":
+      return "💻";
+    case "calendar":
+      return "📅";
+    default:
+      return "⚙️";
+  }
+}
+
+function automationStatusChip(auto: OfficeAgent): { chipClass: string; label: string } {
+  if (auto.automationMeta?.paused) {
+    return { chipClass: "paused", label: "⏸ Pausada" };
+  }
+  if (auto.status === "working") {
+    return { chipClass: "working", label: "⚡ Ejecutando" };
+  }
+  if (auto.status === "canceled") {
+    return { chipClass: "canceled", label: "💥 Cancelada" };
+  }
+  if (auto.status === "error") {
+    return { chipClass: "error", label: "⚠ Fallo" };
+  }
+  return { chipClass: "scheduled", label: "⏱ Programada" };
+}
+
+function renderAutomationsPanel(automations: OfficeAgent[]): string {
+  if (automations.length === 0) return "";
+  return `
+    <section class="automations-panel" aria-label="Automatizaciones programadas">
+      <div class="automations-header">
+        <div class="section-label" style="color:var(--ao-annex);">⏱ Automatizaciones Programadas · Anexo (${automations.length})</div>
+        <span class="brand-sub">Estaciones automáticas en segundo plano</span>
+      </div>
+      <div class="automations-grid">
+        ${automations
+          .map((auto) => {
+            const icon = automationPropIcon(auto.automationMeta?.propType);
+            const scheduleLabel = auto.automationMeta?.scheduleLabel ?? "Programada";
+            const status = automationStatusChip(auto);
+            const isPaused = Boolean(auto.automationMeta?.paused);
+            return `
+            <div class="automation-card ${auto.status} ${isPaused ? "paused" : ""} ${state.selectedAgentId === auto.id ? "selected" : ""}" data-action="open-inspector" data-agent-id="${escapeHtml(auto.id)}">
+              <div class="automation-card-head">
+                <div class="automation-identity">
+                  <div class="automation-icon" aria-hidden="true">${icon}</div>
+                  <div style="min-width:0;">
+                    <div class="agent-name">${escapeHtml(auto.name)}</div>
+                    <span class="automation-cron-pill">⏰ ${escapeHtml(scheduleLabel)}</span>
+                  </div>
+                </div>
+                <span class="stat-chip ${status.chipClass}" style="padding:2px 7px; font-size:10.5px;">
+                  ${status.chipClass === "working" ? '<span class="pulse-dot live"></span>' : ""}
+                  ${status.label}
+                </span>
+              </div>
+              <div class="agent-card-footer">
+                <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(auto.id)}" title="Ver resumen de automatización">
+                  ${escapeHtml(auto.currentAction)}
+                </div>
+                <button class="mini-task-btn annex-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(auto.id)}" title="Probar ejecución en el Anexo">
+                  ▶ Probar
+                </button>
+              </div>
+            </div>`;
+          })
+          .join("")}
+      </div>
+    </section>
+  `;
 }
 
 function syncTheme(ctx?: ReturnType<App["getHostContext"]>): void {
@@ -227,10 +315,17 @@ async function updatePreferences(patch: Partial<OfficePreferences>): Promise<voi
 
 async function openInspector(agentId: string): Promise<void> {
   state.selectedAgentId = agentId;
+  state.inspectorDetail = null;
   state.inspectorLoading = true;
-  sim.setSelectionAndFilter(state.selectedAgentId, state.snapshot?.preferences.activeZoneFilter ?? "all");
+  sim.setSelectionAndFilter(state.selectedAgentId, getEffectiveZoneFilter(state.snapshot));
+  for (const card of bottomSlot.querySelectorAll<HTMLElement>(".agent-card, .automation-card")) {
+    const cardAgentId =
+      card.dataset.agentId ?? card.querySelector<HTMLElement>("[data-agent-id]")?.dataset.agentId ?? "";
+    card.classList.toggle("selected", cardAgentId === agentId);
+  }
   renderOverlay();
 
+  let loadedDetail: ConversationDetail | null = null;
   try {
     if (state.connectedToHost) {
       const res = await app.callServerTool({
@@ -239,21 +334,58 @@ async function openInspector(agentId: string): Promise<void> {
       });
       const payload = res.structuredContent as unknown as (ConversationDetail & { found?: boolean }) | undefined;
       if (payload && payload.found !== false && payload.agent) {
-        state.inspectorDetail = payload;
+        loadedDetail = payload;
       }
     } else if (hasLocalHttpBridge()) {
       const res = await fetch(`/api/detail?agentId=${encodeURIComponent(agentId)}`, { cache: "no-store" });
       if (res.ok) {
         const payload = (await res.json()) as ConversationDetail & { found?: boolean };
         if (payload && payload.found !== false && payload.agent) {
-          state.inspectorDetail = payload;
+          loadedDetail = payload;
         }
       }
     } else {
-      state.inspectorDetail = buildDemoConversationDetail(agentId, localFallbackPrefs);
+      loadedDetail = buildDemoConversationDetail(agentId, localFallbackPrefs);
+    }
+
+    if (!loadedDetail && state.snapshot) {
+      const localEntity = [...state.snapshot.agents, ...(state.snapshot.automations ?? [])].find(
+        (a) => a.id === agentId || a.deskId === agentId || a.conversationId === agentId,
+      );
+      if (localEntity) {
+        loadedDetail = {
+          agent: localEntity,
+          transcriptPath: null,
+          steps: [],
+          definedSubagents: [],
+          invokedSubagents: localEntity.subagents ?? [],
+        };
+      }
+    }
+  } catch {
+    if (state.snapshot) {
+      const localEntity = [...state.snapshot.agents, ...(state.snapshot.automations ?? [])].find(
+        (a) => a.id === agentId || a.deskId === agentId || a.conversationId === agentId,
+      );
+      if (localEntity) {
+        loadedDetail = {
+          agent: localEntity,
+          transcriptPath: null,
+          steps: [],
+          definedSubagents: [],
+          invokedSubagents: localEntity.subagents ?? [],
+        };
+      }
     }
   } finally {
+    if (state.selectedAgentId !== agentId) return;
+    state.inspectorDetail = loadedDetail;
     state.inspectorLoading = false;
+    if (!state.inspectorDetail) {
+      state.selectedAgentId = null;
+      sim.setSelectionAndFilter(null, getEffectiveZoneFilter(state.snapshot));
+      showToast("No se encontró el expediente de este elemento");
+    }
     renderOverlay();
   }
 }
@@ -262,15 +394,19 @@ function closeInspector(): void {
   state.selectedAgentId = null;
   state.inspectorDetail = null;
   state.inspectorLoading = false;
-  sim.setSelectionAndFilter(null, state.snapshot?.preferences.activeZoneFilter ?? "all");
+  sim.setSelectionAndFilter(null, getEffectiveZoneFilter(state.snapshot));
   renderChrome();
   renderOverlay();
 }
 
 async function attachAgentToPrompt(agentId: string): Promise<void> {
-  const agent = state.snapshot?.agents.find((a) => a.id === agentId);
+  const allEntities = [...(state.snapshot?.agents ?? []), ...(state.snapshot?.automations ?? [])];
+  const agent = allEntities.find((a) => a.id === agentId || a.conversationId === agentId);
   if (!agent) return;
-  const text = `[Antigravity AI Office] Agente ${agent.name} (${agent.role}) · Estado: ${agent.status} · Acción: ${agent.currentAction} · Conversación: ${agent.conversationTitle} — ${agent.summary}`;
+  const roleOrKind = agent.automationMeta
+    ? `Automatización · ${agent.automationMeta.scheduleLabel}`
+    : agent.role;
+  const text = `[Antigravity AI Office] ${agent.automationMeta ? "Automatización" : "Agente"} ${agent.name} (${roleOrKind}) · Estado: ${agent.status} · Acción: ${agent.currentAction} · Conversación: ${agent.conversationTitle} — ${agent.summary}`;
   if (state.connectedToHost && state.canAttachContext) {
     try {
       await app.updateModelContext({
@@ -367,8 +503,10 @@ function renderChrome(): void {
   }
 
   const { counts, zones, agents, preferences, dataMode, brainDirs, recentEvents } = snapshot;
+  const automations = snapshot.automations ?? [];
+  const effectiveFilter = getEffectiveZoneFilter(snapshot);
   root.dataset.view = preferences.viewMode;
-  sim.setSelectionAndFilter(state.selectedAgentId, preferences.activeZoneFilter);
+  sim.setSelectionAndFilter(state.selectedAgentId, effectiveFilter);
   sim.canvas.classList.toggle("zoomed", state.zoomed);
 
   if (preferences.viewMode === "mini") {
@@ -544,18 +682,26 @@ function renderChrome(): void {
       </div>
 
       <nav class="zone-strip" aria-label="Filtrar por sector">
-        <button class="zone-tab ${preferences.activeZoneFilter === "all" ? "active" : ""}" data-action="filter-zone" data-zone="all">
+        <button class="zone-tab ${effectiveFilter === "all" ? "active" : ""}" data-action="filter-zone" data-zone="all">
           Todos (${counts.total})
         </button>
         ${zones
+          .filter((z) => z.id !== "automatizaciones")
           .map(
             (z) => `
-            <button class="zone-tab ${preferences.activeZoneFilter === z.id ? "active" : ""}" data-action="filter-zone" data-zone="${z.id}">
+            <button class="zone-tab ${effectiveFilter === z.id ? "active" : ""}" data-action="filter-zone" data-zone="${z.id}">
               <span class="zone-dot" style="background:${z.accent};"></span>
               ${escapeHtml(z.name)} (${z.working}/${z.total})
             </button>`,
           )
           .join("")}
+        ${
+          automations.length > 0
+            ? `<button class="zone-tab annex-tab ${effectiveFilter === "automatizaciones" ? "active" : ""}" data-action="filter-zone" data-zone="automatizaciones">
+                ⏱ Automatizaciones (${automations.length})
+              </button>`
+            : ""
+        }
       </nav>
     </div>
   `;
@@ -565,42 +711,52 @@ function renderChrome(): void {
     <span style="font-family:var(--ao-mono);">${formatClock(snapshot.generatedAt)}</span>
   `;
 
+  const showRoster = effectiveFilter !== "automatizaciones";
   const visibleAgents =
-    preferences.activeZoneFilter === "all"
+    effectiveFilter === "all"
       ? agents
-      : agents.filter((a) => a.zone === preferences.activeZoneFilter);
+      : effectiveFilter === "automatizaciones"
+        ? []
+        : agents.filter((a) => a.zone === effectiveFilter);
+  const showAutomations = automations.length > 0 && (effectiveFilter === "all" || effectiveFilter === "automatizaciones");
 
   bottomSlot.innerHTML = `
-    <section class="roster-grid" aria-label="Personal en la oficina">
-      ${visibleAgents
-        .map((a: OfficeAgent) => {
-          const avatarUrl = getAgentPixelPortraitUrl(a.deskId, a.characterStyle);
-          return `
-          <div class="agent-card ${a.status} ${state.selectedAgentId === a.id ? "selected" : ""}">
-            <div class="agent-card-head">
-              <div class="agent-identity" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}">
-                <img src="${avatarUrl}" alt="${escapeHtml(a.name)}" class="pixel-portrait" />
-                <div style="min-width:0;">
-                  <div class="agent-name">${escapeHtml(a.name)}</div>
-                  <div class="agent-role">${escapeHtml(a.role)}</div>
-                </div>
-              </div>
-              <span class="stat-chip ${a.status}" style="padding:2px 7px; font-size:10.5px;">
-                ${a.status === "working" ? "Activo" : a.status === "canceled" ? "💥 Cancelado" : a.status === "error" ? "Alerta" : "Café"}
-              </span>
-            </div>
-            <div class="agent-card-footer">
-              <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}" title="Ver resumen de conversación">
-                ${escapeHtml(a.currentAction)}
-              </div>
-              <button class="mini-task-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(a.id)}" title="Mandar a caminar y ejecutar tarea">
-                ⚡ Tarea
-              </button>
-            </div>
-          </div>`;
-        })
-        .join("")}
-    </section>
+    ${
+      showRoster
+        ? `<section class="roster-grid" aria-label="Personal en la oficina">
+            ${visibleAgents
+              .map((a: OfficeAgent) => {
+                const avatarUrl = getAgentPixelPortraitUrl(a.deskId, a.characterStyle);
+                return `
+                <div class="agent-card ${a.status} ${state.selectedAgentId === a.id ? "selected" : ""}">
+                  <div class="agent-card-head">
+                    <div class="agent-identity" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}">
+                      <img src="${avatarUrl}" alt="${escapeHtml(a.name)}" class="pixel-portrait" />
+                      <div style="min-width:0;">
+                        <div class="agent-name">${escapeHtml(a.name)}</div>
+                        <div class="agent-role">${escapeHtml(a.role)}</div>
+                      </div>
+                    </div>
+                    <span class="stat-chip ${a.status}" style="padding:2px 7px; font-size:10.5px;">
+                      ${a.status === "working" ? "Activo" : a.status === "canceled" ? "💥 Cancelado" : a.status === "error" ? "Alerta" : "Café"}
+                    </span>
+                  </div>
+                  <div class="agent-card-footer">
+                    <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}" title="Ver resumen de conversación">
+                      ${escapeHtml(a.currentAction)}
+                    </div>
+                    <button class="mini-task-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(a.id)}" title="Mandar a caminar y ejecutar tarea">
+                      ⚡ Tarea
+                    </button>
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </section>`
+        : ""
+    }
+
+    ${showAutomations ? renderAutomationsPanel(automations) : ""}
 
     ${
       recentEvents.length > 0
@@ -715,7 +871,7 @@ root.addEventListener("click", (event) => {
 
   // Live 2D Pixel Office interactive choreography triggers!
   if (action === "sim-task-all") {
-    const activeFilter = state.snapshot?.preferences.activeZoneFilter ?? "all";
+    const activeFilter = getEffectiveZoneFilter(state.snapshot);
     sim.triggerInteractiveTask(activeFilter);
     showToast("⚡ ¡Orden enviada! Los agentes caminan a sus puestos");
     return;
@@ -724,7 +880,14 @@ root.addEventListener("click", (event) => {
     const id = actionEl.dataset.agentId;
     if (id) {
       sim.triggerInteractiveTask("all", id);
-      showToast("⚡ Agente en camino a ejecutar la tarea");
+      const isAutomation = (state.snapshot?.automations ?? []).some(
+        (a) => a.id === id || a.deskId === id,
+      );
+      showToast(
+        isAutomation
+          ? "▶ Probando automatización en el Anexo"
+          : "⚡ Agente en camino a ejecutar la tarea",
+      );
     }
     return;
   }

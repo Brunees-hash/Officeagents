@@ -67,6 +67,8 @@ interface SimActor {
   overrideTimer: number;
   lastServerStatus: AgentStatus;
   lastServerAction: string;
+  lastCancelStamp: string;
+  errandStep: number;
 }
 
 interface FloatingParticle {
@@ -256,7 +258,9 @@ export class PixelOfficeSimulation {
     const seenKeys = new Set<string>();
     let nextAnnexSlot = 0;
 
-    snapshot.agents.forEach((agent, idx) => {
+    const allEntities = [...snapshot.agents, ...(snapshot.automations ?? [])];
+
+    allEntities.forEach((agent, idx) => {
       const actorKey = agent.deskId || agent.id;
       seenKeys.add(actorKey);
 
@@ -309,7 +313,10 @@ export class PixelOfficeSimulation {
                   : agent.status === "working"
                     ? "at_desk_working"
                     : "at_desk_idle",
-          routineTimer: 2 + (idx * 1.4) % 5,
+          routineTimer:
+            agent.zone === "automatizaciones" && agent.status === "working"
+              ? 4 + ((idx * 1.3) % 3)
+              : 2 + ((idx * 1.4) % 5),
           heldItem: isArrivingReinforcement || walkInFromBriefing ? "folder" : "none",
           reaction:
             agent.status === "canceled"
@@ -339,10 +346,13 @@ export class PixelOfficeSimulation {
           overrideTimer: 0,
           lastServerStatus: agent.status,
           lastServerAction: agent.currentAction,
+          lastCancelStamp: "",
+          errandStep: 0,
         };
         this.actors.set(actorKey, actor);
 
         if (agent.status === "canceled") {
+          actor.lastCancelStamp = agent.lastUpdatedAt || String(Date.now());
           this.triggerComputerExplosion(actor);
         } else if (isArrivingReinforcement || walkInFromBriefing) {
           this.navigateActorTo(actor, seat, isArrivingReinforcement ? 74 : 64);
@@ -368,10 +378,21 @@ export class PixelOfficeSimulation {
       actor.lastServerStatus = agent.status;
       actor.lastServerAction = agent.currentAction;
 
+      if (agent.status === "canceled" || agent.status === "error") {
+        actor.overrideTimer = 0;
+        actor.overrideStatus = null;
+        actor.overrideAction = null;
+      }
+
       if (actor.overrideTimer > 0) return;
 
-      if (agent.status === "canceled" && prevStatus !== "canceled") {
+      if (
+        agent.status === "canceled" &&
+        (prevStatus !== "canceled" ||
+          (agent.lastUpdatedAt !== actor.lastCancelStamp && !this.deskExplosions.has(actor.deskId)))
+      ) {
         actor.idleConfirmTimer = 0;
+        actor.lastCancelStamp = agent.lastUpdatedAt || String(Date.now());
         this.triggerComputerExplosion(actor);
       } else if (agent.status === "error" && prevStatus !== "error") {
         actor.idleConfirmTimer = 0;
@@ -417,6 +438,12 @@ export class PixelOfficeSimulation {
       actor.routine = "walking_to_desk_task";
       this.setReaction(actor, "⏰ ¡Hora del cron!", 3.2);
       this.navigateActorTo(actor, seat, 70);
+      if (actor.path.length === 0) {
+        actor.routine = "at_desk_working";
+        actor.heldItem = "none";
+        actor.facing = seat.facing ?? "down";
+        actor.routineTimer = 4 + Math.random() * 3;
+      }
       return;
     }
 
@@ -430,16 +457,16 @@ export class PixelOfficeSimulation {
       actor.routine = "walking_to_desk_task";
       this.setReaction(actor, "⚡ ¡A trabajar!", 2.8);
       this.navigateActorTo(actor, seat, 74);
+      if (actor.path.length === 0) {
+        actor.routine = "at_desk_working";
+        actor.heldItem = "none";
+        actor.facing = seat.facing ?? "down";
+        actor.routineTimer = 7 + Math.random() * 6;
+      }
     }
   }
 
   private startCoffeeRun(actor: SimActor): void {
-    // Automation Annex agents stay in their station unless they are delivering reports
-    if (actor.agent.zone === "automatizaciones") {
-      actor.routine = "at_desk_idle";
-      actor.routineTimer = 8;
-      return;
-    }
     actor.routine = "walking_to_coffee";
     actor.heldItem = "none";
     this.navigateActorTo(actor, OFFICE_POIS.coffeeMaker, 52);
@@ -675,6 +702,8 @@ export class PixelOfficeSimulation {
       overrideTimer: 22,
       lastServerStatus: "working",
       lastServerAction: params.taskText,
+      lastCancelStamp: "",
+      errandStep: 0,
     };
 
     this.actors.set(tempKey, actor);
@@ -708,11 +737,143 @@ export class PixelOfficeSimulation {
         : { spot: OFFICE_POIS.creativePlotter, reaction: "🖼️ Revisando plotter", item: "none" };
     }
     if (actor.agent.zone === "automatizaciones") {
-      return { spot: OFFICE_POIS.bossGuestRight, reaction: "📩 Entregando resumen", item: "folder" };
+      const useFirst = actor.errandStep % 2 === 0;
+      actor.errandStep++;
+      const propType = actor.agent.automationMeta?.propType;
+      if (propType === "mail") {
+        return useFirst
+          ? { spot: OFFICE_POIS.bossGuestRight, reaction: "📩 Entregando resumen de correos", item: "folder" }
+          : { spot: OFFICE_POIS.receptionFront, reaction: "📬 Revisando bandeja", item: "folder" };
+      }
+      if (propType === "erp") {
+        return useFirst
+          ? { spot: OFFICE_POIS.copier, reaction: "🖨️ Imprimiendo reporte ERP", item: "folder" }
+          : { spot: OFFICE_POIS.odooCabinets, reaction: "🗂️ Archivando reporte Odoo", item: "folder" };
+      }
+      if (propType === "network") {
+        return useFirst
+          ? { spot: OFFICE_POIS.ciscoRack, reaction: "📡 Chequeando rack Cisco", item: "folder" }
+          : { spot: OFFICE_POIS.bossGuestLeft, reaction: "📊 Reportando ping WAN", item: "folder" };
+      }
+      return useFirst
+        ? { spot: OFFICE_POIS.copier, reaction: "🖨️ Procesando rutina", item: "folder" }
+        : { spot: OFFICE_POIS.bossGuestRight, reaction: "📋 Sincronizando cron", item: "folder" };
     }
     return Math.random() < 0.65
       ? { spot: OFFICE_POIS.bullpenSupervisor, reaction: "👀 ¿Cómo va el equipo?", item: "coffee" }
       : { spot: OFFICE_POIS.bossWindowLook, reaction: "☕ Pensando estrategia", item: "coffee" };
+  }
+
+  private pickAnnexPatrolTile(actor: SimActor, seat: GridPoint, neighborOnly = false): GridPoint {
+    const ty = 19;
+    const minTx = 27;
+    const maxTx = 36;
+    const candidates: number[] = [];
+
+    if (neighborOnly) {
+      for (const offset of [-1, 0, 1, -2, 2]) {
+        const tx = Math.max(minTx, Math.min(maxTx, seat.tx + offset));
+        if (this.walkGrid[ty]?.[tx] && !candidates.includes(tx)) {
+          candidates.push(tx);
+        }
+      }
+    } else {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        if (this.walkGrid[ty]?.[tx]) {
+          candidates.push(tx);
+        }
+      }
+    }
+
+    if (candidates.length === 0) {
+      return { tx: Math.max(minTx, Math.min(maxTx, seat.tx)), ty, facing: "down" };
+    }
+
+    const filtered = candidates.filter((tx) => tx !== actor.tx || actor.ty !== ty);
+    const pool = filtered.length > 0 ? filtered : candidates;
+    const chosenTx = pool[Math.floor(Math.random() * pool.length)];
+    const facings: Facing[] = ["down", "left", "right"];
+    const facing = facings[Math.floor(Math.random() * facings.length)];
+    return { tx: chosenTx, ty, facing };
+  }
+
+  private advanceIdleAutomationActor(actor: SimActor, seat: GridPoint): void {
+    const paused = Boolean(actor.agent.automationMeta?.paused);
+    const seatPx = tileCenterPx(seat.tx, seat.ty);
+    const isAtSeat = Math.abs(actor.x - seatPx.x) < 4 && Math.abs(actor.y - seatPx.y) < 4;
+
+    if (actor.routine === "brewing_coffee") {
+      actor.heldItem = "coffee";
+      actor.routine = "at_desk_idle";
+      this.setReaction(actor, "☕ Café recién hecho", 2.8);
+      this.navigateActorTo(actor, seat, 48);
+      if (actor.path.length === 0) {
+        actor.routineTimer = paused ? 7 + Math.random() * 3 : 4.5 + Math.random() * 3;
+      }
+      return;
+    }
+
+    if (!isAtSeat || actor.routine === "at_lounge" || actor.routine === "at_work_errand") {
+      actor.routine = "at_desk_idle";
+      actor.heldItem = "none";
+      this.navigateActorTo(actor, seat, paused ? 44 : 52);
+      if (actor.path.length === 0) {
+        actor.facing = seat.facing ?? "down";
+        actor.routineTimer = paused ? 7 + Math.random() * 3 : 4.5 + Math.random() * 3;
+      }
+      return;
+    }
+
+    if (paused) {
+      if (Math.random() < 0.35) {
+        const dest =
+          Math.random() < 0.45
+            ? OFFICE_POIS.waterCoolerRight
+            : this.pickAnnexPatrolTile(actor, seat, true);
+        actor.routine = "walking_to_lounge";
+        actor.heldItem = "none";
+        this.setReaction(actor, "⏸ Rutina en pausa", 3.2);
+        this.navigateActorTo(actor, dest, 44);
+        if (actor.path.length === 0) {
+          actor.routine = "at_desk_idle";
+          actor.routineTimer = 7 + Math.random() * 3;
+        }
+      } else {
+        actor.routine = "at_desk_idle";
+        actor.routineTimer = 7 + Math.random() * 3;
+      }
+      return;
+    }
+
+    const isPatrolStep = actor.errandStep % 2 === 0;
+    const prepIdx = Math.floor(actor.errandStep / 2) % 4;
+    actor.errandStep++;
+
+    if (isPatrolStep) {
+      const patrolSpot = this.pickAnnexPatrolTile(actor, seat, false);
+      actor.routine = "walking_to_lounge";
+      actor.heldItem = "none";
+      this.setReaction(actor, "⏱ Vigilando próximo cron", 3.2);
+      this.navigateActorTo(actor, patrolSpot, 50);
+    } else {
+      const prepChoices: Array<{ poi: keyof typeof OFFICE_POIS; reaction: string; item: HeldItem }> = [
+        { poi: "copier", reaction: "📬 Revisando cola", item: "folder" },
+        { poi: "waterCoolerRight", reaction: "☕ Esperando horario programado", item: "coffee" },
+        { poi: "coffeeMaker", reaction: "☕ Esperando horario programado", item: "coffee" },
+        { poi: "odooCabinets", reaction: "📬 Revisando cola", item: "folder" },
+      ];
+      const prep = prepChoices[prepIdx];
+      actor.routine = "walking_to_lounge";
+      actor.heldItem = prep.item;
+      this.setReaction(actor, prep.reaction, 3.2);
+      this.navigateActorTo(actor, OFFICE_POIS[prep.poi], 52);
+    }
+
+    if (actor.path.length === 0) {
+      actor.routine = "at_desk_idle";
+      actor.heldItem = "none";
+      actor.routineTimer = 4.5 + Math.random() * 3;
+    }
   }
 
   private update(dt: number): void {
@@ -910,22 +1071,40 @@ export class PixelOfficeSimulation {
           this.navigateActorTo(actor, seat, 68);
         } else if (actor.routine === "at_desk_working") {
           // Stay seated if waiting on thinking/subagents; only do brief physical work errands when using tools
-          if (actor.agent.turnState !== "thinking" && Math.random() < 0.35) {
+          const isAutomation = actor.agent.zone === "automatizaciones";
+          const errandChance = isAutomation ? 0.55 : 0.35;
+          if ((isAutomation || actor.agent.turnState !== "thinking") && Math.random() < errandChance) {
             const errand = this.pickWorkErrandSpot(actor);
             actor.routine = "walking_work_errand";
             actor.heldItem = errand.item;
             this.setReaction(actor, errand.reaction, 3.2);
             this.navigateActorTo(actor, errand.spot, 64);
+            if (actor.path.length === 0) {
+              actor.routine = "at_work_errand";
+              actor.routineTimer = 3.2 + Math.random() * 2;
+            }
           } else {
-            actor.routineTimer = 6 + Math.random() * 6;
+            actor.routineTimer = isAutomation ? 4 + Math.random() * 3 : 6 + Math.random() * 6;
           }
         } else if (actor.routine === "at_work_errand") {
           actor.routine = "walking_to_desk_task";
           this.navigateActorTo(actor, seat, 66);
+          if (actor.path.length === 0) {
+            actor.routine = "at_desk_working";
+            actor.heldItem = "none";
+            actor.facing = seat.facing ?? "down";
+            actor.routineTimer = actor.agent.zone === "automatizaciones" ? 4 + Math.random() * 3 : 7 + Math.random() * 6;
+          }
         } else {
           actor.routine = "walking_to_desk_task";
           this.setReaction(actor, "⚡ ¡Volviendo al puesto!", 2.6);
           this.navigateActorTo(actor, seat, 70);
+          if (actor.path.length === 0) {
+            actor.routine = "at_desk_working";
+            actor.heldItem = "none";
+            actor.facing = seat.facing ?? "down";
+            actor.routineTimer = actor.agent.zone === "automatizaciones" ? 4 + Math.random() * 3 : 7 + Math.random() * 6;
+          }
         }
       } else {
         // IDLE autonomous life (only if hysteresis has already finished!)
@@ -934,8 +1113,7 @@ export class PixelOfficeSimulation {
           continue;
         }
         if (actor.agent.zone === "automatizaciones") {
-          actor.routine = "at_desk_idle";
-          actor.routineTimer = 8;
+          this.advanceIdleAutomationActor(actor, seat);
           continue;
         }
 
@@ -1006,9 +1184,16 @@ export class PixelOfficeSimulation {
     }
 
     if (actor.routine === "walking_to_desk_task") {
-      actor.routine = "at_desk_working";
+      actor.routine = status === "working" ? "at_desk_working" : "at_desk_idle";
       actor.heldItem = "none";
-      actor.routineTimer = 7 + Math.random() * 6;
+      actor.routineTimer =
+        actor.agent.zone === "automatizaciones"
+          ? status === "working"
+            ? 4 + Math.random() * 3
+            : actor.agent.automationMeta?.paused
+              ? 7 + Math.random() * 3
+              : 4.5 + Math.random() * 3
+          : 7 + Math.random() * 6;
       return;
     }
 
@@ -1027,7 +1212,10 @@ export class PixelOfficeSimulation {
 
     if (actor.routine === "walking_to_lounge") {
       actor.routine = "at_lounge";
-      actor.routineTimer = 5 + Math.random() * 5;
+      actor.routineTimer =
+        actor.agent.zone === "automatizaciones"
+          ? 2.6 + Math.random() * 2.0
+          : 5 + Math.random() * 5;
       return;
     }
 
@@ -1038,13 +1226,20 @@ export class PixelOfficeSimulation {
 
     if (status === "working") {
       actor.routine = "at_desk_working";
-      actor.routineTimer = 8;
+      actor.routineTimer = actor.agent.zone === "automatizaciones" ? 4 + Math.random() * 3 : 8;
     } else if (status === "error") {
       actor.routine = "error_panic";
       actor.routineTimer = 3.5;
     } else {
       actor.routine = "at_desk_idle";
-      actor.routineTimer = 6;
+      if (actor.agent.zone === "automatizaciones") {
+        actor.heldItem = "none";
+        actor.routineTimer = actor.agent.automationMeta?.paused
+          ? 7 + Math.random() * 3
+          : 4.5 + Math.random() * 3;
+      } else {
+        actor.routineTimer = 6;
+      }
     }
   }
 

@@ -70,6 +70,73 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const CANCEL_REASON_RE = /cancell?ed|abort|interrupt/i;
+const CANCEL_TEXT_RE =
+  /user[_\s-]*cancell?ed|cancell?ed\s+agent\s+execution|agent\s+execution\s+(?:was\s+)?cancell?ed|cancell?ed\s+by\s+user|execution\s+cancell?ed|context\s+cancell?ed|request\s+aborted|operation\s+cancell?ed/i;
+
+function extractTextField(value) {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "object") {
+    if (typeof value.message === "string") return value.message;
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return "";
+    }
+  }
+  return String(value);
+}
+
+function isCancelPayload(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (payload.canceled === true || payload.cancelled === true || payload.aborted === true) {
+    return true;
+  }
+  const reasons = [
+    payload.terminationReason,
+    payload.stopReason,
+    payload.finishReason,
+    payload.reason,
+    payload.status,
+  ];
+  for (const r of reasons) {
+    if (r !== undefined && r !== null && CANCEL_REASON_RE.test(String(r))) {
+      return true;
+    }
+  }
+  const errText = extractTextField(payload.error);
+  if (errText && CANCEL_TEXT_RE.test(errText)) {
+    return true;
+  }
+  const msgText = extractTextField(payload.message);
+  if (msgText && CANCEL_TEXT_RE.test(msgText)) {
+    return true;
+  }
+  return false;
+}
+
+function markCanceled(prev, nowMs, payload) {
+  const reason = String(
+    payload?.terminationReason ||
+      payload?.stopReason ||
+      payload?.finishReason ||
+      payload?.reason ||
+      prev.terminationReason ||
+      "USER_CANCELED",
+  );
+  prev.terminationReason = reason || null;
+  prev.turnActive = false;
+  prev.status = "canceled";
+  prev.canceledAtMs = nowMs;
+  prev.activeTool = null;
+  prev.error = "Solicitud cancelada por el usuario";
+  prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+    ...s,
+    status: "canceled",
+  }));
+}
+
 function respondForEvent(eventName) {
   if (eventName === "PreToolUse") {
     process.stdout.write(JSON.stringify({ decision: "allow" }));
@@ -157,6 +224,7 @@ async function main() {
         prev.status = "working";
         prev.error = null;
         prev.terminationReason = null;
+        prev.canceledAtMs = 0;
         if (eventName === "PreInvocation") {
           // Model is thinking / formulating next step
           prev.activeTool = prev.activeTool || null;
@@ -166,6 +234,7 @@ async function main() {
         prev.status = "working";
         prev.error = null;
         prev.terminationReason = null;
+        prev.canceledAtMs = 0;
         const tc = payload.toolCall || {};
         prev.activeTool = tc.name || null;
         prev.toolArgs = tc.args || null;
@@ -202,10 +271,22 @@ async function main() {
         }
       } else if (eventName === "PostToolUse") {
         const tc = payload.toolCall || {};
-        if (payload.error) {
+        const inCancelTeardown =
+          prev.status === "canceled" ||
+          (prev.turnActive === false && nowMs - (prev.canceledAtMs || 0) < 15000);
+
+        if (isCancelPayload(payload)) {
+          markCanceled(prev, nowMs, payload);
+        } else if (inCancelTeardown) {
+          prev.turnActive = false;
+          prev.activeTool = null;
+          if (tc.name === "manage_subagents" && (tc.args?.Action === "kill" || tc.args?.Action === "kill_all")) {
+            prev.spawnedSubagents = [];
+          }
+        } else if (payload.error) {
           prev.status = "error";
           prev.turnActive = true;
-          prev.error = String(payload.error).slice(0, 200);
+          prev.error = extractTextField(payload.error).slice(0, 200);
         } else {
           // Tool completed, turn continues back to model thinking
           prev.status = "working";
@@ -215,27 +296,35 @@ async function main() {
           }
         }
       } else if (eventName === "PostInvocation") {
-        // Model finished one step; turn remains active until Stop hook confirms completion
-        prev.status = "working";
-        prev.turnActive = true;
+        const inCancelTeardown =
+          prev.status === "canceled" ||
+          (prev.turnActive === false && nowMs - (prev.canceledAtMs || 0) < 15000);
+
+        if (isCancelPayload(payload)) {
+          markCanceled(prev, nowMs, payload);
+        } else if (inCancelTeardown) {
+          prev.turnActive = false;
+          prev.activeTool = null;
+        } else {
+          // Model finished one step; turn remains active until Stop hook confirms completion
+          prev.status = "working";
+          prev.turnActive = true;
+        }
       } else if (eventName === "Stop") {
-        const reason = String(payload.terminationReason || "");
+        const reason = String(
+          payload.terminationReason || payload.stopReason || payload.finishReason || payload.reason || "",
+        );
         prev.terminationReason = reason || null;
 
-        if (reason === "USER_CANCELED") {
+        if (isCancelPayload(payload)) {
+          markCanceled(prev, nowMs, payload);
+        } else if (prev.status === "canceled" && nowMs - (prev.canceledAtMs || 0) < 15000) {
           prev.turnActive = false;
-          prev.status = "canceled";
-          prev.canceledAtMs = nowMs;
           prev.activeTool = null;
-          prev.error = "Solicitud cancelada por el usuario";
-          prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
-            ...s,
-            status: "canceled",
-          }));
         } else if (payload.error || reason === "ERROR") {
           prev.turnActive = false;
           prev.status = "error";
-          prev.error = String(payload.error || "Ejecución detenida con error").slice(0, 200);
+          prev.error = (extractTextField(payload.error) || "Ejecución detenida con error").slice(0, 200);
         } else if (payload.fullyIdle === false) {
           prev.turnActive = true;
           prev.status = "working";
