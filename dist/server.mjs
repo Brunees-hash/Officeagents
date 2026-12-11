@@ -28821,6 +28821,12 @@ var ZONE_METADATA = {
     name: "Rinc\xF3n Creativo",
     subtitle: "Generador de Im\xE1genes & Assets",
     accent: "#e11d48"
+  },
+  automatizaciones: {
+    id: "automatizaciones",
+    name: "Anexo Automatizaciones",
+    subtitle: "Estaciones din\xE1micas (/automation \xB7 /schedule)",
+    accent: "#7c3aed"
   }
 };
 var DEFAULT_OFFICE_ROSTER = [
@@ -28983,19 +28989,64 @@ function formatToolActionSpanish(toolName, args) {
     const cmd = typeof args?.CommandLine === "string" ? args.CommandLine.slice(0, 34) : "comando";
     return `Terminal: ${cmd}${typeof args?.CommandLine === "string" && args.CommandLine.length > 34 ? "\u2026" : ""}`;
   }
-  if (t === "view_file") return "Leyendo archivo del proyecto";
-  if (t === "write_to_file" || t === "replace_file_content" || t === "multi_replace_file_content") {
+  if (t === "view_file" || t === "read_file") return "Leyendo archivo del proyecto";
+  if (t === "write_to_file" || t === "write_file" || t === "replace_file_content" || t === "multi_replace_file_content" || t === "edit_file") {
     return "Editando c\xF3digo fuente";
   }
   if (t === "google_search" || t === "search_web") return "Buscando documentaci\xF3n en web";
   if (t.includes("browser")) return "Navegando UI web en vivo";
   if (t === "send_message") return "Coordinando con subagente";
+  if (t === "schedule") return "Programando automatizaci\xF3n";
   return `Usando ${toolName}`;
+}
+function classifyAutomationProp(text) {
+  const lower = text.toLowerCase();
+  if (/\b(correo|correos|gmail|email|mail|inbox|bandeja|mensaje|mensajes)\b/.test(lower)) {
+    return "mail";
+  }
+  if (/\b(odoo|erp|factura|facturas|reporte|reportes|contabilidad|finanzas|sheets|excel|pdf)\b/.test(lower)) {
+    return "erp";
+  }
+  if (/\b(cisco|ping|red|redes|router|switch|vlan|uptime|servidor|latencia|bgp|ospf|syslog)\b/.test(lower)) {
+    return "network";
+  }
+  if (/\b(github|pr|pull\s*request|commit|deploy|ci|cd|test|build|repo|git)\b/.test(lower)) {
+    return "code";
+  }
+  if (/\b(calendar|calendario|reuni[oó]n|agenda|recordatorio|cita|evento)\b/.test(lower)) {
+    return "calendar";
+  }
+  return "general";
+}
+function formatCronSchedule(cronRaw) {
+  const cleaned = cronRaw.replace(/^CRON_TZ=\S+\s+/i, "").trim();
+  const parts = cleaned.split(/\s+/);
+  if (parts.length < 5) return cleaned || "Programada";
+  const [min, hour, dom, mon, dow] = parts;
+  if (min.startsWith("*/") && hour === "*") {
+    return `Cada ${min.slice(2)} min`;
+  }
+  if (/^\d+$/.test(min) && hour.startsWith("*/")) {
+    return `Cada ${hour.slice(2)}h`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
+    const hh = hour.padStart(2, "0");
+    const mm = min.padStart(2, "0");
+    if (dom === "*" && mon === "*" && dow === "*") {
+      return `Diario ${hh}:${mm}`;
+    }
+    if (dom === "*" && mon === "*" && dow !== "*") {
+      return `Semanal ${hh}:${mm}`;
+    }
+    return `${hh}:${mm}`;
+  }
+  return cleaned;
 }
 
 // src/server/brain-watcher.ts
 var ACTIVE_RECENCY_MS = 18e4;
 var SUBAGENT_TEMP_TTL_MS = 24e4;
+var CANCELED_DISPLAY_TTL_MS = 22e3;
 var RECENT_CONVERSATION_LIMIT = 36;
 function stripEnvelopeTags(raw) {
   if (!raw) return "";
@@ -29047,14 +29098,17 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   let currentAction = "En espera";
   let lastStatusRaw = "DONE";
   let errorMessage = null;
+  let wasCanceled = false;
   let hasHumanTurn = false;
   let lastCreatedAt = new Date(meta.mtimeMs).toISOString();
   let lastPlannerHadToolCalls = false;
+  let lastPlannerHadFinalText = false;
   let waitingOnSubagents = false;
   const recentTools = [];
   const definedSubagents = /* @__PURE__ */ new Set();
   const invokedSubagents = [];
   const completedSubagentIds = /* @__PURE__ */ new Set();
+  const scheduledTasks = [];
   const steps = [];
   const contentParts = [];
   for (let i = 0; i < lines.length; i++) {
@@ -29075,6 +29129,9 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     const text = contentToString(record2.content);
     const cleaned = type === "USER_INPUT" ? stripEnvelopeTags(text) : text.trim();
     if (type === "USER_INPUT" || source === "USER_EXPLICIT") {
+      wasCanceled = false;
+      errorMessage = null;
+      lastPlannerHadFinalText = false;
       if (cleaned) {
         hasHumanTurn = true;
         if (!title) title = truncateText(cleaned, 72);
@@ -29082,6 +29139,9 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       }
     } else if (cleaned && contentParts.length < 8) {
       contentParts.push(cleaned.slice(0, 180));
+    }
+    if (status === "CANCELLED" || status === "CANCELED" || String(record2.termination_reason ?? "").toUpperCase() === "USER_CANCELED" || /USER_CANCELED/i.test(text)) {
+      wasCanceled = true;
     }
     if (type === "SYSTEM_MESSAGE" && /sender=([0-9a-f-]{16,64})/i.test(text)) {
       const m2 = text.match(/sender=([0-9a-f-]{16,64})/i);
@@ -29091,15 +29151,22 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     const stepToolNames = [];
     if (type === "PLANNER_RESPONSE") {
       lastPlannerHadToolCalls = toolCalls.length > 0;
+      lastPlannerHadFinalText = toolCalls.length === 0 && Boolean(cleaned);
     }
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
+      wasCanceled = false;
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args);
       if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
         definedSubagents.add(tc.args.name);
+      }
+      if (tc.name === "schedule" && tc.args) {
+        const cronExpr = String(tc.args.CronExpression ?? (tc.args.DurationSeconds ? `Cada ${tc.args.DurationSeconds}s` : "Programada"));
+        const promptText = String(tc.args.Prompt ?? "Tarea programada");
+        scheduledTasks.push({ prompt: promptText, cron: cronExpr, createdAt });
       }
       if (tc.name === "invoke_subagent" && tc.args && Array.isArray(tc.args.Subagents)) {
         waitingOnSubagents = true;
@@ -29137,7 +29204,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
         }
       }
     }
-    const isStepError = type === "ERROR_MESSAGE" || status === "ERROR" || status === "FAILED" || Boolean(record2.error) || type === "RUN_COMMAND" && /exited with code [1-9]/i.test(cleaned);
+    const isStepError = !wasCanceled && (type === "ERROR_MESSAGE" || status === "ERROR" || status === "FAILED" || Boolean(record2.error) || type === "RUN_COMMAND" && /exited with code [1-9]/i.test(cleaned));
     if (isStepError) {
       errorMessage = truncateText(record2.error || cleaned || `Error en paso ${record2.step_index ?? steps.length}`, 140);
     } else if (status === "RUNNING" || type === "PLANNER_RESPONSE" && cleaned) {
@@ -29161,27 +29228,46 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     });
   }
   const ageMs = Math.max(0, nowMs - meta.mtimeMs);
+  const lastStep = steps[steps.length - 1];
+  const turnDeliveredFinalReply = Boolean(lastStep) && lastStep.type === "PLANNER_RESPONSE" && lastStep.status === "DONE" && !lastPlannerHadToolCalls && lastPlannerHadFinalText && !waitingOnSubagents;
+  const turnStillInFlight = !wasCanceled && !turnDeliveredFinalReply && Boolean(lastStep) && (lastStatusRaw === "RUNNING" || lastStep.status === "RUNNING" || ageMs < ACTIVE_RECENCY_MS && !lastStep.isError);
   for (const sub of invokedSubagents) {
     const isCompleted = sub.conversationId && completedSubagentIds.has(sub.conversationId.toLowerCase());
-    if (isCompleted || ageMs > SUBAGENT_TEMP_TTL_MS) {
+    if (wasCanceled && ageMs < CANCELED_DISPLAY_TTL_MS) {
+      sub.status = "canceled";
+    } else if (isCompleted || !turnStillInFlight && ageMs > SUBAGENT_TEMP_TTL_MS) {
       sub.status = "idle";
-    } else {
+    } else if (turnStillInFlight || !turnDeliveredFinalReply) {
       sub.status = "working";
+    } else {
+      sub.status = "idle";
     }
   }
   const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
-  const lastStep = steps[steps.length - 1];
   let computedStatus = "idle";
-  if (errorMessage && lastStep?.isError) {
+  let turnState = "idle";
+  if (wasCanceled && ageMs < CANCELED_DISPLAY_TTL_MS) {
+    computedStatus = "canceled";
+    turnState = "canceled";
+    currentAction = "\u{1F4A5} Solicitud cancelada";
+  } else if (errorMessage && lastStep?.isError) {
     computedStatus = "error";
+    turnState = "error";
     currentAction = `Alerta: ${truncateText(errorMessage, 48)}`;
-  } else if (lastStatusRaw === "RUNNING" || lastStep?.status === "RUNNING" || anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS || ageMs < ACTIVE_RECENCY_MS && lastStep && (lastPlannerHadToolCalls || waitingOnSubagents || lastStep.type !== "PLANNER_RESPONSE")) {
+  } else if (lastStatusRaw === "RUNNING" || lastStep?.status === "RUNNING") {
     computedStatus = "working";
-    if (!activeTool && lastStep?.type === "USER_INPUT") {
-      currentAction = "Analizando instrucci\xF3n...";
-    }
+    turnState = lastStep?.type === "PLANNER_RESPONSE" && waitingOnSubagents ? "waiting_subagents" : "tool";
+  } else if (anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS) {
+    computedStatus = "working";
+    turnState = "waiting_subagents";
+    currentAction = activeTool ? currentAction : "Esperando reporte de subagentes...";
+  } else if (turnStillInFlight) {
+    computedStatus = "working";
+    turnState = "thinking";
+    currentAction = activeTool ? `\u{1F4AD} Analizando (${activeTool})...` : "\u{1F4AD} Pensando respuesta...";
   } else {
     computedStatus = "idle";
+    turnState = "idle";
     currentAction = activeTool ? `En espera \xB7 \xFAltimo: ${activeTool}` : "Tomando caf\xE9 \xB7 en espera";
   }
   return {
@@ -29193,11 +29279,13 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     title: title || `Sesi\xF3n ${meta.conversationId.slice(0, 8)}`,
     summary: latestSummary || title || "Conversaci\xF3n detectada en brain local.",
     status: computedStatus,
+    turnState,
     activeTool,
     currentAction,
     recentTools: recentTools.slice(-10),
     definedSubagents: Array.from(definedSubagents),
     invokedSubagents,
+    scheduledTasks,
     errorMessage,
     stepsCount: steps.length,
     steps: steps.slice(-25),
@@ -29273,9 +29361,19 @@ var BrainWatcher = class {
         for (const sess of Object.values(raw.sessions)) {
           if (!sess?.conversationId) continue;
           const age = nowMs - (sess.updatedAtMs || 0);
+          let effectiveStatus = sess.status;
+          let effectiveTurnActive = Boolean(sess.turnActive);
+          if (effectiveStatus === "canceled" && nowMs - (sess.canceledAtMs || sess.updatedAtMs || 0) > CANCELED_DISPLAY_TTL_MS) {
+            effectiveStatus = "idle";
+            effectiveTurnActive = false;
+          } else if (effectiveStatus === "working" && age > SUBAGENT_TEMP_TTL_MS) {
+            effectiveStatus = "idle";
+            effectiveTurnActive = false;
+          }
           const normalized = {
             ...sess,
-            status: sess.status === "working" && age > SUBAGENT_TEMP_TTL_MS ? "idle" : sess.status
+            status: effectiveStatus,
+            turnActive: effectiveTurnActive
           };
           const prev = byConv.get(sess.conversationId);
           if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
@@ -29286,6 +29384,84 @@ var BrainWatcher = class {
       }
     }
     return Array.from(byConv.values());
+  }
+  /**
+   * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
+   * plus any active /schedule timers from recent conversations.
+   * Returns an empty array if the user has created 0 automations (zero clutter!).
+   */
+  discoverAutomations(preferences, transcripts) {
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim();
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    const candidateDirs = [
+      customSidecarsDir || "",
+      ...homes.map((h2) => path.join(h2, ".gemini", "config", "sidecars")),
+      ...preferences.customBrainDir ? [path.resolve(preferences.customBrainDir, "..", "sidecars")] : []
+    ].filter(Boolean);
+    const seen = /* @__PURE__ */ new Set();
+    const results = [];
+    for (const sidecarsRoot of candidateDirs) {
+      if (!fs.existsSync(sidecarsRoot)) continue;
+      let entries;
+      try {
+        entries = fs.readdirSync(sidecarsRoot, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const jsonPath = path.join(sidecarsRoot, entry.name, "sidecar.json");
+        if (!fs.existsSync(jsonPath)) continue;
+        try {
+          const data = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+          const id = String(data.id ?? entry.name);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const rawCron = String(
+            data.schedule ?? data.cron ?? (typeof data.trigger === "object" && data.trigger !== null ? data.trigger.cron ?? "" : "")
+          );
+          const prompt = String(
+            data.prompt ?? (typeof data.arguments === "object" && data.arguments !== null ? data.arguments.prompt ?? "" : "")
+          ).trim();
+          const name = String(data.displayName ?? data.name ?? entry.name);
+          const enabled = data.enabled !== void 0 ? Boolean(data.enabled) : data.paused !== void 0 ? !data.paused : true;
+          const paused = !enabled;
+          const lastRunAt = typeof data.lastRunAt === "string" ? data.lastRunAt : null;
+          if (!rawCron && !prompt) continue;
+          results.push({
+            id,
+            name,
+            prompt: prompt || name,
+            cron: rawCron || "Programada",
+            scheduleLabel: formatCronSchedule(rawCron || "Programada"),
+            paused,
+            source: "sidecar",
+            lastRunAt
+          });
+        } catch {
+        }
+      }
+    }
+    for (const t of transcripts) {
+      if (t.status !== "working" && t.scheduledTasks.length === 0) continue;
+      for (let i = 0; i < t.scheduledTasks.length; i++) {
+        const st = t.scheduledTasks[i];
+        const schedId = `sched-${t.conversationId.slice(0, 6)}-${i}`;
+        if (seen.has(schedId)) continue;
+        seen.add(schedId);
+        results.push({
+          id: schedId,
+          name: truncateText(st.prompt, 26),
+          prompt: st.prompt,
+          cron: st.cron,
+          scheduleLabel: formatCronSchedule(st.cron),
+          paused: false,
+          source: "schedule",
+          lastRunAt: st.createdAt
+        });
+      }
+    }
+    return results;
   }
   discoverCustomAgentDefinitions() {
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
@@ -29383,10 +29559,6 @@ var BrainWatcher = class {
     this.watchers = [];
     this.watchedPaths.clear();
   }
-  /**
-   * Resolves the freshest transcript source inside a conversation folder:
-   * supports transcript.jsonl, transcript_full.jsonl, and logs/chunks/transcript/*.jsonl
-   */
   resolveConversationLogSource(convDir) {
     const logsDir = path.join(convDir, ".system_generated", "logs");
     if (!fs.existsSync(logsDir)) return null;
@@ -29504,8 +29676,13 @@ var BrainWatcher = class {
       const cached2 = this.cache.get(item.transcriptPath);
       if (cached2 && cached2.mtimeMs === item.mtimeMs && cached2.size === item.size) {
         const refreshed = { ...cached2.parsed };
-        if (refreshed.status === "working" && nowMs - item.mtimeMs > ACTIVE_RECENCY_MS && refreshed.steps[refreshed.steps.length - 1]?.status !== "RUNNING") {
+        if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
           refreshed.status = "idle";
+          refreshed.turnState = "idle";
+          refreshed.currentAction = "En espera \xB7 \xFAltimo turno cancelado";
+        } else if (refreshed.status === "working" && nowMs - item.mtimeMs > ACTIVE_RECENCY_MS && refreshed.steps[refreshed.steps.length - 1]?.status !== "RUNNING") {
+          refreshed.status = "idle";
+          refreshed.turnState = "idle";
           refreshed.currentAction = refreshed.activeTool ? `En espera \xB7 \xFAltimo: ${refreshed.activeTool}` : "Tomando caf\xE9 \xB7 en espera";
         }
         parsedList.push(refreshed);
@@ -29547,7 +29724,7 @@ var BrainWatcher = class {
     }
     for (const hs of hookSessions) {
       const existing = transcriptById.get(hs.conversationId);
-      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? void 0) : hs.status === "working" ? "Procesando en vivo..." : "En espera";
+      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? void 0) : hs.status === "canceled" ? "\u{1F4A5} Solicitud cancelada" : hs.status === "working" ? "\u{1F4AD} Procesando consulta..." : "Tomando caf\xE9 \xB7 en espera";
       const hookSubs = (hs.spawnedSubagents ?? []).map((s) => {
         const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
         return {
@@ -29560,12 +29737,14 @@ var BrainWatcher = class {
         };
       });
       if (existing) {
-        if (hs.updatedAtMs >= existing.mtimeMs - 5e3) {
+        const hookIsFresh = hs.updatedAtMs >= existing.mtimeMs - 8e3;
+        if (hookIsFresh || hs.turnActive) {
           existing.status = hs.status;
+          existing.turnState = hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? hs.activeTool ? "tool" : "thinking" : "idle";
           if (hs.activeTool) existing.activeTool = hs.activeTool;
-          if (hs.status === "working") existing.currentAction = hookAction;
+          if (hs.status === "working" || hs.status === "canceled") existing.currentAction = hookAction;
           if (hs.error) existing.errorMessage = hs.error;
-          if (hookSubs.length > existing.invokedSubagents.length) {
+          if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
             existing.invokedSubagents = hookSubs;
           }
         }
@@ -29579,11 +29758,13 @@ var BrainWatcher = class {
           title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesi\xF3n ${hs.conversationId.slice(0, 8)}`,
           summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesi\xF3n activa capturada por telemetr\xEDa en vivo.",
           status: hs.status,
+          turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? "thinking" : "idle",
           activeTool: hs.activeTool,
           currentAction: hookAction,
           recentTools: hs.activeTool ? [hs.activeTool] : [],
           definedSubagents: hs.definedSubagents ?? [],
           invokedSubagents: hookSubs,
+          scheduledTasks: [],
           errorMessage: hs.error,
           stepsCount: 1,
           steps: [],
@@ -29594,6 +29775,8 @@ var BrainWatcher = class {
       }
     }
     const mergedTranscripts = Array.from(transcriptById.values());
+    const automations = this.discoverAutomations(preferences, mergedTranscripts);
+    const matchedAutoConvIds = /* @__PURE__ */ new Set();
     const subagentHintsById = /* @__PURE__ */ new Map();
     for (const t of mergedTranscripts) {
       for (const sub of t.invokedSubagents) {
@@ -29611,6 +29794,7 @@ var BrainWatcher = class {
         role: desk.role,
         zone: desk.zone,
         status: "idle",
+        turnState: "idle",
         currentAction: "Tomando caf\xE9 \xB7 listo para orden",
         activeTool: null,
         conversationId: null,
@@ -29629,6 +29813,55 @@ var BrainWatcher = class {
     }
     const dynamicAgents = [];
     const claimedCustomDesks = /* @__PURE__ */ new Set();
+    let autoSeed = 0;
+    for (const auto of automations) {
+      if (preferences.hidePausedAutomations && auto.paused) continue;
+      autoSeed++;
+      const autoTokens = auto.prompt.toLowerCase().split(/\W+/).filter((w2) => w2.length > 4).slice(0, 6);
+      const matchingRun = mergedTranscripts.find((t) => {
+        if (matchedAutoConvIds.has(t.conversationId)) return false;
+        const hay = `${t.title} ${t.summary} ${t.contentSample}`.toLowerCase();
+        const hits = autoTokens.filter((tok) => hay.includes(tok)).length;
+        return hits >= 2 || auto.name.length > 4 && hay.includes(auto.name.toLowerCase());
+      });
+      if (matchingRun) {
+        matchedAutoConvIds.add(matchingRun.conversationId);
+      }
+      const propType = classifyAutomationProp(`${auto.name} ${auto.prompt}`);
+      const autoMeta = {
+        id: auto.id,
+        cron: auto.cron,
+        scheduleLabel: auto.scheduleLabel,
+        paused: auto.paused,
+        propType,
+        lastRunAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt
+      };
+      const status = auto.paused ? "idle" : matchingRun?.status ?? "idle";
+      dynamicAgents.push({
+        id: matchingRun?.conversationId ?? `auto-${auto.id}`,
+        deskId: `desk-auto-${auto.id}`,
+        name: truncateText(auto.name, 22),
+        role: `Automatizaci\xF3n \xB7 ${auto.scheduleLabel}`,
+        zone: "automatizaciones",
+        status,
+        turnState: matchingRun?.turnState ?? "idle",
+        currentAction: auto.paused ? "\u23F8 Automatizaci\xF3n pausada" : status === "working" ? matchingRun?.currentAction || `\u23F0 Ejecutando (${auto.scheduleLabel})` : status === "error" ? matchingRun?.currentAction || "Alerta en automatizaci\xF3n" : status === "canceled" ? "\u{1F4A5} Automatizaci\xF3n cancelada" : `\u23F0 ${auto.scheduleLabel} \xB7 en espera`,
+        activeTool: matchingRun?.activeTool ?? null,
+        conversationId: matchingRun?.conversationId ?? null,
+        parentConversationId: null,
+        conversationTitle: matchingRun?.title ?? `Cron: ${auto.cron}`,
+        summary: matchingRun?.summary ?? auto.prompt,
+        subagentsCount: 0,
+        subagents: [],
+        lastUpdatedAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt ?? nowIso,
+        sourceApp: matchingRun?.sourceApp ?? "antigravity",
+        errorMessage: matchingRun?.errorMessage ?? null,
+        stepsCount: matchingRun?.stepsCount ?? 0,
+        isSubagent: false,
+        automationMeta: autoMeta,
+        characterStyle: tempCharacterStyle(autoSeed + 2, DEFAULT_OFFICE_ROSTER[0].characterStyle)
+      });
+    }
     const customDefs = this.discoverCustomAgentDefinitions();
     for (const def of customDefs) {
       const classified = classifyAgentZone({
@@ -29651,6 +29884,7 @@ var BrainWatcher = class {
           role: classified.displayRole || "Subagente Personalizado",
           zone: classified.zone,
           status: "idle",
+          turnState: "idle",
           currentAction: "En cafeter\xEDa \xB7 agente listo",
           activeTool: null,
           conversationId: null,
@@ -29671,8 +29905,8 @@ var BrainWatcher = class {
     const boundDesks = /* @__PURE__ */ new Set();
     const deskCloneCount = /* @__PURE__ */ new Map();
     const representedChildIds = /* @__PURE__ */ new Set();
-    const prioritized = [...mergedTranscripts].sort((a, b) => {
-      const rank = (s) => s === "error" ? 0 : s === "working" ? 1 : 2;
+    const prioritized = [...mergedTranscripts].filter((t) => !matchedAutoConvIds.has(t.conversationId)).sort((a, b) => {
+      const rank = (s) => s === "canceled" ? 0 : s === "error" ? 1 : s === "working" ? 2 : 3;
       const diff = rank(a.status) - rank(b.status);
       return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
     });
@@ -29697,6 +29931,7 @@ var BrainWatcher = class {
         role: classified.displayRole || hint?.ref.typeName || targetDesk.role,
         zone: classified.zone,
         status: t.status,
+        turnState: t.turnState,
         currentAction: t.currentAction,
         activeTool: t.activeTool,
         conversationId: t.conversationId,
@@ -29716,7 +29951,7 @@ var BrainWatcher = class {
         boundDesks.add(targetDesk.deskId);
         deskCloneCount.set(targetDesk.deskId, 1);
         deskAssignments.set(targetDesk.deskId, baseAgent);
-      } else if (t.status === "working" || t.status === "error") {
+      } else if (t.status === "working" || t.status === "error" || t.status === "canceled") {
         const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
         deskCloneCount.set(targetDesk.deskId, nextNum);
         dynamicAgents.push({
@@ -29733,7 +29968,7 @@ var BrainWatcher = class {
     let tempVisitorSeed = 0;
     for (const parent of prioritized) {
       if (parent.invokedSubagents.length === 0) continue;
-      const isRecentParent = parent.status === "working" || nowMs - parent.mtimeMs < SUBAGENT_TEMP_TTL_MS;
+      const isRecentParent = parent.status === "working" || parent.status === "canceled" || nowMs - parent.mtimeMs < SUBAGENT_TEMP_TTL_MS;
       if (!isRecentParent) continue;
       for (let idx = 0; idx < parent.invokedSubagents.length; idx++) {
         const sub = parent.invokedSubagents[idx];
@@ -29771,7 +30006,8 @@ var BrainWatcher = class {
             role: subClassified.displayRole || targetDesk.role,
             zone: subClassified.zone,
             status: sub.status,
-            currentAction: sub.promptSnippet || `Subagente ${sub.typeName} trabajando`,
+            turnState: sub.status === "working" ? "tool" : sub.status === "canceled" ? "canceled" : "idle",
+            currentAction: sub.status === "canceled" ? "\u{1F4A5} Subagente cancelado" : sub.promptSnippet || `Subagente ${sub.typeName} trabajando`,
             activeTool: sub.typeName,
             conversationId: sub.conversationId ?? parent.conversationId,
             parentConversationId: parent.conversationId,
@@ -29786,19 +30022,20 @@ var BrainWatcher = class {
             isSubagent: true,
             characterStyle: targetDesk.characterStyle
           });
-        } else if (sub.status === "working") {
+        } else if (sub.status === "working" || sub.status === "canceled") {
           tempVisitorSeed++;
           const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
           deskCloneCount.set(targetDesk.deskId, nextNum);
           const cleanLabel = isKnownPermanentType ? `${subClassified.displayName || sub.typeName} #${nextNum}` : sub.role && sub.role.toLowerCase() !== sub.typeName.toLowerCase() ? `${truncateText(sub.role, 18)} [Temp]` : `${sub.typeName} [Temp #${tempVisitorSeed}]`;
           dynamicAgents.push({
             id: subId,
-            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${idx}`,
+            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${sub.typeName}-${idx}`,
             name: cleanLabel,
-            role: isKnownPermanentType ? `Refuerzo Paralelo #${nextNum}` : `Subagente Temporal (${sub.typeName})`,
+            role: isKnownPermanentType ? `Refuerzo Paralelo #${nextNum}` : `Auxiliar Temporal (${sub.typeName})`,
             zone: subClassified.zone,
-            status: "working",
-            currentAction: sub.promptSnippet || `Ejecutando tarea (${sub.typeName})`,
+            status: sub.status,
+            turnState: sub.status === "canceled" ? "canceled" : "tool",
+            currentAction: sub.status === "canceled" ? "\u{1F4A5} Cancelado" : sub.promptSnippet || `Ejecutando tarea (${sub.typeName})`,
             activeTool: sub.typeName,
             conversationId: sub.conversationId ?? parent.conversationId,
             parentConversationId: parent.conversationId,
@@ -29823,7 +30060,8 @@ var BrainWatcher = class {
       total: agents.length,
       working: agents.filter((a) => a.status === "working").length,
       idle: agents.filter((a) => a.status === "idle").length,
-      error: agents.filter((a) => a.status === "error").length
+      error: agents.filter((a) => a.status === "error").length,
+      canceled: agents.filter((a) => a.status === "canceled").length
     };
     const zones = Object.keys(ZONE_METADATA).map((zoneId) => {
       const meta = ZONE_METADATA[zoneId];
@@ -29833,7 +30071,8 @@ var BrainWatcher = class {
         total: inZone.length,
         working: inZone.filter((a) => a.status === "working").length,
         idle: inZone.filter((a) => a.status === "idle").length,
-        error: inZone.filter((a) => a.status === "error").length
+        error: inZone.filter((a) => a.status === "error").length,
+        canceled: inZone.filter((a) => a.status === "canceled").length
       };
     });
     const recentEvents = mergedTranscripts.slice(0, 8).map((t) => {
@@ -29849,13 +30088,13 @@ var BrainWatcher = class {
         agentName: classified.displayName || ZONE_METADATA[classified.zone].name,
         zone: classified.zone,
         message: `${t.currentAction} (${t.title})`,
-        level: t.status === "error" ? "error" : t.status === "working" ? "work" : "info"
+        level: t.status === "canceled" ? "canceled" : t.status === "error" ? "error" : t.status === "working" ? "work" : "info"
       };
     });
     return {
       generatedAt: nowIso,
       dataMode: "live",
-      liveAvailable: mergedTranscripts.length > 0 || customDefs.length > 0 || brainDirs.some((d2) => d2.exists),
+      liveAvailable: mergedTranscripts.length > 0 || automations.length > 0 || customDefs.length > 0 || brainDirs.some((d2) => d2.exists),
       brainDirs,
       preferences,
       counts,
@@ -30068,6 +30307,7 @@ function buildDemoSnapshot(preferences, nowMs = Date.now()) {
       role: desk.role,
       zone: desk.zone,
       status: phase.status,
+      turnState: phase.status === "working" ? "tool" : phase.status === "error" ? "error" : "idle",
       currentAction: phase.action,
       activeTool: phase.tool,
       conversationId: `demo-conv-${desk.deskId}`,
@@ -30091,11 +30331,88 @@ function buildDemoSnapshot(preferences, nowMs = Date.now()) {
       characterStyle: desk.characterStyle
     };
   });
+  const mailWorking = tick % 3 === 0;
+  agents.push({
+    id: "demo-auto-mail",
+    deskId: "desk-auto-demo-mail",
+    name: "Resumen Correos",
+    role: "Automatizaci\xF3n \xB7 Diario 08:00",
+    zone: "automatizaciones",
+    status: mailWorking ? "working" : "idle",
+    turnState: mailWorking ? "tool" : "idle",
+    currentAction: mailWorking ? "\u23F0 Resumiendo bandeja de entrada" : "\u23F0 Diario 08:00 \xB7 en espera",
+    activeTool: mailWorking ? "schedule" : null,
+    conversationId: "demo-conv-auto-mail",
+    parentConversationId: null,
+    conversationTitle: "Cron: 0 8 * * * (Gmail)",
+    summary: "Lee los correos prioritarios de las \xFAltimas 24h y entrega resumen ejecutivo al Escritorio Principal.",
+    subagentsCount: 0,
+    subagents: [],
+    lastUpdatedAt: nowIso,
+    sourceApp: "demo",
+    errorMessage: null,
+    stepsCount: 6,
+    isSubagent: false,
+    automationMeta: {
+      id: "demo-mail",
+      cron: "0 8 * * *",
+      scheduleLabel: "Diario 08:00",
+      paused: false,
+      propType: "mail",
+      lastRunAt: nowIso
+    },
+    characterStyle: {
+      shirt: "#e0e7ff",
+      hair: "#3f2e21",
+      skin: "#f2c9a0",
+      tie: "#6d28d9",
+      accessory: "badge"
+    }
+  });
+  const netWorking = tick % 4 === 1;
+  agents.push({
+    id: "demo-auto-cisco",
+    deskId: "desk-auto-demo-cisco",
+    name: "Salud Red WAN",
+    role: "Automatizaci\xF3n \xB7 Cada 30 min",
+    zone: "automatizaciones",
+    status: netWorking ? "working" : "idle",
+    turnState: netWorking ? "tool" : "idle",
+    currentAction: netWorking ? "\u23F0 Verificando latencia routers" : "\u23F0 Cada 30 min \xB7 en espera",
+    activeTool: netWorking ? "run_command" : null,
+    conversationId: "demo-conv-auto-cisco",
+    parentConversationId: null,
+    conversationTitle: "Cron: */30 * * * * (Cisco)",
+    summary: "Ejecuta ping/BGP check peri\xF3dico sobre los enlaces troncales y alerta ante p\xE9rdidas.",
+    subagentsCount: 0,
+    subagents: [],
+    lastUpdatedAt: nowIso,
+    sourceApp: "demo",
+    errorMessage: null,
+    stepsCount: 9,
+    isSubagent: false,
+    automationMeta: {
+      id: "demo-cisco",
+      cron: "*/30 * * * *",
+      scheduleLabel: "Cada 30 min",
+      paused: false,
+      propType: "network",
+      lastRunAt: nowIso
+    },
+    characterStyle: {
+      shirt: "#fef3c7",
+      hair: "#1f2937",
+      skin: "#e8b892",
+      tie: "#b45309",
+      accessory: "glasses"
+    }
+  });
   const counts = {
     total: agents.length,
     working: agents.filter((a) => a.status === "working").length,
     idle: agents.filter((a) => a.status === "idle").length,
-    error: agents.filter((a) => a.status === "error").length
+    error: agents.filter((a) => a.status === "error").length,
+    canceled: agents.filter((a) => a.status === "canceled").length
   };
   const zones = Object.keys(ZONE_METADATA).map((zoneId) => {
     const meta = ZONE_METADATA[zoneId];
@@ -30105,7 +30422,8 @@ function buildDemoSnapshot(preferences, nowMs = Date.now()) {
       total: inZone.length,
       working: inZone.filter((a) => a.status === "working").length,
       idle: inZone.filter((a) => a.status === "idle").length,
-      error: inZone.filter((a) => a.status === "error").length
+      error: inZone.filter((a) => a.status === "error").length,
+      canceled: inZone.filter((a) => a.status === "canceled").length
     };
   });
   const recentEvents = agents.slice(0, 6).map((a, i) => ({
@@ -30182,6 +30500,7 @@ var DEFAULT_PREFERENCES = {
   watchAllApps: true,
   customBrainDir: null,
   activeZoneFilter: "all",
+  hidePausedAutomations: false,
   soundAlerts: false
 };
 function resolveDataDir() {
@@ -30401,7 +30720,8 @@ async function main() {
         dataMode: external_exports.enum(["live", "demo"]).optional(),
         watchAllApps: external_exports.boolean().optional(),
         customBrainDir: external_exports.string().nullable().optional(),
-        activeZoneFilter: external_exports.enum(["all", "principal", "odoo", "cisco", "creativo"]).optional(),
+        activeZoneFilter: external_exports.enum(["all", "principal", "odoo", "cisco", "creativo", "automatizaciones"]).optional(),
+        hidePausedAutomations: external_exports.boolean().optional(),
         soundAlerts: external_exports.boolean().optional()
       },
       _meta: {
@@ -30418,6 +30738,7 @@ async function main() {
         ...args.watchAllApps !== void 0 ? { watchAllApps: args.watchAllApps } : {},
         ...args.customBrainDir !== void 0 ? { customBrainDir: args.customBrainDir?.trim() || null } : {},
         ...args.activeZoneFilter !== void 0 ? { activeZoneFilter: args.activeZoneFilter } : {},
+        ...args.hidePausedAutomations !== void 0 ? { hidePausedAutomations: args.hidePausedAutomations } : {},
         ...args.soundAlerts !== void 0 ? { soundAlerts: args.soundAlerts } : {}
       };
       savePreferences(dataDir, preferences);

@@ -16,6 +16,7 @@ let preferences: OfficePreferences = {
   watchAllApps: true,
   customBrainDir: process.env.BRAIN_DIR?.trim() || null,
   activeZoneFilter: "all",
+  hidePausedAutomations: false,
   soundAlerts: false,
 };
 

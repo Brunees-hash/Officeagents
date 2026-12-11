@@ -4,6 +4,7 @@ import path from "node:path";
 import type {
   AgentStatus,
   AgentStepSummary,
+  AutomationMeta,
   BrainDirStatus,
   CharacterStyle,
   ConversationDetail,
@@ -12,11 +13,14 @@ import type {
   OfficePreferences,
   OfficeSnapshot,
   SubagentRef,
+  TurnState,
   ZoneId,
 } from "./types.js";
 import {
   classifyAgentZone,
+  classifyAutomationProp,
   DEFAULT_OFFICE_ROSTER,
+  formatCronSchedule,
   formatToolActionSpanish,
   ZONE_METADATA,
 } from "./zone-classifier.js";
@@ -36,6 +40,7 @@ interface RawTranscriptLine {
   tool_calls?: RawToolCall[];
   thinking?: string;
   error?: string;
+  termination_reason?: string;
 }
 
 export interface ParsedTranscript {
@@ -47,11 +52,13 @@ export interface ParsedTranscript {
   title: string;
   summary: string;
   status: AgentStatus;
+  turnState: TurnState;
   activeTool: string | null;
   currentAction: string;
   recentTools: string[];
   definedSubagents: string[];
   invokedSubagents: SubagentRef[];
+  scheduledTasks: Array<{ prompt: string; cron: string; createdAt: string }>;
   errorMessage: string | null;
   stepsCount: number;
   steps: AgentStepSummary[];
@@ -72,6 +79,7 @@ interface TelemetrySubagent {
 interface TelemetrySession {
   conversationId: string;
   status: AgentStatus;
+  turnActive?: boolean;
   activeTool: string | null;
   toolArgs: Record<string, unknown> | null;
   lastUserInput: string;
@@ -79,10 +87,23 @@ interface TelemetrySession {
   cwd: string;
   modelName: string;
   error: string | null;
+  terminationReason?: string | null;
+  canceledAtMs?: number;
   spawnedSubagents: TelemetrySubagent[];
   definedSubagents: string[];
   updatedAt: string;
   updatedAtMs: number;
+}
+
+export interface DiscoveredAutomation {
+  id: string;
+  name: string;
+  prompt: string;
+  cron: string;
+  scheduleLabel: string;
+  paused: boolean;
+  source: "sidecar" | "schedule";
+  lastRunAt: string | null;
 }
 
 interface CacheEntry {
@@ -94,6 +115,7 @@ interface CacheEntry {
 // Keep agents visibly working during long LLM reasoning / tool execution turns (up to 3 minutes)
 const ACTIVE_RECENCY_MS = 180_000;
 const SUBAGENT_TEMP_TTL_MS = 240_000;
+const CANCELED_DISPLAY_TTL_MS = 22_000;
 const RECENT_CONVERSATION_LIMIT = 36;
 
 export function stripEnvelopeTags(raw: string): string {
@@ -152,7 +174,7 @@ function tempCharacterStyle(seed: number, fallback: CharacterStyle): CharacterSt
 
 /**
  * Pure parser for Antigravity's transcript.jsonl / transcript_full.jsonl / chunked JSONL files.
- * Tolerant to partial trailing lines and Windows null-byte corruption.
+ * Evaluates turn-level completion rather than flipping idle between individual mini-steps.
  */
 export function parseTranscriptContent(
   rawText: string,
@@ -174,15 +196,18 @@ export function parseTranscriptContent(
   let currentAction = "En espera";
   let lastStatusRaw = "DONE";
   let errorMessage: string | null = null;
+  let wasCanceled = false;
   let hasHumanTurn = false;
   let lastCreatedAt = new Date(meta.mtimeMs).toISOString();
   let lastPlannerHadToolCalls = false;
+  let lastPlannerHadFinalText = false;
   let waitingOnSubagents = false;
 
   const recentTools: string[] = [];
   const definedSubagents = new Set<string>();
   const invokedSubagents: SubagentRef[] = [];
   const completedSubagentIds = new Set<string>();
+  const scheduledTasks: Array<{ prompt: string; cron: string; createdAt: string }> = [];
   const steps: AgentStepSummary[] = [];
   const contentParts: string[] = [];
 
@@ -208,6 +233,9 @@ export function parseTranscriptContent(
     const cleaned = type === "USER_INPUT" ? stripEnvelopeTags(text) : text.trim();
 
     if (type === "USER_INPUT" || source === "USER_EXPLICIT") {
+      wasCanceled = false;
+      errorMessage = null;
+      lastPlannerHadFinalText = false;
       if (cleaned) {
         hasHumanTurn = true;
         if (!title) title = truncateText(cleaned, 72);
@@ -215,6 +243,16 @@ export function parseTranscriptContent(
       }
     } else if (cleaned && contentParts.length < 8) {
       contentParts.push(cleaned.slice(0, 180));
+    }
+
+    // Detect cancellation records
+    if (
+      status === "CANCELLED" ||
+      status === "CANCELED" ||
+      String(record.termination_reason ?? "").toUpperCase() === "USER_CANCELED" ||
+      /USER_CANCELED/i.test(text)
+    ) {
+      wasCanceled = true;
     }
 
     // Track subagent completion messages arriving in parent's SYSTEM_MESSAGE
@@ -228,10 +266,12 @@ export function parseTranscriptContent(
 
     if (type === "PLANNER_RESPONSE") {
       lastPlannerHadToolCalls = toolCalls.length > 0;
+      lastPlannerHadFinalText = toolCalls.length === 0 && Boolean(cleaned);
     }
 
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
+      wasCanceled = false;
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
       activeTool = tc.name;
@@ -239,6 +279,11 @@ export function parseTranscriptContent(
 
       if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
         definedSubagents.add(tc.args.name);
+      }
+      if (tc.name === "schedule" && tc.args) {
+        const cronExpr = String(tc.args.CronExpression ?? (tc.args.DurationSeconds ? `Cada ${tc.args.DurationSeconds}s` : "Programada"));
+        const promptText = String(tc.args.Prompt ?? "Tarea programada");
+        scheduledTasks.push({ prompt: promptText, cron: cronExpr, createdAt });
       }
       if (tc.name === "invoke_subagent" && tc.args && Array.isArray(tc.args.Subagents)) {
         waitingOnSubagents = true;
@@ -280,11 +325,12 @@ export function parseTranscriptContent(
     }
 
     const isStepError =
-      type === "ERROR_MESSAGE" ||
-      status === "ERROR" ||
-      status === "FAILED" ||
-      Boolean(record.error) ||
-      (type === "RUN_COMMAND" && /exited with code [1-9]/i.test(cleaned));
+      !wasCanceled &&
+      (type === "ERROR_MESSAGE" ||
+        status === "ERROR" ||
+        status === "FAILED" ||
+        Boolean(record.error) ||
+        (type === "RUN_COMMAND" && /exited with code [1-9]/i.test(cleaned)));
 
     if (isStepError) {
       errorMessage = truncateText(record.error || cleaned || `Error en paso ${record.step_index ?? steps.length}`, 140);
@@ -294,7 +340,6 @@ export function parseTranscriptContent(
 
     if (type === "PLANNER_RESPONSE" && cleaned) {
       latestSummary = truncateText(cleaned, 180);
-      // If final planner turn has no tool calls, turn finished unless still waiting on background subagents
       if (toolCalls.length === 0 && completedSubagentIds.size >= invokedSubagents.length) {
         waitingOnSubagents = false;
       }
@@ -319,39 +364,66 @@ export function parseTranscriptContent(
 
   const ageMs = Math.max(0, nowMs - meta.mtimeMs);
 
-  // Update each invokedSubagent's status based on completion receipts and recency
+  // Determine whether the entire parent turn is still in flight
+  const lastStep = steps[steps.length - 1];
+  const turnDeliveredFinalReply =
+    Boolean(lastStep) &&
+    lastStep.type === "PLANNER_RESPONSE" &&
+    lastStep.status === "DONE" &&
+    !lastPlannerHadToolCalls &&
+    lastPlannerHadFinalText &&
+    !waitingOnSubagents;
+
+  const turnStillInFlight =
+    !wasCanceled &&
+    !turnDeliveredFinalReply &&
+    Boolean(lastStep) &&
+    (lastStatusRaw === "RUNNING" ||
+      lastStep.status === "RUNNING" ||
+      (ageMs < ACTIVE_RECENCY_MS && !lastStep.isError));
+
+  // Subagents remain working as long as they haven't returned a completion receipt and the parent turn is still active
   for (const sub of invokedSubagents) {
     const isCompleted = sub.conversationId && completedSubagentIds.has(sub.conversationId.toLowerCase());
-    if (isCompleted || ageMs > SUBAGENT_TEMP_TTL_MS) {
+    if (wasCanceled && ageMs < CANCELED_DISPLAY_TTL_MS) {
+      sub.status = "canceled";
+    } else if (isCompleted || (!turnStillInFlight && ageMs > SUBAGENT_TEMP_TTL_MS)) {
       sub.status = "idle";
-    } else {
+    } else if (turnStillInFlight || !turnDeliveredFinalReply) {
       sub.status = "working";
+    } else {
+      sub.status = "idle";
     }
   }
 
   const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
-  const lastStep = steps[steps.length - 1];
 
   let computedStatus: AgentStatus = "idle";
-  if (errorMessage && lastStep?.isError) {
+  let turnState: TurnState = "idle";
+
+  if (wasCanceled && ageMs < CANCELED_DISPLAY_TTL_MS) {
+    computedStatus = "canceled";
+    turnState = "canceled";
+    currentAction = "💥 Solicitud cancelada";
+  } else if (errorMessage && lastStep?.isError) {
     computedStatus = "error";
+    turnState = "error";
     currentAction = `Alerta: ${truncateText(errorMessage, 48)}`;
-  } else if (
-    lastStatusRaw === "RUNNING" ||
-    lastStep?.status === "RUNNING" ||
-    (anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS) ||
-    (ageMs < ACTIVE_RECENCY_MS &&
-      lastStep &&
-      (lastPlannerHadToolCalls ||
-        waitingOnSubagents ||
-        lastStep.type !== "PLANNER_RESPONSE"))
-  ) {
+  } else if (lastStatusRaw === "RUNNING" || lastStep?.status === "RUNNING") {
     computedStatus = "working";
-    if (!activeTool && lastStep?.type === "USER_INPUT") {
-      currentAction = "Analizando instrucción...";
-    }
+    turnState = lastStep?.type === "PLANNER_RESPONSE" && waitingOnSubagents ? "waiting_subagents" : "tool";
+  } else if (anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS) {
+    computedStatus = "working";
+    turnState = "waiting_subagents";
+    currentAction = activeTool ? currentAction : "Esperando reporte de subagentes...";
+  } else if (turnStillInFlight) {
+    // Between tool steps while the model is thinking/streaming next response -> stay attentive at desk!
+    computedStatus = "working";
+    turnState = "thinking";
+    currentAction = activeTool ? `💭 Analizando (${activeTool})...` : "💭 Pensando respuesta...";
   } else {
     computedStatus = "idle";
+    turnState = "idle";
     currentAction = activeTool ? `En espera · último: ${activeTool}` : "Tomando café · en espera";
   }
 
@@ -364,11 +436,13 @@ export function parseTranscriptContent(
     title: title || `Sesión ${meta.conversationId.slice(0, 8)}`,
     summary: latestSummary || title || "Conversación detectada en brain local.",
     status: computedStatus,
+    turnState,
     activeTool,
     currentAction,
     recentTools: recentTools.slice(-10),
     definedSubagents: Array.from(definedSubagents),
     invokedSubagents,
+    scheduledTasks,
     errorMessage,
     stepsCount: steps.length,
     steps: steps.slice(-25),
@@ -466,11 +540,22 @@ export class BrainWatcher {
         if (!raw?.sessions) continue;
         for (const sess of Object.values(raw.sessions)) {
           if (!sess?.conversationId) continue;
-          // Decay working hook sessions that stopped updating > 4 minutes ago
           const age = nowMs - (sess.updatedAtMs || 0);
+          let effectiveStatus = sess.status;
+          let effectiveTurnActive = Boolean(sess.turnActive);
+
+          if (effectiveStatus === "canceled" && nowMs - (sess.canceledAtMs || sess.updatedAtMs || 0) > CANCELED_DISPLAY_TTL_MS) {
+            effectiveStatus = "idle";
+            effectiveTurnActive = false;
+          } else if (effectiveStatus === "working" && age > SUBAGENT_TEMP_TTL_MS) {
+            effectiveStatus = "idle";
+            effectiveTurnActive = false;
+          }
+
           const normalized: TelemetrySession = {
             ...sess,
-            status: sess.status === "working" && age > SUBAGENT_TEMP_TTL_MS ? "idle" : sess.status,
+            status: effectiveStatus,
+            turnActive: effectiveTurnActive,
           };
           const prev = byConv.get(sess.conversationId);
           if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
@@ -483,6 +568,105 @@ export class BrainWatcher {
     }
 
     return Array.from(byConv.values());
+  }
+
+  /**
+   * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
+   * plus any active /schedule timers from recent conversations.
+   * Returns an empty array if the user has created 0 automations (zero clutter!).
+   */
+  public discoverAutomations(
+    preferences: OfficePreferences,
+    transcripts: ParsedTranscript[],
+  ): DiscoveredAutomation[] {
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim();
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    const candidateDirs = [
+      customSidecarsDir || "",
+      ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
+      ...(preferences.customBrainDir
+        ? [path.resolve(preferences.customBrainDir, "..", "sidecars")]
+        : []),
+    ].filter(Boolean);
+
+    const seen = new Set<string>();
+    const results: DiscoveredAutomation[] = [];
+
+    for (const sidecarsRoot of candidateDirs) {
+      if (!fs.existsSync(sidecarsRoot)) continue;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(sidecarsRoot, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const jsonPath = path.join(sidecarsRoot, entry.name, "sidecar.json");
+        if (!fs.existsSync(jsonPath)) continue;
+
+        try {
+          const data = JSON.parse(fs.readFileSync(jsonPath, "utf8")) as Record<string, unknown>;
+          const id = String(data.id ?? entry.name);
+          if (seen.has(id)) continue;
+          seen.add(id);
+
+          const rawCron = String(
+            data.schedule ?? data.cron ?? (typeof data.trigger === "object" && data.trigger !== null ? (data.trigger as Record<string, unknown>).cron ?? "" : ""),
+          );
+          const prompt = String(
+            data.prompt ??
+              (typeof data.arguments === "object" && data.arguments !== null
+                ? (data.arguments as Record<string, unknown>).prompt ?? ""
+                : ""),
+          ).trim();
+          const name = String(data.displayName ?? data.name ?? entry.name);
+          const enabled = data.enabled !== undefined ? Boolean(data.enabled) : data.paused !== undefined ? !data.paused : true;
+          const paused = !enabled;
+          const lastRunAt = typeof data.lastRunAt === "string" ? data.lastRunAt : null;
+
+          // Ignore non-schedule sidecars if they have neither cron nor prompt
+          if (!rawCron && !prompt) continue;
+
+          results.push({
+            id,
+            name,
+            prompt: prompt || name,
+            cron: rawCron || "Programada",
+            scheduleLabel: formatCronSchedule(rawCron || "Programada"),
+            paused,
+            source: "sidecar",
+            lastRunAt,
+          });
+        } catch {
+          // ignore malformed sidecar.json
+        }
+      }
+    }
+
+    // Also detect active in-chat /schedule jobs if recent
+    for (const t of transcripts) {
+      if (t.status !== "working" && t.scheduledTasks.length === 0) continue;
+      for (let i = 0; i < t.scheduledTasks.length; i++) {
+        const st = t.scheduledTasks[i];
+        const schedId = `sched-${t.conversationId.slice(0, 6)}-${i}`;
+        if (seen.has(schedId)) continue;
+        seen.add(schedId);
+        results.push({
+          id: schedId,
+          name: truncateText(st.prompt, 26),
+          prompt: st.prompt,
+          cron: st.cron,
+          scheduleLabel: formatCronSchedule(st.cron),
+          paused: false,
+          source: "schedule",
+          lastRunAt: st.createdAt,
+        });
+      }
+    }
+
+    return results;
   }
 
   public discoverCustomAgentDefinitions(): Array<{
@@ -598,10 +782,6 @@ export class BrainWatcher {
     this.watchedPaths.clear();
   }
 
-  /**
-   * Resolves the freshest transcript source inside a conversation folder:
-   * supports transcript.jsonl, transcript_full.jsonl, and logs/chunks/transcript/*.jsonl
-   */
   private resolveConversationLogSource(convDir: string): {
     primaryPath: string;
     chunkPaths?: string[];
@@ -624,7 +804,6 @@ export class BrainWatcher {
     if (fs.existsSync(compact)) return { primaryPath: compact };
     if (fs.existsSync(full)) return { primaryPath: full };
 
-    // Fallback to chunked logs written by some Antigravity Desktop 2.x builds
     for (const sub of ["transcript", "transcript_full"]) {
       const chunkDir = path.join(logsDir, "chunks", sub);
       if (fs.existsSync(chunkDir)) {
@@ -724,7 +903,6 @@ export class BrainWatcher {
       for (const file of files) {
         try {
           const stat = fs.statSync(file.transcriptPath);
-          // Also check conversations/<uuid>.db mtime if present right next to brain/
           let effectiveMtime = stat.mtimeMs;
           const siblingDb = path.resolve(candidate.dirPath, "..", "conversations", `${file.conversationId}.db`);
           if (fs.existsSync(siblingDb)) {
@@ -760,12 +938,17 @@ export class BrainWatcher {
       const cached = this.cache.get(item.transcriptPath);
       if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
         const refreshed = { ...cached.parsed };
-        if (
+        if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
+          refreshed.status = "idle";
+          refreshed.turnState = "idle";
+          refreshed.currentAction = "En espera · último turno cancelado";
+        } else if (
           refreshed.status === "working" &&
           nowMs - item.mtimeMs > ACTIVE_RECENCY_MS &&
           refreshed.steps[refreshed.steps.length - 1]?.status !== "RUNNING"
         ) {
           refreshed.status = "idle";
+          refreshed.turnState = "idle";
           refreshed.currentAction = refreshed.activeTool
             ? `En espera · último: ${refreshed.activeTool}`
             : "Tomando café · en espera";
@@ -811,7 +994,7 @@ export class BrainWatcher {
     const { brainDirs, transcripts } = this.scanLiveTranscripts(preferences);
     const hookSessions = this.readHookTelemetrySessions(nowMs);
 
-    // 1. Merge real-time Hook Telemetry onto parsed transcripts (or create synthetic live transcripts if JSONL hasn't flushed yet!)
+    // 1. Merge real-time Hook Telemetry onto parsed transcripts
     const transcriptById = new Map<string, ParsedTranscript>();
     for (const t of transcripts) {
       transcriptById.set(t.conversationId, { ...t });
@@ -821,9 +1004,11 @@ export class BrainWatcher {
       const existing = transcriptById.get(hs.conversationId);
       const hookAction = hs.activeTool
         ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? undefined)
-        : hs.status === "working"
-          ? "Procesando en vivo..."
-          : "En espera";
+        : hs.status === "canceled"
+          ? "💥 Solicitud cancelada"
+          : hs.status === "working"
+            ? "💭 Procesando consulta..."
+            : "Tomando café · en espera";
 
       const hookSubs: SubagentRef[] = (hs.spawnedSubagents ?? []).map((s) => {
         const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
@@ -838,12 +1023,23 @@ export class BrainWatcher {
       });
 
       if (existing) {
-        if (hs.updatedAtMs >= existing.mtimeMs - 5000) {
+        const hookIsFresh = hs.updatedAtMs >= existing.mtimeMs - 8000;
+        if (hookIsFresh || hs.turnActive) {
           existing.status = hs.status;
+          existing.turnState =
+            hs.status === "canceled"
+              ? "canceled"
+              : hs.status === "error"
+                ? "error"
+                : hs.turnActive
+                  ? hs.activeTool
+                    ? "tool"
+                    : "thinking"
+                  : "idle";
           if (hs.activeTool) existing.activeTool = hs.activeTool;
-          if (hs.status === "working") existing.currentAction = hookAction;
+          if (hs.status === "working" || hs.status === "canceled") existing.currentAction = hookAction;
           if (hs.error) existing.errorMessage = hs.error;
-          if (hookSubs.length > existing.invokedSubagents.length) {
+          if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
             existing.invokedSubagents = hookSubs;
           }
         }
@@ -857,11 +1053,13 @@ export class BrainWatcher {
           title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesión ${hs.conversationId.slice(0, 8)}`,
           summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesión activa capturada por telemetría en vivo.",
           status: hs.status,
+          turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? "thinking" : "idle",
           activeTool: hs.activeTool,
           currentAction: hookAction,
           recentTools: hs.activeTool ? [hs.activeTool] : [],
           definedSubagents: hs.definedSubagents ?? [],
           invokedSubagents: hookSubs,
+          scheduledTasks: [],
           errorMessage: hs.error,
           stepsCount: 1,
           steps: [],
@@ -874,7 +1072,11 @@ export class BrainWatcher {
 
     const mergedTranscripts = Array.from(transcriptById.values());
 
-    // 2. Map child subagent metadata from parent transcripts
+    // 2. Discover real Automations (sidecars + active schedule tasks)
+    const automations = this.discoverAutomations(preferences, mergedTranscripts);
+    const matchedAutoConvIds = new Set<string>();
+
+    // 3. Map child subagent metadata from parent transcripts
     const subagentHintsById = new Map<string, { parentId: string; ref: SubagentRef }>();
     for (const t of mergedTranscripts) {
       for (const sub of t.invokedSubagents) {
@@ -884,7 +1086,7 @@ export class BrainWatcher {
       }
     }
 
-    // 3. Initialize canonical office desks in idle state
+    // 4. Initialize canonical office desks in idle state
     const deskAssignments = new Map<string, OfficeAgent>();
     for (const desk of DEFAULT_OFFICE_ROSTER) {
       deskAssignments.set(desk.deskId, {
@@ -894,6 +1096,7 @@ export class BrainWatcher {
         role: desk.role,
         zone: desk.zone,
         status: "idle",
+        turnState: "idle",
         currentAction: "Tomando café · listo para orden",
         activeTool: null,
         conversationId: null,
@@ -913,6 +1116,78 @@ export class BrainWatcher {
 
     const dynamicAgents: OfficeAgent[] = [];
     const claimedCustomDesks = new Set<string>();
+
+    // Materialize dynamic Automation Annex stations ONLY for existing automations (zero clutter if none exist!)
+    let autoSeed = 0;
+    for (const auto of automations) {
+      if (preferences.hidePausedAutomations && auto.paused) continue;
+      autoSeed++;
+
+      // Find if any live/recent conversation belongs to this automation
+      const autoTokens = auto.prompt
+        .toLowerCase()
+        .split(/\W+/)
+        .filter((w) => w.length > 4)
+        .slice(0, 6);
+
+      const matchingRun = mergedTranscripts.find((t) => {
+        if (matchedAutoConvIds.has(t.conversationId)) return false;
+        const hay = `${t.title} ${t.summary} ${t.contentSample}`.toLowerCase();
+        const hits = autoTokens.filter((tok) => hay.includes(tok)).length;
+        return hits >= 2 || (auto.name.length > 4 && hay.includes(auto.name.toLowerCase()));
+      });
+
+      if (matchingRun) {
+        matchedAutoConvIds.add(matchingRun.conversationId);
+      }
+
+      const propType = classifyAutomationProp(`${auto.name} ${auto.prompt}`);
+      const autoMeta: AutomationMeta = {
+        id: auto.id,
+        cron: auto.cron,
+        scheduleLabel: auto.scheduleLabel,
+        paused: auto.paused,
+        propType,
+        lastRunAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt,
+      };
+
+      const status: AgentStatus = auto.paused
+        ? "idle"
+        : matchingRun?.status ?? "idle";
+
+      dynamicAgents.push({
+        id: matchingRun?.conversationId ?? `auto-${auto.id}`,
+        deskId: `desk-auto-${auto.id}`,
+        name: truncateText(auto.name, 22),
+        role: `Automatización · ${auto.scheduleLabel}`,
+        zone: "automatizaciones",
+        status,
+        turnState: matchingRun?.turnState ?? "idle",
+        currentAction: auto.paused
+          ? "⏸ Automatización pausada"
+          : status === "working"
+            ? matchingRun?.currentAction || `⏰ Ejecutando (${auto.scheduleLabel})`
+            : status === "error"
+              ? matchingRun?.currentAction || "Alerta en automatización"
+              : status === "canceled"
+                ? "💥 Automatización cancelada"
+                : `⏰ ${auto.scheduleLabel} · en espera`,
+        activeTool: matchingRun?.activeTool ?? null,
+        conversationId: matchingRun?.conversationId ?? null,
+        parentConversationId: null,
+        conversationTitle: matchingRun?.title ?? `Cron: ${auto.cron}`,
+        summary: matchingRun?.summary ?? auto.prompt,
+        subagentsCount: 0,
+        subagents: [],
+        lastUpdatedAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt ?? nowIso,
+        sourceApp: matchingRun?.sourceApp ?? "antigravity",
+        errorMessage: matchingRun?.errorMessage ?? null,
+        stepsCount: matchingRun?.stepsCount ?? 0,
+        isSubagent: false,
+        automationMeta: autoMeta,
+        characterStyle: tempCharacterStyle(autoSeed + 2, DEFAULT_OFFICE_ROSTER[0].characterStyle),
+      });
+    }
 
     // Hydrate from custom agents/*.md files
     const customDefs = this.discoverCustomAgentDefinitions();
@@ -937,6 +1212,7 @@ export class BrainWatcher {
           role: classified.displayRole || "Subagente Personalizado",
           zone: classified.zone,
           status: "idle",
+          turnState: "idle",
           currentAction: "En cafetería · agente listo",
           activeTool: null,
           conversationId: null,
@@ -955,22 +1231,23 @@ export class BrainWatcher {
       }
     }
 
-    // 4. Bind real conversations + spawn CLONES when multiple chats use the same agent (e.g. 2 Odoo chats!)
+    // 5. Bind real conversations + spawn CLONES when multiple chats use the same agent
     const boundDesks = new Set<string>();
     const deskCloneCount = new Map<string, number>();
     const representedChildIds = new Set<string>();
 
-    const prioritized = [...mergedTranscripts].sort((a, b) => {
-      const rank = (s: AgentStatus) => (s === "error" ? 0 : s === "working" ? 1 : 2);
-      const diff = rank(a.status) - rank(b.status);
-      return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
-    });
+    const prioritized = [...mergedTranscripts]
+      .filter((t) => !matchedAutoConvIds.has(t.conversationId))
+      .sort((a, b) => {
+        const rank = (s: AgentStatus) => (s === "canceled" ? 0 : s === "error" ? 1 : s === "working" ? 2 : 3);
+        const diff = rank(a.status) - rank(b.status);
+        return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
+      });
 
     for (const t of prioritized) {
       const hint = subagentHintsById.get(t.conversationId);
       if (hint) representedChildIds.add(t.conversationId);
 
-      // Keep main human-initiated orchestrator conversations on Escritorio Principal unless explicitly a subagent or using specialized domain
       const isMainOrchestratorChat = t.hasHumanTurn && !hint && t.invokedSubagents.length > 0;
       const classified = isMainOrchestratorChat
         ? { zone: "principal" as ZoneId, preferredDeskId: "desk-principal-boss", displayName: "Antigravity", displayRole: "Orquestador Principal" }
@@ -993,6 +1270,7 @@ export class BrainWatcher {
         role: classified.displayRole || hint?.ref.typeName || targetDesk.role,
         zone: classified.zone,
         status: t.status,
+        turnState: t.turnState,
         currentAction: t.currentAction,
         activeTool: t.activeTool,
         conversationId: t.conversationId,
@@ -1013,9 +1291,7 @@ export class BrainWatcher {
         boundDesks.add(targetDesk.deskId);
         deskCloneCount.set(targetDesk.deskId, 1);
         deskAssignments.set(targetDesk.deskId, baseAgent);
-      } else if (t.status === "working" || t.status === "error") {
-        // Multi-chat reinforcement! Another active chat is using the same agent/desk simultaneously:
-        // Walk a numbered Reinforcement Clone in through the main entrance door!
+      } else if (t.status === "working" || t.status === "error" || t.status === "canceled") {
         const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
         deskCloneCount.set(targetDesk.deskId, nextNum);
         dynamicAgents.push({
@@ -1030,19 +1306,20 @@ export class BrainWatcher {
       }
     }
 
-    // 5. Materialize EVERY invoked/temporary subagent (`research`, `self`, `browser`, `odoo-qa-auditor`, etc.)
-    // even if Antigravity did not write a separate child transcript.jsonl folder on disk!
+    // 6. Materialize invoked/temporary subagents cleanly with stable keys
     let tempVisitorSeed = 0;
     for (const parent of prioritized) {
       if (parent.invokedSubagents.length === 0) continue;
-      // Only materialize subagents from recent or currently active parent sessions
-      const isRecentParent = parent.status === "working" || nowMs - parent.mtimeMs < SUBAGENT_TEMP_TTL_MS;
+      const isRecentParent =
+        parent.status === "working" ||
+        parent.status === "canceled" ||
+        nowMs - parent.mtimeMs < SUBAGENT_TEMP_TTL_MS;
       if (!isRecentParent) continue;
 
       for (let idx = 0; idx < parent.invokedSubagents.length; idx++) {
         const sub = parent.invokedSubagents[idx];
         if (sub.conversationId && representedChildIds.has(sub.conversationId)) {
-          continue; // Already materialized from its own child transcript
+          continue;
         }
 
         const subClassified = classifyAgentZone({
@@ -1068,7 +1345,6 @@ export class BrainWatcher {
 
         const subId = sub.conversationId || `temp-${parent.conversationId.slice(0, 8)}-${idx}`;
 
-        // If the matching permanent desk is currently IDLE/unbound and this subagent matches it, wake up that permanent desk!
         if (!boundDesks.has(targetDesk.deskId) && targetDesk.deskId !== "desk-principal-boss" && (isKnownPermanentType || sub.typeName === "browser")) {
           boundDesks.add(targetDesk.deskId);
           deskCloneCount.set(targetDesk.deskId, 1);
@@ -1079,7 +1355,11 @@ export class BrainWatcher {
             role: subClassified.displayRole || targetDesk.role,
             zone: subClassified.zone,
             status: sub.status,
-            currentAction: sub.promptSnippet || `Subagente ${sub.typeName} trabajando`,
+            turnState: sub.status === "working" ? "tool" : sub.status === "canceled" ? "canceled" : "idle",
+            currentAction:
+              sub.status === "canceled"
+                ? "💥 Subagente cancelado"
+                : sub.promptSnippet || `Subagente ${sub.typeName} trabajando`,
             activeTool: sub.typeName,
             conversationId: sub.conversationId ?? parent.conversationId,
             parentConversationId: parent.conversationId,
@@ -1094,9 +1374,7 @@ export class BrainWatcher {
             isSubagent: true,
             characterStyle: targetDesk.characterStyle,
           });
-        } else if (sub.status === "working") {
-          // Otherwise (either the desk is already busy in another chat, OR it's an ad-hoc/temporary subagent like `research`, `self`, custom Role):
-          // Spawn a visible Temporary / Visiting Agent that walks in through the office entrance!
+        } else if (sub.status === "working" || sub.status === "canceled") {
           tempVisitorSeed++;
           const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
           deskCloneCount.set(targetDesk.deskId, nextNum);
@@ -1110,14 +1388,18 @@ export class BrainWatcher {
 
           dynamicAgents.push({
             id: subId,
-            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${idx}`,
+            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${sub.typeName}-${idx}`,
             name: cleanLabel,
             role: isKnownPermanentType
               ? `Refuerzo Paralelo #${nextNum}`
-              : `Subagente Temporal (${sub.typeName})`,
+              : `Auxiliar Temporal (${sub.typeName})`,
             zone: subClassified.zone,
-            status: "working",
-            currentAction: sub.promptSnippet || `Ejecutando tarea (${sub.typeName})`,
+            status: sub.status,
+            turnState: sub.status === "canceled" ? "canceled" : "tool",
+            currentAction:
+              sub.status === "canceled"
+                ? "💥 Cancelado"
+                : sub.promptSnippet || `Ejecutando tarea (${sub.typeName})`,
             activeTool: sub.typeName,
             conversationId: sub.conversationId ?? parent.conversationId,
             parentConversationId: parent.conversationId,
@@ -1145,6 +1427,7 @@ export class BrainWatcher {
       working: agents.filter((a) => a.status === "working").length,
       idle: agents.filter((a) => a.status === "idle").length,
       error: agents.filter((a) => a.status === "error").length,
+      canceled: agents.filter((a) => a.status === "canceled").length,
     };
 
     const zones = (Object.keys(ZONE_METADATA) as ZoneId[]).map((zoneId) => {
@@ -1156,6 +1439,7 @@ export class BrainWatcher {
         working: inZone.filter((a) => a.status === "working").length,
         idle: inZone.filter((a) => a.status === "idle").length,
         error: inZone.filter((a) => a.status === "error").length,
+        canceled: inZone.filter((a) => a.status === "canceled").length,
       };
     });
 
@@ -1172,14 +1456,25 @@ export class BrainWatcher {
         agentName: classified.displayName || ZONE_METADATA[classified.zone].name,
         zone: classified.zone,
         message: `${t.currentAction} (${t.title})`,
-        level: t.status === "error" ? "error" : t.status === "working" ? "work" : "info",
+        level:
+          t.status === "canceled"
+            ? "canceled"
+            : t.status === "error"
+              ? "error"
+              : t.status === "working"
+                ? "work"
+                : "info",
       };
     });
 
     return {
       generatedAt: nowIso,
       dataMode: "live",
-      liveAvailable: mergedTranscripts.length > 0 || customDefs.length > 0 || brainDirs.some((d) => d.exists),
+      liveAvailable:
+        mergedTranscripts.length > 0 ||
+        automations.length > 0 ||
+        customDefs.length > 0 ||
+        brainDirs.some((d) => d.exists),
       brainDirs,
       preferences,
       counts,

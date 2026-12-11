@@ -17,6 +17,8 @@
   --ao-idle-bg: rgba(154, 107, 47, 0.15);
   --ao-error: #dc2626;
   --ao-error-bg: rgba(220, 38, 38, 0.15);
+  --ao-canceled: #ea580c;
+  --ao-canceled-bg: rgba(234, 88, 12, 0.16);
   --ao-shadow: 0 8px 22px rgba(24, 28, 36, 0.09);
   --ao-font: var(--font-sans, "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif);
   --ao-mono: var(--font-mono, "Cascadia Code", "JetBrains Mono", ui-monospace, monospace);
@@ -38,6 +40,8 @@
   --ao-idle-bg: rgba(251, 191, 36, 0.15);
   --ao-error: #f87171;
   --ao-error-bg: rgba(248, 113, 113, 0.18);
+  --ao-canceled: #fb923c;
+  --ao-canceled-bg: rgba(251, 146, 60, 0.18);
   --ao-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
 }
 
@@ -165,6 +169,11 @@ body {
   color: var(--ao-error);
 }
 
+.stat-chip.canceled {
+  background: var(--ao-canceled-bg);
+  color: var(--ao-canceled);
+}
+
 .pulse-dot {
   width: 7px;
   height: 7px;
@@ -211,6 +220,11 @@ body {
 .mini-agent-pill.error {
   border-color: var(--ao-error);
   background: var(--ao-error-bg);
+}
+
+.mini-agent-pill.canceled {
+  border-color: var(--ao-canceled);
+  background: var(--ao-canceled-bg);
 }
 
 /* ==================== HEADERS & BUTTONS ==================== */
@@ -408,6 +422,10 @@ body {
 
 .agent-card.error {
   border-color: var(--ao-error);
+}
+
+.agent-card.canceled {
+  border-color: var(--ao-canceled);
 }
 
 .agent-card-head {

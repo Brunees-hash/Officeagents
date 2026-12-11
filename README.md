@@ -15,14 +15,16 @@ Al instalar este plugin en Antigravity, se registran automáticamente tanto la *
 | `odoo-qa-auditor` (`Browser QA Odoo`) | **Contabilidad · Ala Odoo ERP** | QA funcional, flujos `account.move`, permisos `ir.rule` y pruebas web |
 | `odoo-finanzas` (`Browser Finanzas`) | **Contabilidad · Ala Odoo ERP** | Reportes financieros, libro mayor, impuestos y conciliación bancaria |
 | `generador-imagenes` | **Rincón Creativo** | Diseño visual, generación de imágenes, mockups UI y banners |
+| *(dinámico)* | **Anexo · Automatizaciones** | Aparece debajo de Ala Odoo ERP **solo cuando existen automatizaciones activas** (`mail`, `erp`, `network`, `code`, `calendar`) |
 
-## Vida en vivo en la oficina (60 FPS + Pathfinding)
+## Vida en vivo en la oficina (v1.3.0 · 60 FPS + Pathfinding)
 
-- **Lectura en vivo de `transcript.jsonl`**: vigila `C:\Users\<USUARIO>\.gemini\antigravity\brain\<conversation-id>\.system_generated\logs\transcript.jsonl` (y opcionalmente `antigravity-ide` y `antigravity-cli`).
-- **Caminatas y rutinas reales**:
-  - **Ida por café (`idle`)**: los agentes se levantan de su silla, caminan por los pasillos hasta la cafetera de la cocina, sirven café, llevan la taza blanca humeante en la mano al dispensador de agua o mesas y charlan entre ellos.
-  - **Ejecución de tareas (`working`)**: al recibir una tarea real o simulada, reaccionan (`❗`), pasan por la oficina de gerencia o caminan desde la cafetería con carpeta en mano hasta su escritorio, teclean en vivo y hacen recados físicos al **Rack Cisco**, la **Copiadora Xerox**, los **Archiveros de Contabilidad** o el **Caballete de Arte**.
-  - **Sala de Juntas y Alertas**: juntas alrededor de la mesa de caoba (con el logo DVD rebotando en la TV) y chispas/reacción de alerta cuando un paso reporta error.
+- **Lectura en vivo de `transcript.jsonl` + Hooks por turno**: vigila `C:\Users\<USUARIO>\.gemini\antigravity\brain\<conversation-id>\.system_generated\logs\transcript.jsonl` (y opcionalmente `antigravity-ide` y `antigravity-cli`). Los agentes permanecen atentos en su escritorio mientras el turno siga ejecutándose (con histéresis anti-parpadeo de 7s), sin irse a tomar café entre micro-pasos intermedios.
+- **Caminatas y salidas completas**:
+  - **Ida por café (`idle`)**: los agentes se levantan de su silla al terminar de verdad el turno, caminan por los pasillos hasta la cafetera, llevan su taza humeante al dispensador de agua o charlan entre ellos.
+  - **Subagentes temporales y refuerzos multi-chat**: trabajan en su ala o en la Sala de Juntas, y al terminar caminan hasta la **puerta principal** antes de retirarse de la oficina (sin desaparecer a mitad del pasillo).
+  - **Anexo Dinámico de Automatizaciones**: espacio completamente limpio y vacío debajo de Ala Odoo ERP mientras no haya rutinas configuradas; por cada automatización en `~/.gemini/config/sidecars/*/sidecar.json` nace su escritorio temático (buzón pixelado para correos, impresora para reportes Odoo, consola ping para red).
+  - **Explosión por Cancelación (`USER_CANCELED`)**: si cancelas una solicitud en marcha (o presionas `💥 Cancelar`), la computadora explota con flamas/humo pixelado y el agente reacciona asustado (`😱`).
 - **Modo Mini-Widget y Vista Expandida**: barra compacta con retratos pixel-art cuando estás programando y oficina completa en 1 clic.
 
 ## Instalación directa en Antigravity (Windows / macOS / Linux)

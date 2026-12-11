@@ -42,6 +42,7 @@ const localFallbackPrefs: OfficePreferences = {
   customBrainDir: null,
   activeZoneFilter: "all",
   soundAlerts: false,
+  hidePausedAutomations: false,
 };
 
 const state: UiState = {
@@ -286,6 +287,7 @@ function renderMiniWidget(snapshot: OfficeSnapshot): string {
   const { counts, agents, dataMode } = snapshot;
   const highlighted = [
     ...agents.filter((a) => a.status === "error"),
+    ...agents.filter((a) => a.status === "canceled"),
     ...agents.filter((a) => a.status === "working"),
     ...agents.filter((a) => a.status === "idle"),
   ];
@@ -308,6 +310,7 @@ function renderMiniWidget(snapshot: OfficeSnapshot): string {
           </span>
           <span class="stat-chip idle">☕ ${counts.idle}</span>
           ${counts.error > 0 ? `<span class="stat-chip error">⚠ ${counts.error}</span>` : ""}
+          ${counts.canceled > 0 ? `<span class="stat-chip canceled">💥 ${counts.canceled}</span>` : ""}
         </div>
 
         <div class="controls-row">
@@ -402,6 +405,7 @@ function renderChrome(): void {
         </span>
         <span class="stat-chip idle">☕ ${counts.idle} en café/pausa</span>
         <span class="stat-chip error">⚠ ${counts.error} alertas</span>
+        ${counts.canceled > 0 ? `<span class="stat-chip canceled">💥 ${counts.canceled} canceladas</span>` : ""}
       </div>
 
       <div class="controls-row">
@@ -453,6 +457,12 @@ function renderChrome(): void {
                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                  <input type="checkbox" id="watch-all-apps" ${preferences.watchAllApps ? "checked" : ""} />
                  Vigilar también Antigravity IDE y CLI (<code>antigravity-ide</code> / <code>antigravity-cli</code>)
+               </label>
+             </div>
+             <div class="settings-row">
+               <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                 <input type="checkbox" id="hide-paused-automations" ${preferences.hidePausedAutomations ? "checked" : ""} />
+                 Ocultar automatizaciones pausadas del Anexo (mantener el espacio 100% libre si no hay activas)
                </label>
              </div>
              <div class="settings-row">
@@ -525,6 +535,9 @@ function renderChrome(): void {
         <button class="btn" data-action="sim-alert" title="Simular error crítico con reacción de alerta">
           🚨 Alerta
         </button>
+        <button class="btn" data-action="sim-cancel" title="Simular cancelación de solicitud (¡computadora explota!)">
+          💥 Cancelar
+        </button>
         <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
           🔍 ${state.zoomed ? "1x" : "1.5x"}
         </button>
@@ -573,7 +586,7 @@ function renderChrome(): void {
                 </div>
               </div>
               <span class="stat-chip ${a.status}" style="padding:2px 7px; font-size:10.5px;">
-                ${a.status === "working" ? "Activo" : a.status === "error" ? "Alerta" : "Café"}
+                ${a.status === "working" ? "Activo" : a.status === "canceled" ? "💥 Cancelado" : a.status === "error" ? "Alerta" : "Café"}
               </span>
             </div>
             <div class="agent-card-footer">
@@ -601,7 +614,13 @@ function renderChrome(): void {
                    <div class="ticker-item">
                      <span class="ticker-time">${formatClock(ev.timestamp)}</span>
                      <span class="ticker-agent" style="color:${
-                       ev.level === "error" ? "var(--ao-error)" : ev.level === "work" ? "var(--ao-working)" : "var(--ao-muted)"
+                       ev.level === "error"
+                         ? "var(--ao-error)"
+                         : ev.level === "canceled"
+                           ? "var(--ao-canceled)"
+                           : ev.level === "work"
+                             ? "var(--ao-working)"
+                             : "var(--ao-muted)"
                      };">${escapeHtml(ev.agentName)}</span>
                      <span class="ticker-msg">${escapeHtml(ev.message)}</span>
                    </div>`,
@@ -724,6 +743,11 @@ root.addEventListener("click", (event) => {
     showToast("🚨 ¡Alerta simulada en Ala Redes / Cisco!");
     return;
   }
+  if (action === "sim-cancel") {
+    sim.triggerSimulatedCancel();
+    showToast("💥 ¡Solicitud cancelada! Computadora explotando en la oficina");
+    return;
+  }
 
   if (action === "toggle-summon") {
     state.summonOpen = !state.summonOpen;
@@ -827,6 +851,8 @@ root.addEventListener("change", (event) => {
   const target = event.target as HTMLInputElement | HTMLSelectElement | null;
   if (target?.id === "watch-all-apps" && "checked" in target) {
     void updatePreferences({ watchAllApps: target.checked });
+  } else if (target?.id === "hide-paused-automations" && "checked" in target) {
+    void updatePreferences({ hidePausedAutomations: target.checked });
   } else if (target?.id === "summon-agent-select") {
     state.summonAgentType = target.value;
   } else if (target?.id === "summon-new-chat" && "checked" in target) {

@@ -207,6 +207,7 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       role: desk.role,
       zone: desk.zone,
       status: phase.status,
+      turnState: phase.status === "working" ? "tool" : phase.status === "error" ? "error" : "idle",
       currentAction: phase.action,
       activeTool: phase.tool,
       conversationId: `demo-conv-${desk.deskId}`,
@@ -233,11 +234,91 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
     };
   });
 
+  // Sample dynamic automations in Demo Mode to showcase the Annex
+  const mailWorking = tick % 3 === 0;
+  agents.push({
+    id: "demo-auto-mail",
+    deskId: "desk-auto-demo-mail",
+    name: "Resumen Correos",
+    role: "Automatización · Diario 08:00",
+    zone: "automatizaciones",
+    status: mailWorking ? "working" : "idle",
+    turnState: mailWorking ? "tool" : "idle",
+    currentAction: mailWorking ? "⏰ Resumiendo bandeja de entrada" : "⏰ Diario 08:00 · en espera",
+    activeTool: mailWorking ? "schedule" : null,
+    conversationId: "demo-conv-auto-mail",
+    parentConversationId: null,
+    conversationTitle: "Cron: 0 8 * * * (Gmail)",
+    summary: "Lee los correos prioritarios de las últimas 24h y entrega resumen ejecutivo al Escritorio Principal.",
+    subagentsCount: 0,
+    subagents: [],
+    lastUpdatedAt: nowIso,
+    sourceApp: "demo",
+    errorMessage: null,
+    stepsCount: 6,
+    isSubagent: false,
+    automationMeta: {
+      id: "demo-mail",
+      cron: "0 8 * * *",
+      scheduleLabel: "Diario 08:00",
+      paused: false,
+      propType: "mail",
+      lastRunAt: nowIso,
+    },
+    characterStyle: {
+      shirt: "#e0e7ff",
+      hair: "#3f2e21",
+      skin: "#f2c9a0",
+      tie: "#6d28d9",
+      accessory: "badge",
+    },
+  });
+
+  const netWorking = tick % 4 === 1;
+  agents.push({
+    id: "demo-auto-cisco",
+    deskId: "desk-auto-demo-cisco",
+    name: "Salud Red WAN",
+    role: "Automatización · Cada 30 min",
+    zone: "automatizaciones",
+    status: netWorking ? "working" : "idle",
+    turnState: netWorking ? "tool" : "idle",
+    currentAction: netWorking ? "⏰ Verificando latencia routers" : "⏰ Cada 30 min · en espera",
+    activeTool: netWorking ? "run_command" : null,
+    conversationId: "demo-conv-auto-cisco",
+    parentConversationId: null,
+    conversationTitle: "Cron: */30 * * * * (Cisco)",
+    summary: "Ejecuta ping/BGP check periódico sobre los enlaces troncales y alerta ante pérdidas.",
+    subagentsCount: 0,
+    subagents: [],
+    lastUpdatedAt: nowIso,
+    sourceApp: "demo",
+    errorMessage: null,
+    stepsCount: 9,
+    isSubagent: false,
+    automationMeta: {
+      id: "demo-cisco",
+      cron: "*/30 * * * *",
+      scheduleLabel: "Cada 30 min",
+      paused: false,
+      propType: "network",
+      lastRunAt: nowIso,
+    },
+    characterStyle: {
+      shirt: "#fef3c7",
+      hair: "#1f2937",
+      skin: "#e8b892",
+      tie: "#b45309",
+      accessory: "glasses",
+    },
+  });
+
   const counts = {
     total: agents.length,
     working: agents.filter((a) => a.status === "working").length,
     idle: agents.filter((a) => a.status === "idle").length,
     error: agents.filter((a) => a.status === "error").length,
+    canceled: agents.filter((a) => a.status === "canceled").length,
   };
 
   const zones = (Object.keys(ZONE_METADATA) as ZoneId[]).map((zoneId) => {
@@ -249,6 +330,7 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       working: inZone.filter((a) => a.status === "working").length,
       idle: inZone.filter((a) => a.status === "idle").length,
       error: inZone.filter((a) => a.status === "error").length,
+      canceled: inZone.filter((a) => a.status === "canceled").length,
     };
   });
 

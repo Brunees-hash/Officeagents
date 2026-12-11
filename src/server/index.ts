@@ -21,6 +21,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   watchAllApps: true,
   customBrainDir: null,
   activeZoneFilter: "all",
+  hidePausedAutomations: false,
   soundAlerts: false,
 };
 
@@ -269,7 +270,8 @@ async function main(): Promise<void> {
         dataMode: z.enum(["live", "demo"]).optional(),
         watchAllApps: z.boolean().optional(),
         customBrainDir: z.string().nullable().optional(),
-        activeZoneFilter: z.enum(["all", "principal", "odoo", "cisco", "creativo"]).optional(),
+        activeZoneFilter: z.enum(["all", "principal", "odoo", "cisco", "creativo", "automatizaciones"]).optional(),
+        hidePausedAutomations: z.boolean().optional(),
         soundAlerts: z.boolean().optional(),
       },
       _meta: {
@@ -286,6 +288,7 @@ async function main(): Promise<void> {
         ...(args.watchAllApps !== undefined ? { watchAllApps: args.watchAllApps } : {}),
         ...(args.customBrainDir !== undefined ? { customBrainDir: args.customBrainDir?.trim() || null } : {}),
         ...(args.activeZoneFilter !== undefined ? { activeZoneFilter: args.activeZoneFilter } : {}),
+        ...(args.hidePausedAutomations !== undefined ? { hidePausedAutomations: args.hidePausedAutomations } : {}),
         ...(args.soundAlerts !== undefined ? { soundAlerts: args.soundAlerts } : {}),
       };
       savePreferences(dataDir, preferences);

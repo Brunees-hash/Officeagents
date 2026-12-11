@@ -382,3 +382,237 @@ test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telem
   }
 });
 
+test("v1.3.0: turn-level working stability, USER_CANCELED status, and clean dynamic Automation Annex", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v130-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const emptySidecars = path.join(tempRoot, "empty-sidecars");
+  const fullSidecars = path.join(tempRoot, "full-sidecars");
+  const now = new Date().toISOString();
+
+  fs.mkdirSync(emptySidecars, { recursive: true });
+  fs.mkdirSync(path.join(fullSidecars, "mail-daily"), { recursive: true });
+  fs.mkdirSync(path.join(fullSidecars, "odoo-weekly"), { recursive: true });
+
+  // 1. Mid-turn intermediate step (tool_calls done, no final answer yet) -> must stay WORKING!
+  const midTurnDir = path.join(brainDir, "cccc3333-3333-3333-3333-333333333333", ".system_generated", "logs");
+  fs.mkdirSync(midTurnDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(midTurnDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "Auditar router Cisco central paso a paso",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        content: "",
+        tool_calls: [{ name: "run_command", args: { CommandLine: "show ip bgp summary" } }],
+      }),
+    ].join("\n"),
+  );
+
+  // 2. Truly finished turn (final text reply, no new tool_calls) -> should be IDLE
+  const doneTurnDir = path.join(brainDir, "dddd4444-4444-4444-4444-444444444444", ".system_generated", "logs");
+  fs.mkdirSync(doneTurnDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(doneTurnDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "Diseñar icono creativo en SVG",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        content: "Listo, aquí tienes el resultado final terminado.",
+      }),
+    ].join("\n"),
+  );
+
+  // 3. Stop hook with USER_CANCELED -> status "canceled"
+  const cancelConvId = "eeee5555-5555-5555-5555-555555555555";
+  const cancelDir = path.join(brainDir, cancelConvId, ".system_generated", "logs");
+  fs.mkdirSync(cancelDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(cancelDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "Ejecutar auditoría completa en Odoo",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: now,
+        tool_calls: [{ name: "browser", args: {} }],
+      }),
+    ].join("\n"),
+  );
+
+  const runHook = (payload) =>
+    new Promise((resolve, reject) => {
+      const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
+        env: { ...process.env, HOME: tempRoot },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      hp.stdout.on("data", (d) => (out += d.toString()));
+      hp.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`hook exit ${code}`))));
+      hp.stdin.write(JSON.stringify(payload));
+      hp.stdin.end();
+    });
+
+  await runHook({
+    hookEventName: "Stop",
+    conversationId: cancelConvId,
+    terminationReason: "USER_CANCELED",
+    lastUserInput: "Ejecutar auditoría completa en Odoo",
+  });
+
+  const spawnRpc = (sidecarsDir) => {
+    const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+      env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: sidecarsDir },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const pending = new Map();
+    let buf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          pending.get(msg.id)(msg);
+          pending.delete(msg.id);
+        }
+      }
+    });
+    let nextId = 1;
+    const rpc = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+        pending.set(id, (res) => {
+          clearTimeout(t);
+          resolve(res);
+        });
+        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    return { proc, rpc };
+  };
+
+  try {
+    // Phase A: Empty SIDECARS_DIR -> Annex must stay completely empty (0 automation agents!)
+    const a = spawnRpc(emptySidecars);
+    try {
+      await a.rpc("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "v130-test-empty", version: "1.3.0" },
+      });
+      const resA = await a.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+      const snapA = resA.result.structuredContent;
+
+      const autoAgentsA = snapA.agents.filter((ag) => ag.zone === "automatizaciones");
+      assert.equal(autoAgentsA.length, 0, "Annex must have 0 agents when 0 automations are configured");
+
+      const midTurnAgent = snapA.agents.find((ag) => ag.conversationId === "cccc3333-3333-3333-3333-333333333333");
+      assert.ok(midTurnAgent, "Expected mid-turn conversation agent");
+      assert.equal(midTurnAgent.status, "working", "Mid-turn tool step without final answer must stay working");
+
+      const doneTurnAgent = snapA.agents.find((ag) => ag.conversationId === "dddd4444-4444-4444-4444-444444444444");
+      assert.ok(doneTurnAgent, "Expected finished conversation agent");
+      assert.equal(doneTurnAgent.status, "idle", "Finished conversation with final text should be idle");
+
+      const canceledAgent = snapA.agents.find((ag) => ag.conversationId === cancelConvId);
+      assert.ok(canceledAgent, "Expected canceled conversation agent");
+      assert.equal(canceledAgent.status, "canceled", "Stop USER_CANCELED must set status to canceled");
+      assert.ok(snapA.counts.canceled >= 1, "Snapshot counts.canceled must reflect canceled agent");
+    } finally {
+      a.proc.kill("SIGTERM");
+    }
+
+    // Phase B: Populated SIDECARS_DIR -> Annex dynamically creates themed mail & erp agents + respects hidePausedAutomations
+    fs.writeFileSync(
+      path.join(fullSidecars, "mail-daily", "sidecar.json"),
+      JSON.stringify({
+        id: "mail-daily",
+        name: "Resumen Correos",
+        schedule: "0 8 * * *",
+        prompt: "Resumir correos diarios de Gmail y bandeja de entrada",
+        enabled: true,
+      }),
+    );
+    fs.writeFileSync(
+      path.join(fullSidecars, "odoo-weekly", "sidecar.json"),
+      JSON.stringify({
+        id: "odoo-weekly",
+        name: "Reporte Odoo Semanal",
+        schedule: "0 9 * * 1",
+        prompt: "Generar reporte semanal de facturación en Odoo ERP",
+        enabled: false,
+      }),
+    );
+
+    const b = spawnRpc(fullSidecars);
+    try {
+      await b.rpc("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "v130-test-full", version: "1.3.0" },
+      });
+      const resB1 = await b.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+      const snapB1 = resB1.result.structuredContent;
+      const autoB1 = snapB1.agents.filter((ag) => ag.zone === "automatizaciones");
+      assert.equal(autoB1.length, 2, "Expected 2 dynamic automation agents when 2 sidecars exist");
+
+      const mailAgent = autoB1.find((ag) => ag.automationMeta?.id === "mail-daily");
+      const erpAgent = autoB1.find((ag) => ag.automationMeta?.id === "odoo-weekly");
+      assert.equal(mailAgent?.automationMeta?.propType, "mail");
+      assert.equal(mailAgent?.automationMeta?.paused, false);
+      assert.equal(erpAgent?.automationMeta?.propType, "erp");
+      assert.equal(erpAgent?.automationMeta?.paused, true);
+
+      // Toggle hidePausedAutomations = true
+      const resB2 = await b.rpc("tools/call", {
+        name: "app_set_preferences",
+        arguments: { hidePausedAutomations: true },
+      });
+      const snapB2 = resB2.result.structuredContent;
+      const autoB2 = snapB2.agents.filter((ag) => ag.zone === "automatizaciones");
+      assert.equal(autoB2.length, 1, "hidePausedAutomations=true should hide paused automation from Annex");
+      assert.equal(autoB2[0].automationMeta?.id, "mail-daily");
+    } finally {
+      b.proc.kill("SIGTERM");
+    }
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+

@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 /**
- * Antigravity AI Office — Real-time Lifecycle Telemetry Hook
- * Receives SessionStart, PreInvocation, PreToolUse, PostToolUse, PostInvocation, and Stop
- * events from Antigravity on stdin, writes live session/subagent state to
- * ~/.gemini/ai-office-telemetry/live-sessions.json, and returns the exact non-blocking
- * stdout JSON contract required by Antigravity.
+ * Antigravity AI Office — Real-time Lifecycle Telemetry Hook (v1.3.0)
+ * Captures turn-level execution state (turnActive, thinking, tool, USER_CANCELED, ERROR, fullyIdle)
+ * without ever interrupting or blocking agent execution.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +18,6 @@ function expandHome(p) {
 
 function getTelemetryPaths() {
   const dirs = [path.join(os.homedir(), ".gemini", "ai-office-telemetry")];
-  // If running inside WSL, also mirror to Windows user home if present so both surfaces stay synced
   if (process.platform === "linux" && fs.existsSync("/mnt/c/Users")) {
     try {
       const skip = new Set(["Public", "Default", "Default User", "All Users"]);
@@ -114,7 +111,6 @@ async function main() {
       const storePath = path.join(dir, "live-sessions.json");
       const store = safeReadStore(storePath);
 
-      // Prune sessions older than 6 hours to keep file tiny
       for (const [id, sess] of Object.entries(store.sessions)) {
         if (nowMs - (sess.updatedAtMs || 0) > 6 * 3600 * 1000) {
           delete store.sessions[id];
@@ -124,6 +120,7 @@ async function main() {
       const prev = store.sessions[convId] || {
         conversationId: convId,
         status: "idle",
+        turnActive: false,
         activeTool: null,
         toolArgs: null,
         lastUserInput: "",
@@ -131,6 +128,8 @@ async function main() {
         cwd: "",
         modelName: "",
         error: null,
+        terminationReason: null,
+        canceledAtMs: 0,
         spawnedSubagents: [],
         definedSubagents: [],
         updatedAt: nowIso,
@@ -142,14 +141,31 @@ async function main() {
       if (payload.transcriptPath) prev.transcriptPath = expandHome(payload.transcriptPath);
       if (payload.cwd) prev.cwd = String(payload.cwd);
       if (payload.modelName) prev.modelName = String(payload.modelName);
-      if (payload.lastUserInput) prev.lastUserInput = String(payload.lastUserInput).slice(0, 280);
+
+      if (payload.lastUserInput && String(payload.lastUserInput) !== prev.lastUserInput) {
+        // Fresh user prompt: reset prior turn subagents and canceled state
+        prev.lastUserInput = String(payload.lastUserInput).slice(0, 280);
+        if (eventName === "SessionStart" || eventName === "PreInvocation") {
+          prev.spawnedSubagents = [];
+          prev.terminationReason = null;
+          prev.canceledAtMs = 0;
+        }
+      }
 
       if (eventName === "SessionStart" || eventName === "PreInvocation") {
+        prev.turnActive = true;
         prev.status = "working";
         prev.error = null;
+        prev.terminationReason = null;
+        if (eventName === "PreInvocation") {
+          // Model is thinking / formulating next step
+          prev.activeTool = prev.activeTool || null;
+        }
       } else if (eventName === "PreToolUse") {
+        prev.turnActive = true;
         prev.status = "working";
         prev.error = null;
+        prev.terminationReason = null;
         const tc = payload.toolCall || {};
         prev.activeTool = tc.name || null;
         prev.toolArgs = tc.args || null;
@@ -160,42 +176,77 @@ async function main() {
           }
         }
         if (tc.name === "invoke_subagent" && tc.args && Array.isArray(tc.args.Subagents)) {
-          prev.spawnedSubagents = tc.args.Subagents.map((s, idx) => ({
-            tempId: `${convId}-sub-${payload.stepIdx ?? 0}-${idx}`,
-            typeName: String(s?.TypeName || "self"),
-            role: String(s?.Role || s?.TypeName || "Subagente"),
-            prompt: String(s?.Prompt || "").slice(0, 220),
-            status: "working",
-            spawnedAtMs: nowMs,
-          }));
+          const existingList = Array.isArray(prev.spawnedSubagents) ? [...prev.spawnedSubagents] : [];
+          tc.args.Subagents.forEach((s, idx) => {
+            const typeName = String(s?.TypeName || "self");
+            const role = String(s?.Role || s?.TypeName || "Subagente");
+            const tempId = `${convId}-sub-${payload.stepIdx ?? 0}-${idx}`;
+            const entry = {
+              tempId,
+              typeName,
+              role,
+              prompt: String(s?.Prompt || "").slice(0, 220),
+              status: "working",
+              spawnedAtMs: nowMs,
+            };
+            const matchIdx = existingList.findIndex(
+              (item) => item.tempId === tempId || (item.typeName === typeName && item.role === role),
+            );
+            if (matchIdx >= 0) {
+              existingList[matchIdx] = entry;
+            } else {
+              existingList.push(entry);
+            }
+          });
+          prev.spawnedSubagents = existingList;
         }
       } else if (eventName === "PostToolUse") {
         const tc = payload.toolCall || {};
         if (payload.error) {
           prev.status = "error";
+          prev.turnActive = true;
           prev.error = String(payload.error).slice(0, 200);
         } else {
+          // Tool completed, turn continues back to model thinking
           prev.status = "working";
+          prev.turnActive = true;
           if (tc.name === "manage_subagents" && (tc.args?.Action === "kill" || tc.args?.Action === "kill_all")) {
             prev.spawnedSubagents = [];
           }
         }
       } else if (eventName === "PostInvocation") {
+        // Model finished one step; turn remains active until Stop hook confirms completion
         prev.status = "working";
+        prev.turnActive = true;
       } else if (eventName === "Stop") {
-        if (payload.error || payload.terminationReason === "ERROR") {
+        const reason = String(payload.terminationReason || "");
+        prev.terminationReason = reason || null;
+
+        if (reason === "USER_CANCELED") {
+          prev.turnActive = false;
+          prev.status = "canceled";
+          prev.canceledAtMs = nowMs;
+          prev.activeTool = null;
+          prev.error = "Solicitud cancelada por el usuario";
+          prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+            ...s,
+            status: "canceled",
+          }));
+        } else if (payload.error || reason === "ERROR") {
+          prev.turnActive = false;
           prev.status = "error";
           prev.error = String(payload.error || "Ejecución detenida con error").slice(0, 200);
+        } else if (payload.fullyIdle === false) {
+          prev.turnActive = true;
+          prev.status = "working";
         } else {
-          prev.status = payload.fullyIdle === false ? "working" : "idle";
-          if (payload.fullyIdle !== false) {
-            prev.activeTool = null;
-            // Mark temporary subagents spawned in this turn as completed if parent is fullyIdle
-            prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
-              ...s,
-              status: "idle",
-            }));
-          }
+          prev.turnActive = false;
+          prev.status = "idle";
+          prev.activeTool = null;
+          prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+            ...s,
+            status: "idle",
+          }));
         }
       }
 

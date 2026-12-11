@@ -1,4 +1,4 @@
-import type { ZoneId } from "../server/types.js";
+import type { AutomationPropType, ZoneId } from "../server/types.js";
 
 export const TILE_SIZE = 16;
 export const GRID_COLS = 40;
@@ -13,6 +13,21 @@ export interface GridPoint {
   ty: number;
   facing?: Facing;
 }
+
+export interface AnnexSlot {
+  slotIndex: number;
+  deskTx: number;
+  deskTy: number;
+  seat: GridPoint;
+  monitorPx: { x: number; y: number };
+}
+
+export const ANNEX_SLOTS: AnnexSlot[] = [
+  { slotIndex: 0, deskTx: 27, deskTy: 21, seat: { tx: 28, ty: 20, facing: "down" }, monitorPx: { x: 27 * 16 + 4, y: 21 * 16 + 2 } },
+  { slotIndex: 1, deskTx: 30, deskTy: 21, seat: { tx: 31, ty: 20, facing: "down" }, monitorPx: { x: 30 * 16 + 4, y: 21 * 16 + 2 } },
+  { slotIndex: 2, deskTx: 33, deskTy: 21, seat: { tx: 34, ty: 20, facing: "down" }, monitorPx: { x: 33 * 16 + 4, y: 21 * 16 + 2 } },
+  { slotIndex: 3, deskTx: 36, deskTy: 21, seat: { tx: 37, ty: 20, facing: "down" }, monitorPx: { x: 36 * 16 + 4, y: 21 * 16 + 2 } },
+];
 
 export interface DeskStation {
   deskId: string;
@@ -207,9 +222,17 @@ export function buildWalkGrid(): boolean[][] {
   blockRect(11, 20, 11, 20); // Pam's wooden easel
   blockRect(3, 20, 4, 20); // Large format color plotter
 
-  // Ensure every named seat & POI tile is explicitly walkable
+  // Anexo Automatizaciones low rails (openings at tx 28..29 and 34..35)
+  blockRect(26, 18, 27, 18);
+  blockRect(30, 18, 33, 18);
+  blockRect(36, 18, 38, 18);
+
+  // Ensure every named seat, Annex slot & POI tile is explicitly walkable
   for (const station of Object.values(DESK_STATIONS)) {
     grid[station.seat.ty][station.seat.tx] = true;
+  }
+  for (const slot of ANNEX_SLOTS) {
+    grid[slot.seat.ty][slot.seat.tx] = true;
   }
   for (const poi of Object.values(OFFICE_POIS)) {
     grid[poi.ty][poi.tx] = true;
@@ -659,11 +682,29 @@ export function createStaticOfficeCanvas(isDark: boolean): HTMLCanvasElement {
   pxRect(ctx, 11 * 16 + 4, 20 * 16 + 4, 8, 6, "#d6d3d1"); // Dunder Mifflin building!
   pxRect(ctx, 11 * 16 + 2, 20 * 16 + 8, 12, 2, "#4ade80"); // Lawn
 
+  // 12. Anexo · Automatizaciones (debajo de Ala Odoo ERP — limpio por defecto, 0 suciedad visual!)
+  for (let ty = 18; ty <= 23; ty++) {
+    for (let tx = 26; tx <= 38; tx++) {
+      pxRect(
+        ctx,
+        tx * 16,
+        ty * 16,
+        16,
+        16,
+        (tx + ty) % 2 === 0 ? (isDark ? "#23253b" : "#a9a3b0") : isDark ? "#1e2034" : "#a09aa8",
+      );
+    }
+  }
+  // Subtle low threshold separating Odoo Accounting from Annex (open walkways!)
+  pxRect(ctx, 26 * 16, 18 * 16 + 4, 2 * 16, 4, "#7c3aed");
+  pxRect(ctx, 30 * 16, 18 * 16 + 4, 4 * 16, 4, "#7c3aed");
+  pxRect(ctx, 36 * 16, 18 * 16 + 4, 3 * 16, 4, "#7c3aed");
+
   // Decorative plants around bullpen
   drawPixelPlant(ctx, 1, 11);
   drawPixelPlant(ctx, 25, 11);
   drawPixelPlant(ctx, 13, 22);
-  drawPixelPlant(ctx, 37, 22);
+  drawPixelPlant(ctx, 24, 22);
 
   // Subtle pixel floor zone plaques
   const drawZoneBadge = (x: number, y: number, label: string, color: string) => {
@@ -681,6 +722,64 @@ export function createStaticOfficeCanvas(isDark: boolean): HTMLCanvasElement {
   drawZoneBadge(13 * 16 + 4, 17 * 16 + 4, "ALA REDES / CISCO", "#d97706");
   drawZoneBadge(28 * 16, 17 * 16 + 4, "CONTABILIDAD · ODOO ERP", "#0d9488");
   drawZoneBadge(2 * 16, 22 * 16 + 4, "RINCÓN CREATIVO", "#e11d48");
+  drawZoneBadge(27 * 16, 22 * 16 + 10, "ANEXO · AUTOMATIZACIONES", "#7c3aed");
 
   return canvas;
 }
+
+/**
+ * Dynamically renders an Annex desk + thematic mini-prop ONLY for an automation that actually exists.
+ * Zero clutter when no automations are configured!
+ */
+export function drawDynamicAutomationStation(
+  ctx: CanvasRenderingContext2D,
+  slot: AnnexSlot,
+  propType: AutomationPropType,
+  animTime: number,
+  paused: boolean,
+  isWorking: boolean,
+): void {
+  ctx.save();
+  if (paused) ctx.globalAlpha = 0.55;
+
+  drawPixelDesk(ctx, slot.deskTx, slot.deskTy, 2, "#8b6fa8", "#5b4475");
+
+  const pxBaseX = (slot.deskTx + 1) * 16 + 2;
+  const pxBaseY = slot.deskTy * 16 + 2;
+  const blink = Math.floor(animTime * (isWorking ? 6 : 2)) % 2 === 0;
+
+  if (propType === "mail") {
+    // Mini Inbox Tray + Pixel Envelopes!
+    pxRect(ctx, pxBaseX, pxBaseY + 2, 11, 7, "#cbd5e1");
+    pxRect(ctx, pxBaseX + 1, pxBaseY + 3, 9, 5, "#ffffff");
+    pxRect(ctx, pxBaseX + 2, pxBaseY + 4, 7, 1, "#ef4444"); // Envelope flap
+    pxRect(ctx, pxBaseX + 4, pxBaseY + 5, 3, 1, "#ef4444");
+    if (isWorking && blink) {
+      pxRect(ctx, pxBaseX + 9, pxBaseY, 3, 3, "#22c55e");
+    }
+  } else if (propType === "erp") {
+    // Mini Report Sheet + Chart Bar!
+    pxRect(ctx, pxBaseX + 1, pxBaseY + 1, 9, 8, "#f8fafc");
+    pxRect(ctx, pxBaseX + 2, pxBaseY + 5, 2, 3, "#0d9488");
+    pxRect(ctx, pxBaseX + 5, pxBaseY + 3, 2, 5, "#14b8a6");
+    pxRect(ctx, pxBaseX + 8, pxBaseY + 4, 1, 4, "#2563eb");
+  } else if (propType === "network") {
+    // Mini Ping Console Box with blinking LEDs!
+    pxRect(ctx, pxBaseX, pxBaseY + 2, 11, 7, "#0f172a");
+    pxRect(ctx, pxBaseX + 2, pxBaseY + 4, 2, 2, blink ? "#22c55e" : "#15803d");
+    pxRect(ctx, pxBaseX + 5, pxBaseY + 4, 2, 2, !blink ? "#38bdf8" : "#0284c7");
+    pxRect(ctx, pxBaseX + 8, pxBaseY + 4, 2, 2, isWorking && blink ? "#f59e0b" : "#475569");
+  } else if (propType === "code") {
+    // Mini Pipeline Badge
+    pxRect(ctx, pxBaseX, pxBaseY + 2, 11, 7, "#1e293b");
+    pxRect(ctx, pxBaseX + 2, pxBaseY + 4, 7, 2, isWorking && blink ? "#4ade80" : "#38bdf8");
+  } else {
+    // Calendar / Clock Cron Prop
+    pxRect(ctx, pxBaseX + 1, pxBaseY + 1, 9, 8, "#ffffff");
+    pxRect(ctx, pxBaseX + 1, pxBaseY + 1, 9, 3, "#7c3aed");
+    pxRect(ctx, pxBaseX + 4, pxBaseY + 5, 3, 3, blink ? "#7c3aed" : "#64748b");
+  }
+
+  ctx.restore();
+}
+

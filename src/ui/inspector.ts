@@ -23,6 +23,7 @@ function formatTime(isoStr: string): string {
 
 function statusLabel(status: OfficeAgent["status"]): string {
   if (status === "working") return "Trabajando en vivo";
+  if (status === "canceled") return "Cancelada (💥)";
   if (status === "error") return "Alerta / Error";
   return "En espera / Café";
 }
@@ -84,6 +85,25 @@ export function renderInspectorDrawer(options: {
             ? `<div class="inspector-section">
                  <div class="section-label">Alerta Detectada</div>
                  <div class="error-box">${escapeHtml(agent.errorMessage)}</div>
+               </div>`
+            : ""
+        }
+
+        ${
+          agent.automationMeta
+            ? `<div class="inspector-section">
+                 <div class="section-label">Automatización Programada</div>
+                 <div class="info-box">
+                   <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                     <strong>${escapeHtml(agent.automationMeta.scheduleLabel)}</strong>
+                     <span style="font-family:var(--ao-mono); font-size:11px; color:${agent.automationMeta.paused ? "var(--ao-idle)" : "var(--ao-working)"};">
+                       ${agent.automationMeta.paused ? "⏸ Pausada" : "⏱ Activa"}
+                     </span>
+                   </div>
+                   <div class="brand-sub">
+                     Estación temática: <code>${escapeHtml(agent.automationMeta.propType)}</code> · Cron: <code>${escapeHtml(agent.automationMeta.cron)}</code>
+                   </div>
+                 </div>
                </div>`
             : ""
         }

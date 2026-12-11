@@ -1,4 +1,4 @@
-import type { CharacterStyle, ZoneId } from "./types.js";
+import type { AutomationPropType, CharacterStyle, ZoneId } from "./types.js";
 
 export interface ZoneMeta {
   id: ZoneId;
@@ -31,6 +31,12 @@ export const ZONE_METADATA: Record<ZoneId, ZoneMeta> = {
     name: "Rincón Creativo",
     subtitle: "Generador de Imágenes & Assets",
     accent: "#e11d48",
+  },
+  automatizaciones: {
+    id: "automatizaciones",
+    name: "Anexo Automatizaciones",
+    subtitle: "Estaciones dinámicas (/automation · /schedule)",
+    accent: "#7c3aed",
   },
 };
 
@@ -251,13 +257,67 @@ export function formatToolActionSpanish(toolName: string | null | undefined, arg
     const cmd = typeof args?.CommandLine === "string" ? args.CommandLine.slice(0, 34) : "comando";
     return `Terminal: ${cmd}${typeof args?.CommandLine === "string" && args.CommandLine.length > 34 ? "…" : ""}`;
   }
-  if (t === "view_file") return "Leyendo archivo del proyecto";
-  if (t === "write_to_file" || t === "replace_file_content" || t === "multi_replace_file_content") {
+  if (t === "view_file" || t === "read_file") return "Leyendo archivo del proyecto";
+  if (
+    t === "write_to_file" ||
+    t === "write_file" ||
+    t === "replace_file_content" ||
+    t === "multi_replace_file_content" ||
+    t === "edit_file"
+  ) {
     return "Editando código fuente";
   }
   if (t === "google_search" || t === "search_web") return "Buscando documentación en web";
   if (t.includes("browser")) return "Navegando UI web en vivo";
   if (t === "send_message") return "Coordinando con subagente";
+  if (t === "schedule") return "Programando automatización";
 
   return `Usando ${toolName}`;
 }
+
+export function classifyAutomationProp(text: string): AutomationPropType {
+  const lower = text.toLowerCase();
+  if (/\b(correo|correos|gmail|email|mail|inbox|bandeja|mensaje|mensajes)\b/.test(lower)) {
+    return "mail";
+  }
+  if (/\b(odoo|erp|factura|facturas|reporte|reportes|contabilidad|finanzas|sheets|excel|pdf)\b/.test(lower)) {
+    return "erp";
+  }
+  if (/\b(cisco|ping|red|redes|router|switch|vlan|uptime|servidor|latencia|bgp|ospf|syslog)\b/.test(lower)) {
+    return "network";
+  }
+  if (/\b(github|pr|pull\s*request|commit|deploy|ci|cd|test|build|repo|git)\b/.test(lower)) {
+    return "code";
+  }
+  if (/\b(calendar|calendario|reuni[oó]n|agenda|recordatorio|cita|evento)\b/.test(lower)) {
+    return "calendar";
+  }
+  return "general";
+}
+
+export function formatCronSchedule(cronRaw: string): string {
+  const cleaned = cronRaw.replace(/^CRON_TZ=\S+\s+/i, "").trim();
+  const parts = cleaned.split(/\s+/);
+  if (parts.length < 5) return cleaned || "Programada";
+  const [min, hour, dom, mon, dow] = parts;
+
+  if (min.startsWith("*/") && hour === "*") {
+    return `Cada ${min.slice(2)} min`;
+  }
+  if (/^\d+$/.test(min) && hour.startsWith("*/")) {
+    return `Cada ${hour.slice(2)}h`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
+    const hh = hour.padStart(2, "0");
+    const mm = min.padStart(2, "0");
+    if (dom === "*" && mon === "*" && dow === "*") {
+      return `Diario ${hh}:${mm}`;
+    }
+    if (dom === "*" && mon === "*" && dow !== "*") {
+      return `Semanal ${hh}:${mm}`;
+    }
+    return `${hh}:${mm}`;
+  }
+  return cleaned;
+}
+

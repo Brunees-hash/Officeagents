@@ -1,10 +1,14 @@
-export type ZoneId = "principal" | "odoo" | "cisco" | "creativo";
+export type ZoneId = "principal" | "odoo" | "cisco" | "creativo" | "automatizaciones";
 
-export type AgentStatus = "working" | "idle" | "error";
+export type AgentStatus = "working" | "idle" | "error" | "canceled";
 
 export type OfficeViewMode = "mini" | "expanded";
 
 export type DataSourceMode = "live" | "demo";
+
+export type AutomationPropType = "mail" | "erp" | "network" | "code" | "calendar" | "general";
+
+export type TurnState = "thinking" | "tool" | "waiting_subagents" | "idle" | "canceled" | "error";
 
 export interface CharacterStyle {
   shirt: string;
@@ -34,6 +38,15 @@ export interface SubagentRef {
   status: AgentStatus;
 }
 
+export interface AutomationMeta {
+  id: string;
+  cron: string;
+  scheduleLabel: string;
+  paused: boolean;
+  propType: AutomationPropType;
+  lastRunAt?: string | null;
+}
+
 export interface OfficeAgent {
   id: string;
   deskId: string;
@@ -41,6 +54,7 @@ export interface OfficeAgent {
   role: string;
   zone: ZoneId;
   status: AgentStatus;
+  turnState?: TurnState;
   currentAction: string;
   activeTool: string | null;
   conversationId: string | null;
@@ -56,6 +70,7 @@ export interface OfficeAgent {
   isSubagent: boolean;
   isTemporary?: boolean;
   cloneIndex?: number;
+  automationMeta?: AutomationMeta;
   characterStyle: CharacterStyle;
 }
 
@@ -67,6 +82,7 @@ export interface ZoneSummary {
   working: number;
   idle: number;
   error: number;
+  canceled: number;
   total: number;
 }
 
@@ -76,7 +92,7 @@ export interface OfficeEvent {
   agentName: string;
   zone: ZoneId;
   message: string;
-  level: "info" | "work" | "error";
+  level: "info" | "work" | "error" | "canceled";
 }
 
 export interface BrainDirStatus {
@@ -92,6 +108,7 @@ export interface OfficePreferences {
   watchAllApps: boolean;
   customBrainDir: string | null;
   activeZoneFilter: ZoneId | "all";
+  hidePausedAutomations: boolean;
   soundAlerts: boolean;
 }
 
@@ -106,6 +123,7 @@ export interface OfficeSnapshot {
     working: number;
     idle: number;
     error: number;
+    canceled: number;
   };
   zones: ZoneSummary[];
   agents: OfficeAgent[];
