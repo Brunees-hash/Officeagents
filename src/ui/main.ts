@@ -17,7 +17,7 @@ import { PixelOfficeSimulation } from "./office-sim.js";
 import { getAgentPixelPortraitUrl } from "./pixel-sprites.js";
 import { renderInspectorDrawer } from "./inspector.js";
 
-const POLL_INTERVAL_MS = 2200;
+const POLL_INTERVAL_MS = 1500;
 
 interface UiState {
   connectedToHost: boolean;
@@ -519,7 +519,11 @@ function renderChrome(): void {
   }
 
   // Expanded 2D Pixel Office mode
-  sim.start();
+  if (document.hidden) {
+    sim.stop();
+  } else {
+    sim.start();
+  }
   stageSlot.style.display = "block";
 
   const showEmptyLiveHint = dataMode === "live" && !snapshot.liveAvailable;
@@ -1086,9 +1090,21 @@ async function bootstrap(): Promise<void> {
   }
 
   pollTimer = window.setInterval(() => {
+    if (document.hidden) return;
     void fetchSnapshot();
   }, POLL_INTERVAL_MS);
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    sim.stop();
+  } else {
+    if (state.snapshot?.preferences.viewMode !== "mini") {
+      sim.start();
+    }
+    void fetchSnapshot();
+  }
+});
 
 window.addEventListener("beforeunload", () => {
   sim.stop();

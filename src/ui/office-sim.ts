@@ -76,6 +76,7 @@ interface FloatingParticle {
   y: number;
   vx: number;
   vy: number;
+  gravity?: number;
   life: number;
   maxLife: number;
   color: string;
@@ -121,6 +122,8 @@ function tileCenterPx(tx: number, ty: number): { x: number; y: number } {
 }
 
 export class PixelOfficeSimulation {
+  private static readonly MAX_PARTICLES = 120;
+
   public readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly walkGrid: boolean[][];
@@ -254,6 +257,13 @@ export class PixelOfficeSimulation {
     actor.reactionTimer = duration;
   }
 
+  private pushParticle(particle: FloatingParticle): void {
+    this.particles.push(particle);
+    if (this.particles.length > PixelOfficeSimulation.MAX_PARTICLES) {
+      this.particles.splice(0, this.particles.length - PixelOfficeSimulation.MAX_PARTICLES);
+    }
+  }
+
   public syncSnapshot(snapshot: OfficeSnapshot): void {
     const seenKeys = new Set<string>();
     let nextAnnexSlot = 0;
@@ -267,6 +277,7 @@ export class PixelOfficeSimulation {
       const annexSlotIndex =
         agent.zone === "automatizaciones" ? nextAnnexSlot++ % ANNEX_SLOTS.length : null;
       const seat = this.getDeskSeat(agent, idx, annexSlotIndex);
+      const cancelStamp = `${agent.conversationId ?? ""}:${agent.lastUpdatedAt ?? ""}`;
       let actor = this.actors.get(actorKey);
 
       if (!actor) {
@@ -320,7 +331,7 @@ export class PixelOfficeSimulation {
           heldItem: isArrivingReinforcement || walkInFromBriefing ? "folder" : "none",
           reaction:
             agent.status === "canceled"
-              ? "💥 ¡CANCELADO!"
+              ? "💥 ¡CANCELADO! 🔥"
               : agent.status === "error"
                 ? "🚨 ¡Error!"
                 : isArrivingReinforcement
@@ -352,7 +363,7 @@ export class PixelOfficeSimulation {
         this.actors.set(actorKey, actor);
 
         if (agent.status === "canceled") {
-          actor.lastCancelStamp = agent.lastUpdatedAt || String(Date.now());
+          actor.lastCancelStamp = cancelStamp;
           this.triggerComputerExplosion(actor);
         } else if (isArrivingReinforcement || walkInFromBriefing) {
           this.navigateActorTo(actor, seat, isArrivingReinforcement ? 74 : 64);
@@ -389,10 +400,10 @@ export class PixelOfficeSimulation {
       if (
         agent.status === "canceled" &&
         (prevStatus !== "canceled" ||
-          (agent.lastUpdatedAt !== actor.lastCancelStamp && !this.deskExplosions.has(actor.deskId)))
+          (cancelStamp !== actor.lastCancelStamp && !this.deskExplosions.has(actor.deskId)))
       ) {
         actor.idleConfirmTimer = 0;
-        actor.lastCancelStamp = agent.lastUpdatedAt || String(Date.now());
+        actor.lastCancelStamp = cancelStamp;
         this.triggerComputerExplosion(actor);
       } else if (agent.status === "error" && prevStatus !== "error") {
         actor.idleConfirmTimer = 0;
@@ -490,43 +501,52 @@ export class PixelOfficeSimulation {
     // Snap/step back to desk to witness their monitor blow up!
     actor.x = seatPx.x;
     actor.y = seatPx.y + 4; // Jump back 4px in shock!
+    actor.tx = seat.tx;
+    actor.ty = seat.ty;
     actor.path = [];
     actor.facing = seat.facing ?? "down";
     actor.routine = "cancel_shocked";
-    actor.routineTimer = 6.0;
+    actor.routineTimer = 7.2;
+    actor.idleConfirmTimer = 0;
     actor.heldItem = "none";
-    this.setReaction(actor, "💥 ¡CANCELADO! 🔥", 4.8);
+    this.setReaction(actor, "💥 ¡CANCELADO! 🔥", 6.0);
 
     const monitorPx = this.getMonitorPxForActor(actor);
     this.deskExplosions.set(actor.deskId, {
       deskId: actor.deskId,
       monitorPx,
       elapsed: 0,
-      duration: 6.0,
+      duration: 7.5,
     });
 
-    // Spawn dramatic pixel fireball, flying keys & debris!
-    const boomColors = ["#ffffff", "#fef08a", "#fb923c", "#ef4444", "#1e293b", "#94a3b8"];
-    for (let i = 0; i < 34; i++) {
-      const angle = (Math.PI * 2 * i) / 34 + (Math.random() - 0.5) * 0.4;
-      const spd = 18 + Math.random() * 44;
-      this.particles.push({
+    // Stage 1 initial burst: 40 bright sparks & flying dark keycaps!
+    const sparkColors = ["#ffffff", "#fef08a", "#facc15", "#fb923c", "#ef4444", "#38bdf8"];
+    const keycapColors = ["#0f172a", "#1e293b", "#334155"];
+    for (let i = 0; i < 40; i++) {
+      const isKeycap = i % 3 === 0;
+      const angle = (Math.PI * 2 * i) / 40 + (Math.random() - 0.5) * 0.35;
+      const spd = isKeycap ? 24 + Math.random() * 42 : 20 + Math.random() * 52;
+      const life = isKeycap ? 0.85 + Math.random() * 0.75 : 0.6 + Math.random() * 0.85;
+      this.pushParticle({
         x: monitorPx.x + 5,
         y: monitorPx.y + 4,
         vx: Math.cos(angle) * spd,
-        vy: Math.sin(angle) * spd - 16,
-        life: 0.55 + Math.random() * 0.65,
-        maxLife: 1.2,
-        color: boomColors[i % boomColors.length],
-        size: i % 4 === 0 ? 3 : 2,
+        vy: Math.sin(angle) * spd - (isKeycap ? 26 : 16),
+        gravity: isKeycap ? 68 : 22,
+        life,
+        maxLife: life,
+        color: isKeycap
+          ? keycapColors[i % keycapColors.length]
+          : sparkColors[i % sparkColors.length],
+        size: isKeycap ? 3 : i % 4 === 0 ? 3 : 2,
       });
     }
 
     // Nearby coworkers react in shock!
     for (const other of this.actors.values()) {
       if (other === actor || other.exiting) continue;
-      if (Math.hypot(other.x - actor.x, other.y - actor.y) < 76) {
-        this.setReaction(other, "😱 ¡Explosión!", 3.2);
+      if (Math.hypot(other.x - actor.x, other.y - actor.y) < 84) {
+        this.setReaction(other, "😱 ¡Explosión!", 4.0);
       }
     }
   }
@@ -618,15 +638,18 @@ export class PixelOfficeSimulation {
 
   public triggerSimulatedCancel(): void {
     const active = Array.from(this.actors.values()).filter((a) => !a.exiting);
+    const readyPool = active.filter((a) => !this.deskExplosions.has(a.deskId));
+    const pool = readyPool.length > 0 ? readyPool : active;
     const target =
-      active.find((a) => this.effectiveStatus(a) === "working" && a.deskId !== "desk-principal-boss") ??
-      active.find((a) => a.deskId === "desk-odoo-qa") ??
-      active[0];
+      pool.find((a) => this.effectiveStatus(a) === "working") ??
+      pool.find((a) => a.deskId === "desk-principal-boss") ??
+      pool.find((a) => a.deskId === "desk-odoo-qa") ??
+      pool[0];
     if (!target) return;
     target.idleConfirmTimer = 0;
     target.overrideStatus = "canceled";
     target.overrideAction = "💥 Solicitud cancelada por el usuario";
-    target.overrideTimer = 6.5;
+    target.overrideTimer = 7.8;
     this.triggerComputerExplosion(target);
   }
 
@@ -908,30 +931,97 @@ export class PixelOfficeSimulation {
       }
     }
 
-    // 2. Update desk computer explosions & smoke plumes
+    // 2. Update 7.5s multi-stage desk computer explosions, electric sparks & smoke plumes
+    const smokePalette = ["#334155", "#64748b", "#94a3b8"];
+    const emberPalette = ["#fef08a", "#facc15", "#fb923c", "#ef4444"];
     for (const [deskId, exp] of this.deskExplosions.entries()) {
       exp.elapsed += dt;
-      if (exp.elapsed >= 0.3 && exp.elapsed < exp.duration - 0.8 && Math.random() < dt * 11) {
-        // Rising grey/charred smoke puffs from blown monitor!
-        this.particles.push({
-          x: exp.monitorPx.x + 2 + Math.random() * 6,
-          y: exp.monitorPx.y,
-          vx: (Math.random() - 0.5) * 8,
-          vy: -12 - Math.random() * 10,
-          life: 0.9 + Math.random() * 0.5,
-          maxLife: 1.4,
-          color: Math.random() < 0.45 ? "#475569" : "#94a3b8",
-          size: Math.random() < 0.5 ? 3 : 2,
-        });
+      if (exp.elapsed < 1.6) {
+        // Stage 1 (0.0s – 1.6s): blazing fireball embers + initial dark smoke
+        if (Math.random() < dt * 14) {
+          const angle = -Math.PI * (0.15 + Math.random() * 0.7);
+          const spd = 18 + Math.random() * 34;
+          this.pushParticle({
+            x: exp.monitorPx.x + 2 + Math.random() * 6,
+            y: exp.monitorPx.y + 2,
+            vx: Math.cos(angle) * spd,
+            vy: Math.sin(angle) * spd,
+            gravity: 30,
+            life: 0.45 + Math.random() * 0.4,
+            maxLife: 0.85,
+            color: emberPalette[Math.floor(Math.random() * emberPalette.length)],
+            size: Math.random() < 0.4 ? 3 : 2,
+          });
+        }
+        if (exp.elapsed >= 0.35 && Math.random() < dt * 8) {
+          this.pushParticle({
+            x: exp.monitorPx.x + 1 + Math.random() * 8,
+            y: exp.monitorPx.y - 2,
+            vx: (Math.random() - 0.5) * 9,
+            vy: -14 - Math.random() * 10,
+            life: 0.9 + Math.random() * 0.5,
+            maxLife: 1.4,
+            color: "#334155",
+            size: 3,
+          });
+        }
+      } else if (exp.elapsed < 5.2) {
+        // Stage 2 (1.6s – 5.2s): rising dark/grey smoke puffs + periodic yellow/blue electric short-circuit sparks
+        if (Math.random() < dt * 11) {
+          this.pushParticle({
+            x: exp.monitorPx.x + 1 + Math.random() * 8,
+            y: exp.monitorPx.y - 4,
+            vx: (Math.random() - 0.5) * 9,
+            vy: -13 - Math.random() * 10,
+            life: 1.0 + Math.random() * 0.6,
+            maxLife: 1.6,
+            color: smokePalette[Math.floor(Math.random() * smokePalette.length)],
+            size: Math.random() < 0.55 ? 3 : 2,
+          });
+        }
+        if (Math.random() < dt * 7.5) {
+          this.pushParticle({
+            x: exp.monitorPx.x + 2 + Math.random() * 6,
+            y: exp.monitorPx.y + 1 + Math.random() * 4,
+            vx: (Math.random() - 0.5) * 44,
+            vy: -14 - Math.random() * 24,
+            gravity: 58,
+            life: 0.3 + Math.random() * 0.32,
+            maxLife: 0.62,
+            color: Math.random() < 0.48 ? "#38bdf8" : "#facc15",
+            size: 2,
+          });
+        }
+      } else if (exp.elapsed < exp.duration) {
+        // Stage 3 (5.2s – 7.5s): charred cracked monitor smoking gently before recovery
+        const fadeFactor = Math.max(0.25, 1 - (exp.elapsed - 5.2) / 2.3);
+        if (Math.random() < dt * 5.5 * fadeFactor) {
+          this.pushParticle({
+            x: exp.monitorPx.x + 2 + Math.random() * 6,
+            y: exp.monitorPx.y - 1,
+            vx: (Math.random() - 0.5) * 6,
+            vy: -9 - Math.random() * 6,
+            life: 0.95 + Math.random() * 0.45,
+            maxLife: 1.4,
+            color: Math.random() < 0.5 ? "#64748b" : "#94a3b8",
+            size: 2,
+          });
+        }
       }
       if (exp.elapsed >= exp.duration) {
         this.deskExplosions.delete(deskId);
       }
     }
 
-    // 3. Update floating pixel particles
+    // 3. Update floating pixel particles (strictly capped at 120 max for feather-light CPU)
+    if (this.particles.length > PixelOfficeSimulation.MAX_PARTICLES) {
+      this.particles.splice(0, this.particles.length - PixelOfficeSimulation.MAX_PARTICLES);
+    }
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
+      if (p.gravity) {
+        p.vy += p.gravity * dt;
+      }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
@@ -1016,7 +1106,7 @@ export class PixelOfficeSimulation {
       actor.routineTimer -= dt;
 
       if (actor.routine === "at_desk_working" && Math.random() < dt * 3.5) {
-        this.particles.push({
+        this.pushParticle({
           x: actor.x + (Math.random() * 10 - 5),
           y: actor.y - 16,
           vx: (Math.random() - 0.5) * 6,
@@ -1027,7 +1117,7 @@ export class PixelOfficeSimulation {
           size: 1,
         });
       } else if (status === "error" && Math.random() < dt * 8) {
-        this.particles.push({
+        this.pushParticle({
           x: actor.x + (Math.random() * 12 - 6),
           y: actor.y - 14,
           vx: (Math.random() - 0.5) * 18,
@@ -1047,14 +1137,22 @@ export class PixelOfficeSimulation {
         continue;
       }
 
-      if (status === "canceled") {
-        // Recover cleanly after explosion sequence
+      if (actor.routine === "cancel_shocked") {
+        // Recover cleanly after 7.5s explosion sequence
         actor.routine = "at_desk_idle";
         actor.routineTimer = 6;
         const pos = tileCenterPx(seat.tx, seat.ty);
         actor.x = pos.x;
         actor.y = pos.y;
-        this.setReaction(actor, "🔧 Monitor reiniciado", 2.6);
+        actor.tx = seat.tx;
+        actor.ty = seat.ty;
+        this.setReaction(actor, "🔧 Monitor reiniciado", 3.0);
+      } else if (status === "canceled") {
+        actor.routine = "at_desk_idle";
+        actor.routineTimer = 6;
+        const pos = tileCenterPx(seat.tx, seat.ty);
+        actor.x = pos.x;
+        actor.y = pos.y;
       } else if (status === "error") {
         actor.routine = "error_panic";
         actor.routineTimer = 3.5;
@@ -1299,7 +1397,11 @@ export class PixelOfficeSimulation {
       let pose: SpritePose = "idle";
       if (isWalking) {
         pose = "walk";
-      } else if (status === "error" || status === "canceled" || actor.routine === "cancel_shocked") {
+      } else if (
+        status === "error" ||
+        actor.routine === "cancel_shocked" ||
+        (status === "canceled" && this.deskExplosions.has(actor.deskId))
+      ) {
         pose = "panic";
       } else if (isAtOwnSeat && status === "working" && actor.agent.turnState !== "thinking" && actor.idleConfirmTimer <= 0) {
         pose = "sit_type";
@@ -1385,50 +1487,197 @@ export class PixelOfficeSimulation {
     typingActive: boolean,
   ): void {
     const exp = this.deskExplosions.get(deskId);
+    // Stage 1 (0.0s – 1.6s): ±2px horizontal monitor shake!
+    const jitterX = exp && exp.elapsed < 1.6 ? Math.round(Math.sin(exp.elapsed * 56) * 2) : 0;
+    const dx = mx + jitterX;
+
     // Bezel
     ctx.fillStyle = exp ? "#18181b" : "#0f172a";
-    ctx.fillRect(mx, my, 10, 8);
+    ctx.fillRect(dx, my, 10, 8);
 
     if (exp) {
-      if (exp.elapsed < 0.7) {
-        // Blinding explosion flash inside monitor!
-        ctx.fillStyle = Math.floor(exp.elapsed * 20) % 2 === 0 ? "#ffffff" : "#fb923c";
-        ctx.fillRect(mx + 1, my + 1, 8, 5);
-      } else {
-        // Charred broken monitor screen with diagonal orange crack!
+      if (exp.elapsed < 1.6) {
+        // Stage 1 (0.0s – 1.6s): Blinding explosion flash inside shaking monitor!
+        const flashPalette = ["#ffffff", "#fef08a", "#fb923c", "#ef4444"];
+        ctx.fillStyle = flashPalette[Math.floor(exp.elapsed * 24) % flashPalette.length];
+        ctx.fillRect(dx + 1, my + 1, 8, 5);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(dx + 3, my + 2, 4, 3);
+      } else if (exp.elapsed < 5.2) {
+        // Stage 2 (1.6s – 5.2s): Charred cracked monitor with hot glowing crack & short-circuit flash!
         ctx.fillStyle = "#111827";
-        ctx.fillRect(mx + 1, my + 1, 8, 5);
-        ctx.fillStyle = "#ef4444";
-        ctx.fillRect(mx + 2, my + 2, 2, 1);
-        ctx.fillRect(mx + 4, my + 3, 2, 1);
-        ctx.fillRect(mx + 6, my + 4, 2, 1);
+        ctx.fillRect(dx + 1, my + 1, 8, 5);
+        const crackColors = ["#ef4444", "#fb923c", "#facc15"];
+        const crackTick = Math.floor(this.elapsedSec * 14);
+        ctx.fillStyle = crackColors[crackTick % crackColors.length];
+        ctx.fillRect(dx + 2, my + 2, 2, 1);
+        ctx.fillStyle = crackColors[(crackTick + 1) % crackColors.length];
+        ctx.fillRect(dx + 4, my + 3, 2, 1);
+        ctx.fillStyle = crackColors[(crackTick + 2) % crackColors.length];
+        ctx.fillRect(dx + 6, my + 4, 2, 1);
+        if (crackTick % 5 === 0) {
+          ctx.fillStyle = "#38bdf8";
+          ctx.fillRect(dx + 5, my + 2, 2, 1);
+        }
+      } else {
+        // Stage 3 (5.2s – 7.5s): Charred cracked monitor cooling down in soot before restart
+        ctx.fillStyle = "#090d16";
+        ctx.fillRect(dx + 1, my + 1, 8, 5);
+        ctx.fillStyle = exp.elapsed < 6.4 ? "#991b1b" : "#475569";
+        ctx.fillRect(dx + 2, my + 2, 2, 1);
+        ctx.fillRect(dx + 4, my + 3, 2, 1);
+        ctx.fillRect(dx + 6, my + 4, 2, 1);
       }
     } else {
       const screenColor = status === "error" ? "#ef4444" : typingActive ? "#38bdf8" : "#334155";
       ctx.fillStyle = screenColor;
-      ctx.fillRect(mx + 1, my + 1, 8, 5);
+      ctx.fillRect(dx + 1, my + 1, 8, 5);
       if (typingActive) {
         const scroll = Math.floor(this.elapsedSec * 8) % 3;
         ctx.fillStyle = "#e0f2fe";
-        ctx.fillRect(mx + 2, my + 2 + (scroll % 2), 5, 1);
-        ctx.fillRect(mx + 2, my + 4 - (scroll % 2), 3, 1);
+        ctx.fillRect(dx + 2, my + 2 + (scroll % 2), 5, 1);
+        ctx.fillRect(dx + 2, my + 4 - (scroll % 2), 3, 1);
       }
     }
-    ctx.fillStyle = "#475569";
-    ctx.fillRect(mx + 4, my + 8, 2, 2);
+    ctx.fillStyle = exp ? "#334155" : "#475569";
+    ctx.fillRect(dx + 4, my + 8, 2, 2);
+  }
+
+  private drawPixelShockwaveRing(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    outerColor: string,
+    innerColor: string,
+  ): void {
+    const rx = Math.max(4, Math.round(radius));
+    const ry = Math.max(3, Math.round(radius * 0.72));
+    const hSpan = Math.max(2, Math.round(rx * 0.58));
+    const vSpan = Math.max(2, Math.round(ry * 0.58));
+    const diagX = Math.max(2, Math.round(rx * 0.76));
+    const diagY = Math.max(2, Math.round(ry * 0.76));
+
+    ctx.fillStyle = outerColor;
+    ctx.fillRect(cx - hSpan, cy - ry, hSpan * 2, 2);
+    ctx.fillRect(cx - hSpan, cy + ry - 1, hSpan * 2, 2);
+    ctx.fillRect(cx - rx, cy - vSpan, 2, vSpan * 2);
+    ctx.fillRect(cx + rx - 1, cy - vSpan, 2, vSpan * 2);
+    ctx.fillRect(cx - diagX, cy - diagY, 2, 2);
+    ctx.fillRect(cx + diagX - 1, cy - diagY, 2, 2);
+    ctx.fillRect(cx - diagX, cy + diagY - 1, 2, 2);
+    ctx.fillRect(cx + diagX - 1, cy + diagY - 1, 2, 2);
+
+    ctx.fillStyle = innerColor;
+    ctx.fillRect(cx - hSpan + 1, cy - ry + 1, Math.max(2, hSpan * 2 - 2), 1);
+    ctx.fillRect(cx - hSpan + 1, cy + ry - 1, Math.max(2, hSpan * 2 - 2), 1);
+    ctx.fillRect(cx - rx + 1, cy - vSpan + 1, 1, Math.max(2, vSpan * 2 - 2));
+    ctx.fillRect(cx + rx - 1, cy - vSpan + 1, 1, Math.max(2, vSpan * 2 - 2));
   }
 
   private drawExplosionsOverlay(ctx: CanvasRenderingContext2D): void {
     for (const exp of this.deskExplosions.values()) {
-      if (exp.elapsed > 0.9) continue;
-      const cx = exp.monitorPx.x + 5;
-      const cy = exp.monitorPx.y + 3;
-      const r = Math.round(4 + exp.elapsed * 22);
-      ctx.fillStyle = exp.elapsed < 0.25 ? "rgba(255, 255, 255, 0.9)" : "rgba(249, 115, 22, 0.72)";
-      ctx.fillRect(cx - r, cy - Math.round(r * 0.7), r * 2, Math.round(r * 1.4));
-      const inner = Math.max(2, Math.round(r * 0.55));
-      ctx.fillStyle = "#fef08a";
-      ctx.fillRect(cx - inner, cy - Math.round(inner * 0.6), inner * 2, Math.round(inner * 1.2));
+      if (exp.elapsed > exp.duration) continue;
+      const mx = exp.monitorPx.x;
+      const my = exp.monitorPx.y;
+      const cx = mx + 5;
+      const cy = my + 3;
+
+      if (exp.elapsed < 1.6) {
+        // Stage 1 (0.0s – 1.6s): Bright pixel fireball + expanding orange/yellow shockwave rings!
+        if (exp.elapsed < 1.05) {
+          const r1 = 5 + (exp.elapsed / 1.05) * 25;
+          this.drawPixelShockwaveRing(ctx, cx, cy, r1, "#fb923c", "#facc15");
+        }
+        if (exp.elapsed >= 0.45) {
+          const r2 = 5 + ((exp.elapsed - 0.45) / 1.15) * 22;
+          this.drawPixelShockwaveRing(ctx, cx, cy, r2, "#f97316", "#fef08a");
+        }
+
+        const boil = Math.round(Math.sin(exp.elapsed * 38) * 1.5);
+        const baseR =
+          exp.elapsed < 0.25
+            ? 6 + (exp.elapsed / 0.25) * 8
+            : exp.elapsed < 1.1
+              ? 13 + boil
+              : 13 - ((exp.elapsed - 1.1) / 0.5) * 6 + boil * 0.5;
+        const r = Math.max(5, Math.round(baseR));
+        const rCross = Math.max(3, Math.round(r * 0.72));
+
+        // Rounded pixel fireball cross: outer red (#ef4444) -> mid orange (#fb923c) -> hot yellow (#facc15) -> white core
+        ctx.fillStyle = "rgba(239, 68, 68, 0.88)";
+        ctx.fillRect(cx - r, cy - rCross, r * 2, rCross * 2);
+        ctx.fillRect(cx - rCross, cy - r, rCross * 2, r * 2);
+
+        const midR = Math.max(4, Math.round(r * 0.72));
+        const midCross = Math.max(2, Math.round(midR * 0.72));
+        ctx.fillStyle = "#fb923c";
+        ctx.fillRect(cx - midR, cy - midCross, midR * 2, midCross * 2);
+        ctx.fillRect(cx - midCross, cy - midR, midCross * 2, midR * 2);
+
+        const coreR = Math.max(2, Math.round(r * 0.46));
+        ctx.fillStyle = "#facc15";
+        ctx.fillRect(cx - coreR, cy - coreR, coreR * 2, coreR * 2);
+
+        if (exp.elapsed < 0.85 || Math.floor(exp.elapsed * 18) % 3 === 0) {
+          const flashR = Math.max(2, Math.round(coreR * 0.6));
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(cx - flashR, cy - flashR, flashR * 2, flashR * 2);
+        }
+      } else if (exp.elapsed < 5.2) {
+        // Stage 2 (1.6s – 5.2s): Continuous animated pixel flames flickering out of cracked monitor + electric arcs
+        ctx.fillStyle = "rgba(239, 68, 68, 0.2)";
+        ctx.fillRect(mx - 3, my - 8, 16, 15);
+
+        const tick = this.elapsedSec * 15;
+        for (let col = 0; col < 4; col++) {
+          const fx = mx + 1 + col * 2;
+          const centerBoost = col === 1 || col === 2 ? 3 : 0;
+          const h = 5 + centerBoost + Math.round((Math.sin(tick + col * 1.85) + 1) * 2.2);
+          const hMid = Math.max(3, Math.round(h * 0.66));
+          const hCore = Math.max(2, Math.round(h * 0.36));
+
+          // Outer red flame tongue
+          ctx.fillStyle = "#ef4444";
+          ctx.fillRect(fx, my + 3 - h, 2, h);
+
+          // Mid orange flame body
+          ctx.fillStyle = "#fb923c";
+          ctx.fillRect(fx, my + 3 - hMid, 2, hMid);
+
+          // Inner yellow flame root
+          ctx.fillStyle = "#facc15";
+          ctx.fillRect(fx, my + 4 - hCore, 2, hCore);
+
+          // Dancing detached ember tip above flame tongue
+          if ((Math.floor(tick) + col) % 3 === 0) {
+            ctx.fillStyle = col % 2 === 0 ? "#facc15" : "#fb923c";
+            ctx.fillRect(fx, my + 1 - h, 1, 1);
+          }
+        }
+
+        // Periodic electric short-circuit arc pixels snapping across monitor frame
+        const arcStep = Math.floor(exp.elapsed * 14);
+        if (arcStep % 5 === 0) {
+          const leftSide = arcStep % 10 === 0;
+          ctx.fillStyle = "#38bdf8";
+          ctx.fillRect(leftSide ? mx - 1 : mx + 9, my + 1, 2, 1);
+          ctx.fillStyle = "#facc15";
+          ctx.fillRect(leftSide ? mx : mx + 8, my + 2, 1, 2);
+        }
+      } else {
+        // Stage 3 (5.2s – 7.5s): Charred cracked monitor smoking gently before clean recovery
+        if (exp.elapsed < 6.2 && Math.floor(exp.elapsed * 10) % 2 === 0) {
+          ctx.fillStyle = "#ef4444";
+          ctx.fillRect(mx + 4, my + 2, 2, 1);
+        }
+        const drift = Math.floor(this.elapsedSec * 7) % 8;
+        const sway = Math.round(Math.sin(this.elapsedSec * 5) * 1.5);
+        ctx.fillStyle = "#64748b";
+        ctx.fillRect(mx + 3 + sway, my - 1 - drift, 2, 2);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillRect(mx + 5 - sway, my - 4 - ((drift + 4) % 8), 2, 2);
+      }
     }
   }
 

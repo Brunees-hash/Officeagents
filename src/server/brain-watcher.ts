@@ -59,6 +59,7 @@ export interface ParsedTranscript {
   summary: string;
   status: AgentStatus;
   turnState: TurnState;
+  turnDeliveredFinalReply?: boolean;
   activeTool: string | null;
   currentAction: string;
   recentTools: string[];
@@ -85,7 +86,13 @@ interface TelemetrySubagent {
 interface TelemetrySession {
   conversationId: string;
   status: AgentStatus;
+  phase?: "in_invocation" | "in_tool" | "between_steps" | "stopped";
   turnActive?: boolean;
+  turnStartedAtMs?: number;
+  preInvocationAtMs?: number;
+  lastPostAtMs?: number;
+  stoppedAtMs?: number;
+  completedInvocationsInTurn?: number;
   activeTool: string | null;
   toolArgs: Record<string, unknown> | null;
   lastUserInput: string;
@@ -120,10 +127,28 @@ interface CacheEntry {
 
 // Keep agents visibly working during long LLM reasoning / tool execution turns (up to 3 minutes)
 const ACTIVE_RECENCY_MS = 180_000;
+const BARE_USER_INPUT_RECENCY_MS = 40_000;
 const HOOK_WORKING_STALE_MS = 45_000;
+const BETWEEN_STEPS_STALL_MS = 2_200;
 const SUBAGENT_TEMP_TTL_MS = 240_000;
 const CANCELED_DISPLAY_TTL_MS = 22_000;
 const RECENT_CONVERSATION_LIMIT = 36;
+const DIR_SCAN_CACHE_TTL_MS = 3_500;
+const SIDECARS_SCAN_CACHE_TTL_MS = 6_000;
+const CUSTOM_AGENTS_CACHE_TTL_MS = 15_000;
+const WSL_HOMES_CACHE_TTL_MS = 30_000;
+const SKIP_SCAN_DIRS = new Set([
+  "browser_sandbox",
+  "scratch",
+  "uploads",
+  "upload",
+  "artifacts",
+  ".agents",
+  "node_modules",
+  ".git",
+  "tasks",
+  "chunks",
+]);
 const INTERNAL_TIMER_RE =
   /\[monitor\]|\bswarm_monitor\b|\bstall\s+monitor\b|\bcheck\s+task-\d+|\btask-\d+\s+status\b|\bpoll\s+task\b/i;
 
@@ -285,6 +310,9 @@ export function parseTranscriptContent(
       status === "CANCELED" ||
       status === "ABORTED" ||
       status === "INTERRUPTED" ||
+      status === "STOPPED" ||
+      status === "STEP_STATUS_CANCELED" ||
+      status === "STEP_STATUS_CANCELLED" ||
       /(?:CANCEL|ABORT|INTERRUPT)/i.test(type);
     const isUserTurnStart =
       type === "USER_INPUT" || (source === "USER_EXPLICIT" && type === "GENERIC" && !isCancelStatusOrType);
@@ -311,9 +339,9 @@ export function parseTranscriptContent(
       type !== "USER_INPUT" &&
       !isUserTurnStart &&
       (isCancelStatusOrType ||
-        /cancell?ed|abort|interrupt/i.test(reasonCombined) ||
+        /cancell?ed|abort|interrupt|stopped_by_user|user_stop|step_status_cancell?ed/i.test(reasonCombined) ||
         (!/^(VIEW_FILE|READ_FILE|GREP)$/i.test(type) &&
-          /user[_\s-]*cancell?ed(?:\s+agent\s+execution)?|agent\s+execution\s+(?:was\s+)?cancell?ed|execution\s+(?:was\s+)?cancell?ed|cancell?ed\s+by\s+user|request\s+aborted|context\s+cancell?ed/i.test(
+          /user[_\s-]*cancell?ed(?:\s+agent\s+execution)?|cancell?ed\s+agent\s+execution|agent\s+execution\s+(?:was\s+)?cancell?ed|execution\s+(?:was\s+)?(?:cancell?ed|aborted|interrupted)|cancell?ed\s+by\s+user|request\s+aborted|context\s+cancell?ed|code\s*=\s*cancell?ed|operation\s+was\s+aborted|aborterror|the\s+user\s+aborted|step_status_cancell?ed/i.test(
             textAndErrorCombined,
           )));
 
@@ -457,13 +485,17 @@ export function parseTranscriptContent(
     lastPlannerHadFinalText &&
     !waitingOnSubagents;
 
+  const isBareUserInputTail =
+    lastStep?.type === "USER_INPUT" && !waitingOnSubagents && lastStatusRaw !== "RUNNING";
+  const inFlightRecencyCapMs = isBareUserInputTail ? BARE_USER_INPUT_RECENCY_MS : ACTIVE_RECENCY_MS;
+
   const turnStillInFlight =
     !wasCanceled &&
     !turnDeliveredFinalReply &&
     Boolean(lastStep) &&
     (lastStatusRaw === "RUNNING" ||
       lastStep.status === "RUNNING" ||
-      (ageMs < ACTIVE_RECENCY_MS && !lastStep.isError));
+      (ageMs < inFlightRecencyCapMs && !lastStep.isError));
 
   // Subagents remain working only for the current turn as long as they haven't returned a completion receipt
   for (let idx = 0; idx < invokedSubagents.length; idx++) {
@@ -535,6 +567,7 @@ export function parseTranscriptContent(
     summary: latestSummary || title || "Conversación detectada en brain local.",
     status: computedStatus,
     turnState,
+    turnDeliveredFinalReply,
     activeTool,
     currentAction,
     recentTools: recentTools.slice(-10),
@@ -552,19 +585,55 @@ export function parseTranscriptContent(
 
 export class BrainWatcher {
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly dirScanCache = new Map<
+    string,
+    {
+      rootMtimeMs: number;
+      scannedAtMs: number;
+      files: Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }>;
+    }
+  >();
+  private readonly siblingTailCache = new Map<
+    string,
+    { mtimeMs: number; size: number; titlePrefix: string; matched: boolean }
+  >();
+  private customAgentDefsCache: {
+    key: string;
+    scannedAtMs: number;
+    defs: Array<{ name: string; description: string; filePath: string }>;
+  } | null = null;
+  private sidecarAutomationsCache: {
+    key: string;
+    scannedAtMs: number;
+    items: DiscoveredAutomation[];
+  } | null = null;
+  private wslHomesCache: {
+    scannedAtMs: number;
+    homes: string[];
+  } | null = null;
   private watchers: fs.FSWatcher[] = [];
   private watchedPaths = new Set<string>();
   private lastParsed: ParsedTranscript[] = [];
 
   private getWslWindowsHomes(): string[] {
-    if (process.platform !== "linux" || !fs.existsSync("/mnt/c/Users")) return [];
+    if (process.platform !== "linux") return [];
+    const nowMs = Date.now();
+    if (this.wslHomesCache && nowMs - this.wslHomesCache.scannedAtMs < WSL_HOMES_CACHE_TTL_MS) {
+      return this.wslHomesCache.homes;
+    }
+    if (!fs.existsSync("/mnt/c/Users")) {
+      this.wslHomesCache = { scannedAtMs: nowMs, homes: [] };
+      return [];
+    }
     const skip = new Set(["Public", "Default", "Default User", "All Users"]);
     try {
-      return fs
+      const homes = fs
         .readdirSync("/mnt/c/Users", { withFileTypes: true })
         .filter((e) => e.isDirectory() && !skip.has(e.name) && !e.name.startsWith("."))
         .map((e) => path.join("/mnt/c/Users", e.name))
         .filter((homeDir) => fs.existsSync(path.join(homeDir, ".gemini")));
+      this.wslHomesCache = { scannedAtMs: nowMs, homes };
+      return homes;
     } catch {
       return [];
     }
@@ -678,72 +747,93 @@ export class BrainWatcher {
     transcripts: ParsedTranscript[],
     nowMs = Date.now(),
   ): DiscoveredAutomation[] {
-    const customSidecarsDir = process.env.SIDECARS_DIR?.trim();
-    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
-    const candidateDirs = [
-      customSidecarsDir || "",
-      ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
-      ...(preferences.customBrainDir
-        ? [path.resolve(preferences.customBrainDir, "..", "sidecars")]
-        : []),
-    ].filter(Boolean);
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
+    const customBrainKey = preferences.customBrainDir?.trim() ?? "";
+    const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}`;
 
-    const seen = new Set<string>();
-    const results: DiscoveredAutomation[] = [];
+    let sidecarItems: DiscoveredAutomation[];
+    if (
+      this.sidecarAutomationsCache &&
+      this.sidecarAutomationsCache.key === sidecarCacheKey &&
+      nowMs - this.sidecarAutomationsCache.scannedAtMs < SIDECARS_SCAN_CACHE_TTL_MS
+    ) {
+      sidecarItems = this.sidecarAutomationsCache.items;
+    } else {
+      const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+      const candidateDirs = [
+        customSidecarsDir,
+        ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
+        ...(preferences.customBrainDir
+          ? [path.resolve(preferences.customBrainDir, "..", "sidecars")]
+          : []),
+      ].filter(Boolean);
 
-    for (const sidecarsRoot of candidateDirs) {
-      if (!fs.existsSync(sidecarsRoot)) continue;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(sidecarsRoot, { withFileTypes: true });
-      } catch {
-        continue;
-      }
+      const seenSidecarIds = new Set<string>();
+      sidecarItems = [];
 
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const jsonPath = path.join(sidecarsRoot, entry.name, "sidecar.json");
-        if (!fs.existsSync(jsonPath)) continue;
-
+      for (const sidecarsRoot of candidateDirs) {
+        if (!fs.existsSync(sidecarsRoot)) continue;
+        let entries: fs.Dirent[];
         try {
-          const data = JSON.parse(fs.readFileSync(jsonPath, "utf8")) as Record<string, unknown>;
-          const id = String(data.id ?? entry.name);
-          if (seen.has(id)) continue;
-
-          const rawCron = String(
-            data.schedule ?? data.cron ?? (typeof data.trigger === "object" && data.trigger !== null ? (data.trigger as Record<string, unknown>).cron ?? "" : ""),
-          ).trim();
-          const prompt = String(
-            data.prompt ??
-              (typeof data.arguments === "object" && data.arguments !== null
-                ? (data.arguments as Record<string, unknown>).prompt ?? ""
-                : ""),
-          ).trim();
-          const name = String(data.displayName ?? data.name ?? entry.name).trim();
-          const enabled = data.enabled !== undefined ? Boolean(data.enabled) : data.paused !== undefined ? !data.paused : true;
-          const paused = !enabled;
-          const lastRunAt = typeof data.lastRunAt === "string" ? data.lastRunAt : null;
-
-          // Require non-empty cron schedule and reject internal monitor/poll sidecars
-          if (!rawCron) continue;
-          if (INTERNAL_TIMER_RE.test(`${id} ${name} ${prompt}`)) continue;
-
-          seen.add(id);
-          results.push({
-            id,
-            name: name || entry.name,
-            prompt: prompt || name || entry.name,
-            cron: rawCron,
-            scheduleLabel: formatCronSchedule(rawCron),
-            paused,
-            source: "sidecar",
-            lastRunAt,
-          });
+          entries = fs.readdirSync(sidecarsRoot, { withFileTypes: true });
         } catch {
-          // ignore malformed sidecar.json
+          continue;
+        }
+
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const jsonPath = path.join(sidecarsRoot, entry.name, "sidecar.json");
+          if (!fs.existsSync(jsonPath)) continue;
+
+          try {
+            const data = JSON.parse(fs.readFileSync(jsonPath, "utf8")) as Record<string, unknown>;
+            const id = String(data.id ?? entry.name);
+            if (seenSidecarIds.has(id)) continue;
+
+            const rawCron = String(
+              data.schedule ?? data.cron ?? (typeof data.trigger === "object" && data.trigger !== null ? (data.trigger as Record<string, unknown>).cron ?? "" : ""),
+            ).trim();
+            const prompt = String(
+              data.prompt ??
+                (typeof data.arguments === "object" && data.arguments !== null
+                  ? (data.arguments as Record<string, unknown>).prompt ?? ""
+                  : ""),
+            ).trim();
+            const name = String(data.displayName ?? data.name ?? entry.name).trim();
+            const enabled = data.enabled !== undefined ? Boolean(data.enabled) : data.paused !== undefined ? !data.paused : true;
+            const paused = !enabled;
+            const lastRunAt = typeof data.lastRunAt === "string" ? data.lastRunAt : null;
+
+            // Require non-empty cron schedule and reject internal monitor/poll sidecars
+            if (!rawCron) continue;
+            if (INTERNAL_TIMER_RE.test(`${id} ${name} ${prompt}`)) continue;
+
+            seenSidecarIds.add(id);
+            sidecarItems.push({
+              id,
+              name: name || entry.name,
+              prompt: prompt || name || entry.name,
+              cron: rawCron,
+              scheduleLabel: formatCronSchedule(rawCron),
+              paused,
+              source: "sidecar",
+              lastRunAt,
+            });
+          } catch {
+            // ignore malformed sidecar.json
+          }
         }
       }
+
+      this.sidecarAutomationsCache = {
+        key: sidecarCacheKey,
+        scannedAtMs: nowMs,
+        items: sidecarItems,
+      };
     }
+
+    const seen = new Set<string>(sidecarItems.map((item) => item.id));
+    const results: DiscoveredAutomation[] = [...sidecarItems];
 
     // Also detect active/recent in-chat /schedule cron jobs from non-internal conversations
     for (const t of transcripts) {
@@ -777,6 +867,16 @@ export class BrainWatcher {
     description: string;
     filePath: string;
   }> {
+    const nowMs = Date.now();
+    const cacheKey = `${process.env.PLUGIN_ROOT ?? ""}::${process.cwd()}`;
+    if (
+      this.customAgentDefsCache &&
+      this.customAgentDefsCache.key === cacheKey &&
+      nowMs - this.customAgentDefsCache.scannedAtMs < CUSTOM_AGENTS_CACHE_TTL_MS
+    ) {
+      return this.customAgentDefsCache.defs;
+    }
+
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
     const candidateDirs = [
       process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "agents") : "",
@@ -844,6 +944,11 @@ export class BrainWatcher {
       }
     }
 
+    this.customAgentDefsCache = {
+      key: cacheKey,
+      scannedAtMs: nowMs,
+      defs: discovered,
+    };
     return discovered;
   }
 
@@ -931,10 +1036,32 @@ export class BrainWatcher {
 
   private findTranscriptFiles(
     rootDir: string,
-    maxDepth = 6,
+    maxDepth = 4,
   ): Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }> {
+    if (!fs.existsSync(rootDir)) {
+      this.dirScanCache.delete(rootDir);
+      return [];
+    }
+
+    let rootMtimeMs = 0;
+    try {
+      rootMtimeMs = fs.statSync(rootDir).mtimeMs;
+    } catch {
+      this.dirScanCache.delete(rootDir);
+      return [];
+    }
+
+    const nowMs = Date.now();
+    const cachedScan = this.dirScanCache.get(rootDir);
+    if (
+      cachedScan &&
+      cachedScan.rootMtimeMs === rootMtimeMs &&
+      nowMs - cachedScan.scannedAtMs < DIR_SCAN_CACHE_TTL_MS
+    ) {
+      return cachedScan.files;
+    }
+
     const results: Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }> = [];
-    if (!fs.existsSync(rootDir)) return results;
 
     const visit = (dir: string, depth: number) => {
       if (depth > maxDepth) return;
@@ -947,6 +1074,7 @@ export class BrainWatcher {
 
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
+        if (SKIP_SCAN_DIRS.has(entry.name) || SKIP_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
         if (entry.name.startsWith(".") && entry.name !== ".system_generated") continue;
         const fullDir = path.join(dir, entry.name);
         const logSource = this.resolveConversationLogSource(fullDir);
@@ -965,6 +1093,11 @@ export class BrainWatcher {
     };
 
     visit(rootDir, 0);
+    this.dirScanCache.set(rootDir, {
+      rootMtimeMs,
+      scannedAtMs: nowMs,
+      files: results,
+    });
     return results;
   }
 
@@ -975,8 +1108,12 @@ export class BrainWatcher {
       siblings: Array<{ path: string; mtimeMs: number; size: number }>;
     },
     nowMs: number,
+    hs?: TelemetrySession,
   ): void {
     if (parsed.status !== "working" || item.siblings.length === 0) return;
+
+    const endsOnBareUserInput =
+      parsed.steps.length > 0 && parsed.steps[parsed.steps.length - 1]?.type === "USER_INPUT";
 
     for (const sib of item.siblings) {
       if (
@@ -984,50 +1121,94 @@ export class BrainWatcher {
         sib.mtimeMs >= item.transcriptMtimeMs - 500 &&
         sib.size > 0
       ) {
-        try {
-          const tailSize = Math.min(16384, sib.size);
-          const startOffset = Math.max(0, sib.size - tailSize);
-          const buf = Buffer.alloc(tailSize);
-          const fd = fs.openSync(sib.path, "r");
+        const titleSlice = parsed.title.slice(0, 20);
+        const cachedTail = this.siblingTailCache.get(sib.path);
+        let tailMatched = false;
+
+        if (
+          cachedTail &&
+          cachedTail.mtimeMs === sib.mtimeMs &&
+          cachedTail.size === sib.size &&
+          cachedTail.titlePrefix === titleSlice
+        ) {
+          tailMatched = cachedTail.matched;
+        } else {
           try {
-            fs.readSync(fd, buf, 0, tailSize, startOffset);
-          } finally {
-            fs.closeSync(fd);
-          }
-          const tailText = buf.toString("latin1");
-          const titleSlice = parsed.title.slice(0, 20);
-          let titleIdx = -1;
-          if (parsed.title.length >= 6 && titleSlice) {
-            const rawIdx = tailText.lastIndexOf(titleSlice);
-            const utf8AsLatin1 = Buffer.from(titleSlice, "utf8").toString("latin1");
-            const utf8Idx = tailText.lastIndexOf(utf8AsLatin1);
-            titleIdx = Math.max(rawIdx, utf8Idx);
-          }
-
-          const cancelRe = /User cancell?ed agent execution|USER_CANCELL?ED/gi;
-          let lastCancelIdx = -1;
-          let m: RegExpExecArray | null;
-          while ((m = cancelRe.exec(tailText)) !== null) {
-            lastCancelIdx = m.index;
-          }
-
-          if (lastCancelIdx > titleIdx) {
-            parsed.status = "canceled";
-            parsed.turnState = "canceled";
-            parsed.currentAction = "💥 Solicitud cancelada";
-            for (const sub of parsed.invokedSubagents) {
-              if (sub.status === "working") sub.status = "canceled";
+            const tailSize = Math.min(16384, sib.size);
+            const startOffset = Math.max(0, sib.size - tailSize);
+            const buf = Buffer.alloc(tailSize);
+            const fd = fs.openSync(sib.path, "r");
+            try {
+              fs.readSync(fd, buf, 0, tailSize, startOffset);
+            } finally {
+              fs.closeSync(fd);
             }
-            return;
+            const tailText = buf.toString("latin1");
+            let titleIdx = -1;
+            if (parsed.title.length >= 6 && titleSlice) {
+              const rawIdx = tailText.lastIndexOf(titleSlice);
+              const utf8AsLatin1 = Buffer.from(titleSlice, "utf8").toString("latin1");
+              const utf8Idx = tailText.lastIndexOf(utf8AsLatin1);
+              titleIdx = Math.max(rawIdx, utf8Idx);
+            }
+
+            const cancelRe = /User cancell?ed agent execution|USER_CANCELL?ED/gi;
+            let lastCancelIdx = -1;
+            let m: RegExpExecArray | null;
+            while ((m = cancelRe.exec(tailText)) !== null) {
+              lastCancelIdx = m.index;
+            }
+
+            tailMatched = lastCancelIdx > titleIdx;
+            this.siblingTailCache.set(sib.path, {
+              mtimeMs: sib.mtimeMs,
+              size: sib.size,
+              titlePrefix: titleSlice,
+              matched: tailMatched,
+            });
+          } catch {
+            // ignore transient read/lock errors
           }
-        } catch {
-          // ignore transient read/lock errors
         }
+
+        if (tailMatched) {
+          parsed.status = "canceled";
+          parsed.turnState = "canceled";
+          parsed.currentAction = "💥 Solicitud cancelada";
+          parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
+          for (const sub of parsed.invokedSubagents) {
+            if (sub.status === "working") sub.status = "canceled";
+          }
+          return;
+        }
+      }
+
+      // Zero-hook post-flush cancel check: PreInvocation ran without PostInvocation/Stop,
+      // flushing sibling .pb/.db after transcript.jsonl while transcript still ends on bare USER_INPUT.
+      if (
+        endsOnBareUserInput &&
+        sib.mtimeMs > item.transcriptMtimeMs + 450 &&
+        (!hs || (hs.phase !== "in_tool" && sib.mtimeMs > (hs.preInvocationAtMs || hs.turnStartedAtMs || 0) + 450)) &&
+        nowMs - sib.mtimeMs >= 2600 &&
+        nowMs - sib.mtimeMs < CANCELED_DISPLAY_TTL_MS
+      ) {
+        parsed.status = "canceled";
+        parsed.turnState = "canceled";
+        parsed.currentAction = "💥 Solicitud cancelada";
+        parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
+        for (const sub of parsed.invokedSubagents) {
+          if (sub.status === "working") sub.status = "canceled";
+        }
+        return;
       }
     }
   }
 
-  public scanLiveTranscripts(preferences: OfficePreferences): {
+  public scanLiveTranscripts(
+    preferences: OfficePreferences,
+    nowMs = Date.now(),
+    hookById?: Map<string, TelemetrySession>,
+  ): {
     brainDirs: BrainDirStatus[];
     transcripts: ParsedTranscript[];
   } {
@@ -1074,6 +1255,7 @@ export class BrainWatcher {
           const siblingPaths = [
             path.resolve(candidate.dirPath, "..", "conversations", `${file.conversationId}.db`),
             path.resolve(candidate.dirPath, "..", "conversations", `${file.conversationId}.pb`),
+            path.resolve(candidate.dirPath, "..", "implicit", `${file.conversationId}.pb`),
           ];
           const siblings: Array<{ path: string; mtimeMs: number; size: number }> = [];
           for (const siblingPath of siblingPaths) {
@@ -1107,9 +1289,9 @@ export class BrainWatcher {
     const recent = found.slice(0, RECENT_CONVERSATION_LIMIT);
 
     const parsedList: ParsedTranscript[] = [];
-    const nowMs = Date.now();
 
     for (const item of recent) {
+      const matchingHook = hookById?.get(item.conversationId);
       const cached = this.cache.get(item.transcriptPath);
       if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
         const refreshed: ParsedTranscript = {
@@ -1117,8 +1299,12 @@ export class BrainWatcher {
           invokedSubagents: cached.parsed.invokedSubagents.map((s) => ({ ...s })),
         };
         if (refreshed.status === "working") {
-          this.applySiblingCancelCheck(refreshed, item, nowMs);
+          this.applySiblingCancelCheck(refreshed, item, nowMs, matchingHook);
         }
+        const lastStep = refreshed.steps[refreshed.steps.length - 1];
+        const recencyCapMs =
+          lastStep?.type === "USER_INPUT" ? BARE_USER_INPUT_RECENCY_MS : ACTIVE_RECENCY_MS;
+
         if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
           refreshed.status = "idle";
           refreshed.turnState = "idle";
@@ -1128,8 +1314,8 @@ export class BrainWatcher {
           }
         } else if (
           refreshed.status === "working" &&
-          nowMs - item.mtimeMs > ACTIVE_RECENCY_MS &&
-          refreshed.steps[refreshed.steps.length - 1]?.status !== "RUNNING"
+          nowMs - item.mtimeMs > recencyCapMs &&
+          lastStep?.status !== "RUNNING"
         ) {
           refreshed.status = "idle";
           refreshed.turnState = "idle";
@@ -1162,12 +1348,16 @@ export class BrainWatcher {
           },
           nowMs,
         );
-        this.applySiblingCancelCheck(parsed, item, nowMs);
+        // Cache pure transcript parse so time-dependent sibling checks re-evaluate cleanly across polls
         this.cache.set(item.transcriptPath, {
           mtimeMs: item.mtimeMs,
           size: item.size,
-          parsed,
+          parsed: {
+            ...parsed,
+            invokedSubagents: parsed.invokedSubagents.map((s) => ({ ...s })),
+          },
         });
+        this.applySiblingCancelCheck(parsed, item, nowMs, matchingHook);
         parsedList.push(parsed);
       } catch {
         // Ignore transient read errors
@@ -1181,8 +1371,12 @@ export class BrainWatcher {
   public buildLiveSnapshot(preferences: OfficePreferences): OfficeSnapshot {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const { brainDirs, transcripts } = this.scanLiveTranscripts(preferences);
     const hookSessions = this.readHookTelemetrySessions(nowMs);
+    const hookById = new Map<string, TelemetrySession>();
+    for (const hs of hookSessions) {
+      hookById.set(hs.conversationId, hs);
+    }
+    const { brainDirs, transcripts } = this.scanLiveTranscripts(preferences, nowMs, hookById);
 
     // 1. Merge real-time Hook Telemetry onto parsed transcripts
     const transcriptById = new Map<string, ParsedTranscript>();
@@ -1190,8 +1384,58 @@ export class BrainWatcher {
       transcriptById.set(t.conversationId, { ...t });
     }
 
-    for (const hs of hookSessions) {
-      const existing = transcriptById.get(hs.conversationId);
+    for (const rawHs of hookSessions) {
+      const existing = transcriptById.get(rawHs.conversationId);
+      let hs = rawHs;
+
+      // Detect between_steps hook stall (PostInvocation/PostToolUse ran on cancel and Stop never fired)
+      const stallAnchorMs = hs.lastPostAtMs || hs.updatedAtMs;
+      if (
+        hs.status === "working" &&
+        hs.phase === "between_steps" &&
+        nowMs - stallAnchorMs >= BETWEEN_STEPS_STALL_MS
+      ) {
+        if (existing?.turnDeliveredFinalReply) {
+          hs = {
+            ...hs,
+            status: "idle",
+            turnActive: false,
+            activeTool: null,
+          };
+        } else if (existing?.status === "error") {
+          hs = {
+            ...hs,
+            status: "error",
+            turnActive: false,
+            activeTool: null,
+          };
+        } else if (nowMs - stallAnchorMs < CANCELED_DISPLAY_TTL_MS) {
+          hs = {
+            ...hs,
+            status: "canceled",
+            turnActive: false,
+            activeTool: null,
+            canceledAtMs: stallAnchorMs,
+            error: hs.error || "Solicitud cancelada por el usuario",
+            spawnedSubagents: (hs.spawnedSubagents ?? []).map((s) => ({
+              ...s,
+              status: "canceled",
+            })),
+          };
+        } else {
+          hs = {
+            ...hs,
+            status: "idle",
+            turnActive: false,
+            activeTool: null,
+            spawnedSubagents: (hs.spawnedSubagents ?? []).map((s) => ({
+              ...s,
+              status: "idle",
+            })),
+          };
+        }
+      }
+
       const hookAction = hs.activeTool
         ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? undefined)
         : hs.status === "canceled"
@@ -1217,14 +1461,18 @@ export class BrainWatcher {
         const transcriptAlreadyFinished =
           existing.status === "idle" && existing.mtimeMs >= hs.updatedAtMs;
         const hookResumedAfterCancel =
-          hs.status === "working" && hs.updatedAtMs > existing.mtimeMs + 2000;
+          hs.status === "working" && (hs.turnStartedAtMs || 0) > existing.mtimeMs + 1000;
 
         if (hs.status === "canceled" && (hookIsFresh || existing.status !== "idle")) {
           existing.status = "canceled";
           existing.turnState = "canceled";
           existing.activeTool = null;
           existing.currentAction = "💥 Solicitud cancelada";
+          existing.lastUpdatedAt = new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString();
           if (hs.error) existing.errorMessage = hs.error;
+          for (const sub of existing.invokedSubagents) {
+            if (sub.status === "working") sub.status = "canceled";
+          }
           if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
             existing.invokedSubagents = hookSubs;
           }
@@ -1286,7 +1534,10 @@ export class BrainWatcher {
           stepsCount: 1,
           steps: [],
           hasHumanTurn: Boolean(hs.lastUserInput),
-          lastUpdatedAt: hs.updatedAt || nowIso,
+          lastUpdatedAt:
+            hs.status === "canceled"
+              ? new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString()
+              : hs.updatedAt || nowIso,
           contentSample: hs.lastUserInput || "",
         });
       }

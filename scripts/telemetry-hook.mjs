@@ -16,22 +16,30 @@ function expandHome(p) {
   return p;
 }
 
-function getTelemetryPaths() {
-  const dirs = [path.join(os.homedir(), ".gemini", "ai-office-telemetry")];
+function getWslWindowsHomes() {
+  const homes = [];
   if (process.platform === "linux" && fs.existsSync("/mnt/c/Users")) {
     try {
       const skip = new Set(["Public", "Default", "Default User", "All Users"]);
       for (const entry of fs.readdirSync("/mnt/c/Users", { withFileTypes: true })) {
         if (entry.isDirectory() && !skip.has(entry.name) && !entry.name.startsWith(".")) {
-          const winGemini = path.join("/mnt/c/Users", entry.name, ".gemini");
-          if (fs.existsSync(winGemini)) {
-            dirs.push(path.join(winGemini, "ai-office-telemetry"));
+          const winHome = path.join("/mnt/c/Users", entry.name);
+          if (fs.existsSync(path.join(winHome, ".gemini"))) {
+            homes.push(winHome);
           }
         }
       }
     } catch {
       // ignore
     }
+  }
+  return homes;
+}
+
+function getTelemetryPaths() {
+  const dirs = [path.join(os.homedir(), ".gemini", "ai-office-telemetry")];
+  for (const winHome of getWslWindowsHomes()) {
+    dirs.push(path.join(winHome, ".gemini", "ai-office-telemetry"));
   }
   return dirs;
 }
@@ -70,9 +78,35 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-const CANCEL_REASON_RE = /cancell?ed|abort|interrupt/i;
+const CANCEL_SKIP_KEYS = new Set([
+  "lastUserInput",
+  "prompt",
+  "Prompt",
+  "content",
+  "args",
+  "toolArgs",
+  "transcriptPath",
+  "cwd",
+]);
+const CANCEL_BOOL_KEY_RE = /^(?:is_?|user_?|was_?)?(?:cancell?ed|aborted|interrupted)(?:_?by_?user)?$/i;
+const CANCEL_REASON_KEYS = new Set([
+  "terminationReason",
+  "termination_reason",
+  "stopReason",
+  "stop_reason",
+  "finishReason",
+  "finish_reason",
+  "cancelReason",
+  "cancel_reason",
+  "exitReason",
+  "exit_reason",
+  "reason",
+  "status",
+]);
+const CANCEL_REASON_RE = /cancell?ed|abort|interrupt|stopped_by_user|user_stop/i;
+const CANCEL_ERROR_KEY_RE = /(?:error|err|message|msg|detail|desc|cause|exception|failure|fault)/i;
 const CANCEL_TEXT_RE =
-  /user[_\s-]*cancell?ed|cancell?ed\s+agent\s+execution|agent\s+execution\s+(?:was\s+)?cancell?ed|cancell?ed\s+by\s+user|execution\s+cancell?ed|context\s+cancell?ed|request\s+aborted|operation\s+cancell?ed/i;
+  /user[_\s-]*cancell?ed|cancell?ed\s+agent\s+execution|agent\s+execution\s+(?:was\s+)?cancell?ed|context\s+cancell?ed|code\s*=\s*cancell?ed|operation\s+was\s+aborted|aborterror|the\s+user\s+aborted|request\s+aborted|stream\s+(?:aborted|cancell?ed)|execution\s+(?:was\s+)?(?:cancell?ed|aborted|interrupted)|cancell?ed\s+by\s+user|^\s*(?:cancell?ed|aborted|interrupted)\s*$/i;
 
 function extractTextField(value) {
   if (!value) return "";
@@ -88,46 +122,308 @@ function extractTextField(value) {
   return String(value);
 }
 
-function isCancelPayload(payload) {
-  if (!payload || typeof payload !== "object") return false;
-  if (payload.canceled === true || payload.cancelled === true || payload.aborted === true) {
-    return true;
+function extractTranscriptText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && "text" in item) {
+          return String(item.text ?? "");
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join(" ");
   }
-  const reasons = [
-    payload.terminationReason,
-    payload.stopReason,
-    payload.finishReason,
-    payload.reason,
-    payload.status,
-  ];
-  for (const r of reasons) {
-    if (r !== undefined && r !== null && CANCEL_REASON_RE.test(String(r))) {
-      return true;
+  if (content && typeof content === "object") {
+    try {
+      return JSON.stringify(content);
+    } catch {
+      return "";
     }
   }
-  const errText = extractTextField(payload.error);
-  if (errText && CANCEL_TEXT_RE.test(errText)) {
-    return true;
+  return "";
+}
+
+function isCancelPayload(payload) {
+  function walk(node, depth, inErrorContext) {
+    if (!node || typeof node !== "object" || depth > 4) return false;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (inErrorContext && typeof item === "string" && CANCEL_TEXT_RE.test(item)) {
+          return true;
+        }
+        if (item && typeof item === "object" && walk(item, depth + 1, inErrorContext)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (const [key, val] of Object.entries(node)) {
+      if (CANCEL_SKIP_KEYS.has(key)) continue;
+
+      if (val === true && CANCEL_BOOL_KEY_RE.test(key)) {
+        return true;
+      }
+
+      if (
+        CANCEL_REASON_KEYS.has(key) &&
+        (typeof val === "string" || typeof val === "number") &&
+        CANCEL_REASON_RE.test(String(val))
+      ) {
+        return true;
+      }
+
+      const isErrCtx = inErrorContext || CANCEL_ERROR_KEY_RE.test(key);
+      if (isErrCtx && typeof val === "string" && CANCEL_TEXT_RE.test(val)) {
+        return true;
+      }
+
+      if (val && typeof val === "object") {
+        if (walk(val, depth + 1, isErrCtx)) {
+          return true;
+        }
+        if (isErrCtx && depth === 4) {
+          const fallbackText = extractTextField(val);
+          if (fallbackText && CANCEL_TEXT_RE.test(fallbackText)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
-  const msgText = extractTextField(payload.message);
-  if (msgText && CANCEL_TEXT_RE.test(msgText)) {
-    return true;
+
+  return walk(payload, 0, false);
+}
+
+function pickPreferredTranscriptInDir(logsDir) {
+  if (!logsDir || !fs.existsSync(logsDir)) return "";
+  const compact = path.join(logsDir, "transcript.jsonl");
+  const full = path.join(logsDir, "transcript_full.jsonl");
+  const hasCompact = fs.existsSync(compact);
+  const hasFull = fs.existsSync(full);
+  if (hasCompact && hasFull) {
+    try {
+      const cStat = fs.statSync(compact);
+      const fStat = fs.statSync(full);
+      const preferFull =
+        fStat.mtimeMs > cStat.mtimeMs || (fStat.mtimeMs >= cStat.mtimeMs - 50 && fStat.size >= cStat.size);
+      return preferFull ? full : compact;
+    } catch {
+      return compact;
+    }
   }
-  return false;
+  if (hasFull) return full;
+  if (hasCompact) return compact;
+  return "";
+}
+
+function resolveTranscriptFile(transcriptPathHint, convId) {
+  if (transcriptPathHint && typeof transcriptPathHint === "string") {
+    const expanded = expandHome(transcriptPathHint);
+    if (expanded) {
+      try {
+        if (fs.existsSync(expanded)) {
+          const st = fs.statSync(expanded);
+          if (st.isDirectory()) {
+            const direct =
+              pickPreferredTranscriptInDir(expanded) ||
+              pickPreferredTranscriptInDir(path.join(expanded, ".system_generated", "logs"));
+            if (direct) return direct;
+          } else {
+            const siblingPreferred = pickPreferredTranscriptInDir(path.dirname(expanded));
+            return siblingPreferred || expanded;
+          }
+        } else {
+          const siblingPreferred = pickPreferredTranscriptInDir(path.dirname(expanded));
+          if (siblingPreferred) return siblingPreferred;
+        }
+      } catch {
+        // fall through to convId lookup
+      }
+    }
+  }
+
+  if (convId) {
+    const candidateLogsDirs = [];
+    if (process.env.BRAIN_DIR) {
+      candidateLogsDirs.push(path.join(expandHome(process.env.BRAIN_DIR), convId, ".system_generated", "logs"));
+    }
+    const homes = [os.homedir(), ...getWslWindowsHomes()];
+    for (const home of homes) {
+      candidateLogsDirs.push(
+        path.join(home, ".gemini", "antigravity", "brain", convId, ".system_generated", "logs"),
+        path.join(home, ".gemini", "antigravity-ide", "brain", convId, ".system_generated", "logs"),
+        path.join(home, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs"),
+        path.join(home, ".gemini", "jetski", "brain", convId, ".system_generated", "logs"),
+      );
+    }
+    for (const logsDir of candidateLogsDirs) {
+      const picked = pickPreferredTranscriptInDir(logsDir);
+      if (picked) return picked;
+    }
+  }
+
+  return "";
+}
+
+function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
+  const filePath = resolveTranscriptFile(transcriptPathHint, convId);
+  if (!filePath) return "missing";
+
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) return "missing";
+    const readSize = Math.min(32768, stat.size);
+    const startOffset = Math.max(0, stat.size - readSize);
+    const buf = Buffer.alloc(readSize);
+    let bytesRead = 0;
+    const fd = fs.openSync(filePath, "r");
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, readSize, startOffset);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const tailText = buf.subarray(0, bytesRead).toString("utf8").replace(/\u0000/g, "");
+    const rawLines = tailText.split(/\r?\n/);
+    if (startOffset > 0 && rawLines.length > 0) {
+      rawLines.shift();
+    }
+
+    const records = [];
+    for (const line of rawLines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object") {
+          records.push(parsed);
+        }
+      } catch {
+        // ignore partial/corrupt JSONL line
+      }
+    }
+
+    let lastUserIdx = -1;
+    for (let i = 0; i < records.length; i++) {
+      const rec = records[i];
+      const type = String(rec.type ?? "GENERIC").toUpperCase();
+      const source = String(rec.source ?? "SYSTEM").toUpperCase();
+      const status = String(rec.status ?? "DONE").toUpperCase();
+      const isCancelTypeOrStatus =
+        status === "CANCELLED" ||
+        status === "CANCELED" ||
+        status === "ABORTED" ||
+        status === "INTERRUPTED" ||
+        status === "STOPPED" ||
+        /(?:CANCEL|ABORT|INTERRUPT)/i.test(type);
+      if (type === "USER_INPUT" || (source === "USER_EXPLICIT" && type === "GENERIC" && !isCancelTypeOrStatus)) {
+        lastUserIdx = i;
+      }
+    }
+
+    if (lastUserIdx === -1) {
+      return "unknown";
+    }
+
+    let hasError = false;
+    let answered = false;
+
+    for (let i = lastUserIdx + 1; i < records.length; i++) {
+      const rec = records[i];
+      const type = String(rec.type ?? "GENERIC").toUpperCase();
+      const status = String(rec.status ?? "DONE").toUpperCase();
+      const reasons = [rec.termination_reason, rec.stop_reason, rec.finish_reason]
+        .map((v) => extractTextField(v))
+        .filter(Boolean)
+        .join(" ");
+      const contentText = extractTranscriptText(rec.content);
+      const combinedText = [
+        contentText,
+        extractTextField(rec.error),
+        extractTextField(rec.error_message),
+        extractTextField(rec.message),
+        extractTextField(rec.status_message),
+        extractTextField(rec.details),
+      ]
+        .filter(Boolean)
+        .join(" ");
+
+      const explicitCancel =
+        status === "CANCELLED" ||
+        status === "CANCELED" ||
+        status === "ABORTED" ||
+        status === "INTERRUPTED" ||
+        status === "STOPPED" ||
+        status === "STEP_STATUS_CANCELED" ||
+        status === "STEP_STATUS_CANCELLED" ||
+        /(?:CANCEL|ABORT|INTERRUPT)/i.test(type) ||
+        (reasons && CANCEL_REASON_RE.test(reasons)) ||
+        (!/^(VIEW_FILE|READ_FILE|GREP)$/i.test(type) && combinedText && CANCEL_TEXT_RE.test(combinedText));
+
+      if (explicitCancel) {
+        return "unanswered";
+      }
+
+      const lineIsError =
+        type === "ERROR_MESSAGE" ||
+        status === "ERROR" ||
+        status === "FAILED" ||
+        Boolean(rec.error) ||
+        Boolean(rec.error_message);
+      if (lineIsError) {
+        hasError = true;
+        answered = false;
+        continue;
+      }
+
+      if (type === "PLANNER_RESPONSE") {
+        const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+        if (status === "DONE" && toolCalls.length === 0 && contentText.trim().length > 0) {
+          answered = true;
+          hasError = false;
+        } else {
+          answered = false;
+        }
+      }
+    }
+
+    if (hasError) return "error";
+    if (answered) return "answered";
+    return "unanswered";
+  } catch {
+    return "missing";
+  }
+}
+
+function extractPayloadReason(payload) {
+  return String(
+    payload?.terminationReason ||
+      payload?.termination_reason ||
+      payload?.stopReason ||
+      payload?.stop_reason ||
+      payload?.finishReason ||
+      payload?.finish_reason ||
+      payload?.cancelReason ||
+      payload?.cancel_reason ||
+      payload?.exitReason ||
+      payload?.exit_reason ||
+      payload?.reason ||
+      "",
+  );
 }
 
 function markCanceled(prev, nowMs, payload) {
-  const reason = String(
-    payload?.terminationReason ||
-      payload?.stopReason ||
-      payload?.finishReason ||
-      payload?.reason ||
-      prev.terminationReason ||
-      "USER_CANCELED",
-  );
-  prev.terminationReason = reason || null;
+  const reason = extractPayloadReason(payload) || prev.terminationReason || "USER_CANCELED";
+  prev.terminationReason = String(reason) || null;
   prev.turnActive = false;
   prev.status = "canceled";
+  prev.phase = "stopped";
+  prev.stoppedAtMs = nowMs;
   prev.canceledAtMs = nowMs;
   prev.activeTool = null;
   prev.error = "Solicitud cancelada por el usuario";
@@ -187,7 +483,14 @@ async function main() {
       const prev = store.sessions[convId] || {
         conversationId: convId,
         status: "idle",
+        phase: "stopped",
         turnActive: false,
+        turnStartedAtMs: 0,
+        preInvocationAtMs: 0,
+        lastPostAtMs: 0,
+        stoppedAtMs: 0,
+        completedInvocationsInTurn: 0,
+        recentHooks: [],
         activeTool: null,
         toolArgs: null,
         lastUserInput: "",
@@ -203,35 +506,58 @@ async function main() {
         updatedAtMs: nowMs,
       };
 
+      prev.phase = prev.phase || (prev.turnActive ? "in_invocation" : "stopped");
+      prev.turnStartedAtMs = prev.turnStartedAtMs || 0;
+      prev.preInvocationAtMs = prev.preInvocationAtMs || 0;
+      prev.lastPostAtMs = prev.lastPostAtMs || 0;
+      prev.stoppedAtMs = prev.stoppedAtMs || 0;
+      prev.completedInvocationsInTurn = prev.completedInvocationsInTurn || 0;
+      prev.recentHooks = Array.isArray(prev.recentHooks) ? prev.recentHooks : [];
+      prev.definedSubagents = Array.isArray(prev.definedSubagents) ? prev.definedSubagents : [];
+      prev.spawnedSubagents = Array.isArray(prev.spawnedSubagents) ? prev.spawnedSubagents : [];
+
       prev.updatedAt = nowIso;
       prev.updatedAtMs = nowMs;
       if (payload.transcriptPath) prev.transcriptPath = expandHome(payload.transcriptPath);
       if (payload.cwd) prev.cwd = String(payload.cwd);
       if (payload.modelName) prev.modelName = String(payload.modelName);
 
-      if (payload.lastUserInput && String(payload.lastUserInput) !== prev.lastUserInput) {
-        // Fresh user prompt: reset prior turn subagents and canceled state
-        prev.lastUserInput = String(payload.lastUserInput).slice(0, 280);
-        if (eventName === "SessionStart" || eventName === "PreInvocation") {
-          prev.spawnedSubagents = [];
-          prev.terminationReason = null;
-          prev.canceledAtMs = 0;
-        }
+      const incomingUserInput = payload.lastUserInput ? String(payload.lastUserInput).slice(0, 280) : "";
+      const hasNewUserInput = Boolean(incomingUserInput && incomingUserInput !== prev.lastUserInput);
+      if (incomingUserInput) {
+        prev.lastUserInput = incomingUserInput;
       }
 
       if (eventName === "SessionStart" || eventName === "PreInvocation") {
+        if (!prev.turnActive || hasNewUserInput) {
+          // Start a fresh turn: reset prior turn subagents and lifecycle timestamps
+          prev.turnStartedAtMs = nowMs;
+          prev.completedInvocationsInTurn = 0;
+          prev.stoppedAtMs = 0;
+          prev.canceledAtMs = 0;
+          prev.spawnedSubagents = [];
+          prev.activeTool = null;
+          prev.toolArgs = null;
+        }
         prev.turnActive = true;
         prev.status = "working";
+        prev.phase = "in_invocation";
+        prev.preInvocationAtMs = nowMs;
         prev.error = null;
         prev.terminationReason = null;
         prev.canceledAtMs = 0;
-        if (eventName === "PreInvocation") {
-          // Model is thinking / formulating next step
-          prev.activeTool = prev.activeTool || null;
-        }
       } else if (eventName === "PreToolUse") {
+        if (!prev.turnStartedAtMs || !prev.turnActive) {
+          prev.turnStartedAtMs = nowMs;
+          prev.stoppedAtMs = 0;
+          if (hasNewUserInput) {
+            prev.spawnedSubagents = [];
+            prev.completedInvocationsInTurn = 0;
+          }
+        }
         prev.turnActive = true;
         prev.status = "working";
+        prev.phase = "in_tool";
         prev.error = null;
         prev.terminationReason = null;
         prev.canceledAtMs = 0;
@@ -271,71 +597,108 @@ async function main() {
         }
       } else if (eventName === "PostToolUse") {
         const tc = payload.toolCall || {};
-        const inCancelTeardown =
-          prev.status === "canceled" ||
-          (prev.turnActive === false && nowMs - (prev.canceledAtMs || 0) < 15000);
+        if (tc.name === "manage_subagents" && (tc.args?.Action === "kill" || tc.args?.Action === "kill_all")) {
+          prev.spawnedSubagents = [];
+        }
 
         if (isCancelPayload(payload)) {
           markCanceled(prev, nowMs, payload);
-        } else if (inCancelTeardown) {
-          prev.turnActive = false;
+        } else if (!prev.turnActive) {
+          // Turn already stopped or canceled — never revive turnActive or status = "working"
           prev.activeTool = null;
-          if (tc.name === "manage_subagents" && (tc.args?.Action === "kill" || tc.args?.Action === "kill_all")) {
-            prev.spawnedSubagents = [];
+          if (prev.status === "idle" && nowMs - (prev.stoppedAtMs || 0) < 10000) {
+            markCanceled(prev, nowMs, payload);
           }
         } else if (payload.error) {
-          prev.status = "error";
-          prev.turnActive = true;
-          prev.error = extractTextField(payload.error).slice(0, 200);
+          const errText = extractTextField(payload.error);
+          if (errText && (CANCEL_TEXT_RE.test(errText) || CANCEL_REASON_RE.test(errText))) {
+            markCanceled(prev, nowMs, payload);
+          } else {
+            prev.status = "error";
+            prev.phase = "between_steps";
+            prev.lastPostAtMs = nowMs;
+            prev.error = errText.slice(0, 200);
+          }
         } else {
           // Tool completed, turn continues back to model thinking
           prev.status = "working";
           prev.turnActive = true;
-          if (tc.name === "manage_subagents" && (tc.args?.Action === "kill" || tc.args?.Action === "kill_all")) {
-            prev.spawnedSubagents = [];
-          }
+          prev.phase = "between_steps";
+          prev.lastPostAtMs = nowMs;
+          prev.activeTool = null;
         }
       } else if (eventName === "PostInvocation") {
-        const inCancelTeardown =
-          prev.status === "canceled" ||
-          (prev.turnActive === false && nowMs - (prev.canceledAtMs || 0) < 15000);
-
         if (isCancelPayload(payload)) {
           markCanceled(prev, nowMs, payload);
-        } else if (inCancelTeardown) {
-          prev.turnActive = false;
+        } else if (!prev.turnActive) {
+          // Turn already stopped or canceled — never revive turnActive or status = "working"
           prev.activeTool = null;
+          if (prev.status === "idle" && nowMs - (prev.stoppedAtMs || 0) < 10000) {
+            markCanceled(prev, nowMs, payload);
+          }
+        } else if (payload.error) {
+          const errText = extractTextField(payload.error);
+          if (errText && (CANCEL_TEXT_RE.test(errText) || CANCEL_REASON_RE.test(errText))) {
+            markCanceled(prev, nowMs, payload);
+          } else {
+            prev.status = "error";
+            prev.turnActive = false;
+            prev.phase = "stopped";
+            prev.stoppedAtMs = nowMs;
+            prev.error = errText.slice(0, 200);
+          }
         } else {
-          // Model finished one step; turn remains active until Stop hook confirms completion
+          // Model finished one step; turn transitions to between_steps until PreToolUse or Stop
           prev.status = "working";
           prev.turnActive = true;
+          prev.phase = "between_steps";
+          prev.lastPostAtMs = nowMs;
+          prev.completedInvocationsInTurn = (prev.completedInvocationsInTurn || 0) + 1;
+          prev.activeTool = null;
         }
       } else if (eventName === "Stop") {
-        const reason = String(
-          payload.terminationReason || payload.stopReason || payload.finishReason || payload.reason || "",
-        );
-        prev.terminationReason = reason || null;
+        const reason = extractPayloadReason(payload);
+        const priorPhase = prev.phase;
+        prev.turnActive = false;
+        prev.stoppedAtMs = nowMs;
+        if (reason) prev.terminationReason = reason;
 
         if (isCancelPayload(payload)) {
           markCanceled(prev, nowMs, payload);
         } else if (prev.status === "canceled" && nowMs - (prev.canceledAtMs || 0) < 15000) {
-          prev.turnActive = false;
+          prev.phase = "stopped";
           prev.activeTool = null;
-        } else if (payload.error || reason === "ERROR") {
-          prev.turnActive = false;
+        } else if (payload.error || reason.toUpperCase() === "ERROR") {
           prev.status = "error";
-          prev.error = (extractTextField(payload.error) || "Ejecución detenida con error").slice(0, 200);
-        } else if (payload.fullyIdle === false) {
-          prev.turnActive = true;
-          prev.status = "working";
-        } else {
-          prev.turnActive = false;
-          prev.status = "idle";
+          prev.phase = "stopped";
           prev.activeTool = null;
+          prev.terminationReason = reason || "ERROR";
+          prev.error = (extractTextField(payload.error) || "Ejecución detenida con error").slice(0, 200);
+        } else if (priorPhase === "in_invocation" || priorPhase === "in_tool" || payload.fullyIdle === false) {
+          markCanceled(prev, nowMs, payload);
+        } else if (isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId) === "unanswered") {
+          markCanceled(prev, nowMs, payload);
+        } else {
+          prev.status = "idle";
+          prev.phase = "stopped";
+          prev.activeTool = null;
+          prev.terminationReason = reason || null;
           prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
             ...s,
             status: "idle",
           }));
+        }
+      }
+
+      if (eventName) {
+        prev.recentHooks.push({
+          event: eventName,
+          atMs: nowMs,
+          phase: prev.phase,
+          status: prev.status,
+        });
+        if (prev.recentHooks.length > 6) {
+          prev.recentHooks = prev.recentHooks.slice(-6);
         }
       }
 
