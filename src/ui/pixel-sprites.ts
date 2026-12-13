@@ -616,26 +616,20 @@ export function drawPixelReactionAndTag(params: {
 
   ctx.save();
 
-  // 1. Compact name badge under feet when selected or hovered
+  // 1. Compact name badge cleanly under feet (never shifted upward over the character)
   const dotColor = isError ? "#ef4444" : isWorking ? "#22c55e" : "#f59e0b";
-  if (!suppressIdleNoise) {
-    ctx.font = "bold 7px monospace";
-    const shortName = name.length > 14 ? `${name.slice(0, 13)}…` : name;
-    const nameW = Math.ceil(ctx.measureText(shortName).width) + 11;
-    const nameX = Math.round(cx - nameW / 2);
-    const nameY = Math.round(y + 3 + offsetY);
+  ctx.font = "bold 7px monospace";
+  const shortName = name.length > 14 ? `${name.slice(0, 13)}…` : name;
+  const nameW = Math.ceil(ctx.measureText(shortName).width) + 11;
+  const nameX = Math.round(cx - nameW / 2);
+  const nameY = Math.round(y + 3);
 
-    px(ctx, nameX, nameY, nameW, 9, selected ? "#1d4ed8" : "rgba(15, 23, 42, 0.82)");
-    px(ctx, nameX + 2, nameY + 3, 3, 3, dotColor);
-    ctx.fillStyle = "#f8fafc";
-    ctx.fillText(shortName, nameX + 7, nameY + 7);
-  } else if (offsetY === 0) {
-    // Minimal 2x2 status indicator under unclustered idle character
-    px(ctx, cx - 2, Math.round(y + 3), 4, 4, "rgba(15, 23, 42, 0.7)");
-    px(ctx, cx - 1, Math.round(y + 4), 2, 2, dotColor);
-  }
+  px(ctx, nameX, nameY, nameW, 9, selected ? "#1d4ed8" : "rgba(15, 23, 42, 0.82)");
+  px(ctx, nameX + 2, nameY + 3, 3, 3, dotColor);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillText(shortName, nameX + 7, nameY + 7);
 
-  // 2. Overhead Reaction Emote OR Active Action Bubble
+  // 2. Overhead Reaction Emote OR Active Action Bubble (offsetY only stacks overhead bubbles when stationary actors cluster)
   const bubbleTopY = Math.round(y - 36 + floatY + offsetY);
 
   if (reaction) {

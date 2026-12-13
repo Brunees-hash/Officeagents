@@ -123,6 +123,8 @@ interface SimActor {
   bulbFlashTimer: number;
   celebrateTimer: number;
   rescueTarget: RescueTarget | null;
+  yieldTimer: number;
+  rerouteCooldown: number;
 }
 
 interface DecoratorNpc {
@@ -500,12 +502,98 @@ export class PixelOfficeSimulation {
     return { x: Math.round(actor.x - 5), y: Math.round(actor.y - 10) };
   }
 
+  private isTileClaimedByOther(actor: SimActor, tx: number, ty: number): boolean {
+    for (const other of this.actors.values()) {
+      if (other === actor || other.exiting || other.onLunchOutside) continue;
+      if (other.path.length === 0) {
+        if (other.tx === tx && other.ty === ty) return true;
+      } else {
+        const dest = other.path[other.path.length - 1];
+        if (dest && dest.tx === tx && dest.ty === ty) return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveUnoccupiedTarget(actor: SimActor, target: GridPoint): GridPoint {
+    const isDoor = target.tx === OFFICE_POIS.mainEntranceDoor.tx && target.ty === OFFICE_POIS.mainEntranceDoor.ty;
+    const isOwnSeat = target.tx === actor.assignedSeat.tx && target.ty === actor.assignedSeat.ty;
+    if (isDoor || isOwnSeat || !this.isTileClaimedByOther(actor, target.tx, target.ty)) {
+      return target;
+    }
+
+    // Search nearby walkable unclaimed tiles (radius 1..2) so two stationary agents never stack on one spot
+    const ringOffsets: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+      [2, 0],
+      [-2, 0],
+      [0, 2],
+      [0, -2],
+    ];
+    for (const [dx, dy] of ringOffsets) {
+      const ntx = target.tx + dx;
+      const nty = target.ty + dy;
+      if (!this.walkGrid[nty]?.[ntx]) continue;
+      if (!this.isTileClaimedByOther(actor, ntx, nty)) {
+        return { tx: ntx, ty: nty, facing: target.facing };
+      }
+    }
+    return target;
+  }
+
+  private findPathAvoidingActors(
+    actor: SimActor,
+    startTx: number,
+    startTy: number,
+    goalTx: number,
+    goalTy: number,
+    includeMoving: boolean,
+  ): GridPoint[] {
+    const blocked: Array<{ tx: number; ty: number }> = [];
+    for (const other of this.actors.values()) {
+      if (other === actor || other.exiting || other.onLunchOutside) continue;
+      if (!includeMoving && other.path.length > 0) continue;
+      const otx = Math.round((other.x - TILE_SIZE / 2) / TILE_SIZE);
+      const oty = Math.round((other.y - (TILE_SIZE - 2)) / TILE_SIZE);
+      if ((otx === startTx && oty === startTy) || (otx === goalTx && oty === goalTy)) continue;
+      if (this.walkGrid[oty]?.[otx]) {
+        blocked.push({ tx: otx, ty: oty });
+      }
+    }
+
+    if (blocked.length === 0) {
+      return findGridPath(this.walkGrid, startTx, startTy, goalTx, goalTy);
+    }
+
+    // Temporarily mask occupied tiles on walkGrid, run BFS, then restore immediately
+    for (const b of blocked) this.walkGrid[b.ty][b.tx] = false;
+    const detour = findGridPath(this.walkGrid, startTx, startTy, goalTx, goalTy);
+    for (const b of blocked) this.walkGrid[b.ty][b.tx] = true;
+
+    // Verify detour actually connects step-by-step (findGridPath returns 1-tile teleport fallback when unreachable)
+    const isDirectFallback =
+      detour.length === 1 && Math.abs(detour[0].tx - startTx) + Math.abs(detour[0].ty - startTy) > 1;
+    if (detour.length > 0 && !isDirectFallback) {
+      return detour;
+    }
+    return findGridPath(this.walkGrid, startTx, startTy, goalTx, goalTy);
+  }
+
   private navigateActorTo(actor: SimActor, target: GridPoint, speed = 56): void {
     const curTx = Math.round((actor.x - TILE_SIZE / 2) / TILE_SIZE);
     const curTy = Math.round((actor.y - (TILE_SIZE - 2)) / TILE_SIZE);
-    actor.path = findGridPath(this.walkGrid, curTx, curTy, target.tx, target.ty);
-    actor.targetFacing = target.facing ?? "down";
+    const resolved = this.resolveUnoccupiedTarget(actor, target);
+    actor.path = this.findPathAvoidingActors(actor, curTx, curTy, resolved.tx, resolved.ty, false);
+    actor.targetFacing = resolved.facing ?? "down";
     actor.speedPx = speed;
+    actor.yieldTimer = 0;
   }
 
   private navigatePointEntity(
@@ -706,6 +794,8 @@ export class PixelOfficeSimulation {
           bulbFlashTimer: 0,
           celebrateTimer: 0,
           rescueTarget: null,
+          yieldTimer: 0,
+          rerouteCooldown: 0,
         };
         this.actors.set(actorKey, actor);
 
@@ -1470,6 +1560,8 @@ export class PixelOfficeSimulation {
       bulbFlashTimer: 0,
       celebrateTimer: 0,
       rescueTarget: null,
+      yieldTimer: 0,
+      rerouteCooldown: 0,
     };
 
     this.actors.set(tempKey, actor);
@@ -2077,6 +2169,9 @@ export class PixelOfficeSimulation {
       if (actor.lunchCooldownTimer > 0) {
         actor.lunchCooldownTimer = Math.max(0, actor.lunchCooldownTimer - dt);
       }
+      if (actor.rerouteCooldown > 0) {
+        actor.rerouteCooldown = Math.max(0, actor.rerouteCooldown - dt);
+      }
       if (actor.reactionTimer > 0) {
         actor.reactionTimer = Math.max(0, actor.reactionTimer - dt);
         if (actor.reactionTimer === 0) {
@@ -2115,7 +2210,7 @@ export class PixelOfficeSimulation {
         }
       }
 
-      // Walk along BFS tile path
+      // Walk along BFS tile path with polite collision avoidance (no body-stacking while walking!)
       if (actor.path.length > 0) {
         const nextTile = actor.path[0];
         const targetPx = tileCenterPx(nextTile.tx, nextTile.ty);
@@ -2129,6 +2224,82 @@ export class PixelOfficeSimulation {
           actor.facing = dy < 0 ? "up" : "down";
         }
 
+        const moveDirX = dist > 0.01 ? dx / dist : 0;
+        const moveDirY = dist > 0.01 ? dy / dist : 0;
+        let blockedByStationary = false;
+        let blockedByWalker = false;
+
+        if (!actor.exiting) {
+          for (const other of this.actors.values()) {
+            if (other === actor || other.exiting || other.onLunchOutside) continue;
+            const ox = other.x - actor.x;
+            const oy = other.y - actor.y;
+            const od = Math.hypot(ox, oy);
+
+            if (other.path.length === 0) {
+              if (
+                actor.path.length > 1 &&
+                other.tx === nextTile.tx &&
+                other.ty === nextTile.ty &&
+                od < 20
+              ) {
+                blockedByStationary = true;
+                break;
+              }
+            } else if (od > 0.1 && od < 13.5) {
+              // Check if the other walking actor is directly ahead along our movement vector
+              const dot = (ox * moveDirX + oy * moveDirY) / od;
+              if (dot > 0.35) {
+                const otherNext = other.path[0];
+                const otherDestPx = tileCenterPx(otherNext.tx, otherNext.ty);
+                const oDx = otherDestPx.x - other.x;
+                const oDy = otherDestPx.y - other.y;
+                const oLen = Math.hypot(oDx, oDy) || 1;
+                const sameDir = (oDx / oLen) * moveDirX + (oDy / oLen) * moveDirY > 0.2;
+                // Always yield to someone walking ahead in same direction; deterministic tie-break on head-on
+                if (sameDir || actor.id > other.id) {
+                  blockedByWalker = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        if (blockedByStationary && actor.rerouteCooldown <= 0) {
+          const finalGoal = actor.path[actor.path.length - 1];
+          const curTx = Math.round((actor.x - TILE_SIZE / 2) / TILE_SIZE);
+          const curTy = Math.round((actor.y - (TILE_SIZE - 2)) / TILE_SIZE);
+          const detour = this.findPathAvoidingActors(actor, curTx, curTy, finalGoal.tx, finalGoal.ty, false);
+          if (detour.length > 0 && (detour[0].tx !== nextTile.tx || detour[0].ty !== nextTile.ty)) {
+            actor.path = detour;
+            actor.rerouteCooldown = 0.45;
+            actor.yieldTimer = 0;
+            continue;
+          }
+          actor.rerouteCooldown = 0.5;
+        }
+
+        if ((blockedByWalker || blockedByStationary) && actor.yieldTimer < 0.55) {
+          actor.yieldTimer += dt;
+          if (actor.yieldTimer >= 0.32 && actor.rerouteCooldown <= 0) {
+            const finalGoal = actor.path[actor.path.length - 1];
+            const curTx = Math.round((actor.x - TILE_SIZE / 2) / TILE_SIZE);
+            const curTy = Math.round((actor.y - (TILE_SIZE - 2)) / TILE_SIZE);
+            const detour = this.findPathAvoidingActors(actor, curTx, curTy, finalGoal.tx, finalGoal.ty, true);
+            if (detour.length > 0 && (detour[0].tx !== nextTile.tx || detour[0].ty !== nextTile.ty)) {
+              actor.path = detour;
+              actor.yieldTimer = 0;
+            }
+            actor.rerouteCooldown = 0.65;
+          }
+          continue;
+        }
+
+        if (!blockedByWalker && !blockedByStationary) {
+          actor.yieldTimer = Math.max(0, actor.yieldTimer - dt * 2);
+        }
+
         const step = actor.speedPx * dt;
         if (dist <= step) {
           actor.x = targetPx.x;
@@ -2137,6 +2308,7 @@ export class PixelOfficeSimulation {
           actor.ty = nextTile.ty;
           actor.path.shift();
           if (actor.path.length === 0) {
+            actor.yieldTimer = 0;
             actor.facing = actor.targetFacing;
             this.onActorArrived(actor, seat, status);
           }
@@ -2359,6 +2531,16 @@ export class PixelOfficeSimulation {
       actor.routineTimer = 0.7;
       actor.facing = "left";
       return;
+    }
+
+    // If another stationary actor is already standing on this exact tile, step 1 tile aside cleanly
+    const isOwnSeat = actor.tx === seat.tx && actor.ty === seat.ty;
+    if (!isOwnSeat && this.isTileClaimedByOther(actor, actor.tx, actor.ty)) {
+      const alt = this.resolveUnoccupiedTarget(actor, { tx: actor.tx, ty: actor.ty, facing: actor.targetFacing });
+      if (alt.tx !== actor.tx || alt.ty !== actor.ty) {
+        actor.path = [{ tx: alt.tx, ty: alt.ty }];
+        return;
+      }
     }
 
     if (actor.routine === "walking_extinguisher" && actor.rescueTarget) {
@@ -2738,14 +2920,15 @@ export class PixelOfficeSimulation {
       });
     }
 
-    // Assign labelOffsetY (0, -12, -24) giving priority to active/selected/hovered actors first
+    // Assign labelOffsetY (0, -12, -24) ONLY for stationary actors standing close together (never jump labels while walking!)
     labelEntries.sort((a, b) => b.priority - a.priority || a.actor.y - b.actor.y);
     const placedLabels: Array<{ x: number; y: number; offsetY: number }> = [];
     const offsetSteps = [0, -12, -24] as const;
 
     for (const entry of labelEntries) {
-      const hasVisibleText = !entry.hideIdleStatusTag || Boolean(entry.reaction) || entry.selected;
-      if (!hasVisibleText) {
+      const isStationary = entry.actor.path.length === 0;
+      const hasVisibleBubble = Boolean(entry.reaction) || (!entry.hideIdleStatusTag && (entry.status === "working" || entry.status === "error" || entry.status === "canceled" || entry.selected));
+      if (!isStationary || !hasVisibleBubble) {
         entry.labelOffsetY = 0;
         continue;
       }
