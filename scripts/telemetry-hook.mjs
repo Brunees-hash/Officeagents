@@ -425,7 +425,7 @@ function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
         (!/^(VIEW_FILE|READ_FILE|GREP)$/i.test(type) && combinedText && CANCEL_TEXT_RE.test(combinedText));
 
       if (explicitCancel) {
-        return "unanswered";
+        return "canceled";
       }
 
       const lineIsError =
@@ -700,9 +700,6 @@ async function main() {
           // Turn already stopped or canceled — never revive turnActive or status = "working"
           prev.activeTool = null;
           prev.thinkingStartedAtMs = null;
-          if (prev.status === "idle" && nowMs - (prev.stoppedAtMs || 0) < 10000) {
-            markCanceled(prev, nowMs, payload);
-          }
         } else if (payload.error) {
           const errText = extractTextField(payload.error);
           if (errText && (CANCEL_TEXT_RE.test(errText) || CANCEL_REASON_RE.test(errText))) {
@@ -733,9 +730,6 @@ async function main() {
           // Turn already stopped or canceled — never revive turnActive or status = "working"
           prev.activeTool = null;
           prev.thinkingStartedAtMs = null;
-          if (prev.status === "idle" && nowMs - (prev.stoppedAtMs || 0) < 10000) {
-            markCanceled(prev, nowMs, payload);
-          }
         } else if (payload.error) {
           const errText = extractTextField(payload.error);
           if (errText && (CANCEL_TEXT_RE.test(errText) || CANCEL_REASON_RE.test(errText))) {
@@ -760,7 +754,6 @@ async function main() {
         }
       } else if (eventName === "Stop") {
         const reason = extractPayloadReason(payload);
-        const priorPhase = prev.phase;
         prev.turnActive = false;
         prev.stoppedAtMs = nowMs;
         prev.thinkingStartedAtMs = null;
@@ -789,10 +782,15 @@ async function main() {
             ...s,
             status: "idle",
           }));
-        } else if (priorPhase === "in_invocation" || priorPhase === "in_tool" || payload.fullyIdle === false) {
+        } else if (isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId) === "canceled") {
           markCanceled(prev, nowMs, payload);
-        } else if (isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId) === "unanswered") {
-          markCanceled(prev, nowMs, payload);
+        } else if (payload.fullyIdle === false) {
+          // Background tasks or subagents are still active — stay working, never explode!
+          prev.status = "working";
+          prev.turnActive = true;
+          prev.phase = "between_steps";
+          prev.lastPostAtMs = nowMs;
+          prev.activeTool = null;
         } else {
           prev.status = "idle";
           prev.phase = "stopped";

@@ -1276,138 +1276,117 @@ function createIsolatedOfficeHarness(prefix) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("Windows Cancel Path A: Stop with fullyIdle:false and NO terminationReason produces canceled (never working/thinking)", async () => {
+test("Windows Cancel Path A: Stop with fullyIdle:false stays working (no false explosion), while explicit USER_CANCELLED + fullyIdle:false produces canceled", async () => {
   const h = createIsolatedOfficeHarness("ai-office-win-path-a-");
-  const convId = "a1000000-0000-0000-0000-000000000001";
+  const bgConvId = "a1000000-0000-0000-0000-000000000001";
+  const cancelConvId = "a1000000-0000-0000-0000-000000000002";
   let srv = null;
 
   try {
+    // 1. Background task / subagent wait (fullyIdle: false, NO cancel signal) -> MUST stay working!
     await h.runHook({
       hookEventName: "PreInvocation",
-      conversationId: convId,
+      conversationId: bgConvId,
+      lastUserInput: "auditar finanzas odoo",
+    });
+    await h.runHook({
+      hookEventName: "Stop",
+      conversationId: bgConvId,
+      fullyIdle: false,
+    });
+
+    // 2. Real cancel (terminationReason: USER_CANCELLED even with fullyIdle: false) -> canceled!
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: cancelConvId,
       lastUserInput: "hola",
     });
     await h.runHook({
       hookEventName: "Stop",
-      conversationId: convId,
+      conversationId: cancelConvId,
       fullyIdle: false,
+      terminationReason: "USER_CANCELLED",
     });
 
     const store = h.readTelemetryStore();
-    assert.equal(store.sessions[convId]?.status, "canceled");
-    assert.equal(store.sessions[convId]?.turnActive, false);
-    assert.equal(store.sessions[convId]?.phase, "stopped");
+    assert.equal(store.sessions[bgConvId]?.status, "working");
+    assert.equal(store.sessions[bgConvId]?.turnActive, true);
+    assert.equal(store.sessions[cancelConvId]?.status, "canceled");
+    assert.equal(store.sessions[cancelConvId]?.turnActive, false);
 
     srv = await h.startServer("win-path-a");
     const snap = await srv.getSnapshot();
-    const agent = snap.agents.find((a) => a.conversationId === convId);
-    assert.ok(agent, "Expected Path A conversation agent in snapshot");
-    assert.equal(agent.status, "canceled");
-    assert.equal(agent.turnState, "canceled");
-    assert.equal(agent.currentAction, "💥 Solicitud cancelada");
-    assert.notEqual(agent.currentAction, "💭 Procesando consulta...");
-    assert.equal(snap.counts.canceled, 1);
+    const bgAgent = snap.agents.find((a) => a.conversationId === bgConvId);
+    const canceledAgent = snap.agents.find((a) => a.conversationId === cancelConvId);
+    assert.equal(bgAgent?.status, "working", "fullyIdle:false without cancel reason must NEVER falsely explode");
+    assert.equal(canceledAgent?.status, "canceled");
+    assert.equal(canceledAgent?.currentAction, "💥 Solicitud cancelada");
   } finally {
     if (srv) srv.proc.kill("SIGTERM");
     h.cleanup();
   }
 });
 
-test("Windows Cancel Path B: Stop with generic payload + unanswered USER_INPUT + late PostInvocation teardown keeps canceled", async () => {
+test("Windows Cancel Path B: Stop with explicit cancel record in transcript + late PostInvocation teardown keeps canceled", async () => {
   const h = createIsolatedOfficeHarness("ai-office-win-path-b-");
-  const convIdDirect = "b1000000-0000-0000-0000-000000000001";
-  const convIdBetween = "b2000000-0000-0000-0000-000000000002";
+  const convId = "b1000000-0000-0000-0000-000000000001";
   const now = new Date().toISOString();
   let srv = null;
 
   try {
-    // Subcase B1: exact sequence PreInvocation -> Stop (generic payload) -> 10ms -> PostInvocation teardown
-    const logsDir1 = path.join(h.brainDir, convIdDirect, ".system_generated", "logs");
-    fs.mkdirSync(logsDir1, { recursive: true });
-    const txPath1 = path.join(logsDir1, "transcript.jsonl");
+    const logsDir = path.join(h.brainDir, convId, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const txPath = path.join(logsDir, "transcript.jsonl");
     fs.writeFileSync(
-      txPath1,
-      JSON.stringify({
-        step_index: 0,
-        source: "USER_EXPLICIT",
-        type: "USER_INPUT",
-        status: "DONE",
-        created_at: now,
-        content: "<USER_REQUEST>hola</USER_REQUEST>",
-      }) + "\n",
+      txPath,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: now,
+          content: "<USER_REQUEST>hola</USER_REQUEST>",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: now,
+          content: "User cancelled agent execution.",
+        }),
+      ].join("\n") + "\n",
     );
 
     await h.runHook({
       hookEventName: "PreInvocation",
-      conversationId: convIdDirect,
+      conversationId: convId,
       lastUserInput: "hola",
-      transcriptPath: txPath1,
+      transcriptPath: txPath,
     });
     await h.runHook({
       hookEventName: "Stop",
-      conversationId: convIdDirect,
-      transcriptPath: txPath1,
+      conversationId: convId,
+      transcriptPath: txPath,
     });
     await sleep(10);
     await h.runHook({
       hookEventName: "PostInvocation",
-      conversationId: convIdDirect,
-    });
-
-    // Subcase B2: PreInvocation -> PostInvocation (between_steps) -> Stop (generic payload checks unanswered transcript) -> 10ms -> PostInvocation
-    const logsDir2 = path.join(h.brainDir, convIdBetween, ".system_generated", "logs");
-    fs.mkdirSync(logsDir2, { recursive: true });
-    const txPath2 = path.join(logsDir2, "transcript.jsonl");
-    fs.writeFileSync(
-      txPath2,
-      JSON.stringify({
-        step_index: 0,
-        source: "USER_EXPLICIT",
-        type: "USER_INPUT",
-        status: "DONE",
-        created_at: now,
-        content: "<USER_REQUEST>hola</USER_REQUEST>",
-      }) + "\n",
-    );
-
-    await h.runHook({
-      hookEventName: "PreInvocation",
-      conversationId: convIdBetween,
-      lastUserInput: "hola",
-      transcriptPath: txPath2,
-    });
-    await h.runHook({
-      hookEventName: "PostInvocation",
-      conversationId: convIdBetween,
-    });
-    await h.runHook({
-      hookEventName: "Stop",
-      conversationId: convIdBetween,
-      transcriptPath: txPath2,
-    });
-    await sleep(10);
-    await h.runHook({
-      hookEventName: "PostInvocation",
-      conversationId: convIdBetween,
+      conversationId: convId,
     });
 
     const store = h.readTelemetryStore();
-    assert.equal(store.sessions[convIdDirect]?.status, "canceled");
-    assert.equal(store.sessions[convIdDirect]?.turnActive, false);
-    assert.equal(store.sessions[convIdBetween]?.status, "canceled");
-    assert.equal(store.sessions[convIdBetween]?.turnActive, false);
+    assert.equal(store.sessions[convId]?.status, "canceled");
+    assert.equal(store.sessions[convId]?.turnActive, false);
 
     srv = await h.startServer("win-path-b");
     const snap = await srv.getSnapshot();
-    for (const id of [convIdDirect, convIdBetween]) {
-      const agent = snap.agents.find((a) => a.conversationId === id);
-      assert.ok(agent, `Expected Path B agent ${id}`);
-      assert.equal(agent.status, "canceled");
-      assert.equal(agent.turnState, "canceled");
-      assert.equal(agent.currentAction, "💥 Solicitud cancelada");
-      assert.notEqual(agent.currentAction, "💭 Procesando consulta...");
-    }
-    assert.equal(snap.counts.canceled, 2);
+    const agent = snap.agents.find((a) => a.conversationId === convId);
+    assert.ok(agent, "Expected Path B canceled agent");
+    assert.equal(agent.status, "canceled");
+    assert.equal(agent.turnState, "canceled");
+    assert.equal(agent.currentAction, "💥 Solicitud cancelada");
   } finally {
     if (srv) srv.proc.kill("SIGTERM");
     h.cleanup();
@@ -1450,7 +1429,7 @@ test("Windows Cancel Path C: PostInvocation with Go/gRPC context canceled error 
   }
 });
 
-test("Windows Cancel Path D: PostInvocation with NO error and NO Stop (between_steps stall >= 2.3s on unanswered USER_INPUT) reports canceled", async () => {
+test("Windows Execution Path D: 2.5s pause between multi-step PostToolUse/PostInvocation hooks stays working (ZERO false explosions mid-task)", async () => {
   const h = createIsolatedOfficeHarness("ai-office-win-path-d-");
   const convId = "d1000000-0000-0000-0000-000000000001";
   const now = new Date().toISOString();
@@ -1468,98 +1447,89 @@ test("Windows Cancel Path D: PostInvocation with NO error and NO Stop (between_s
         type: "USER_INPUT",
         status: "DONE",
         created_at: now,
-        content: "<USER_REQUEST>hola</USER_REQUEST>",
+        content: "<USER_REQUEST>revisar facturas en odoo</USER_REQUEST>",
       }) + "\n",
     );
 
     await h.runHook({
       hookEventName: "PreInvocation",
       conversationId: convId,
-      lastUserInput: "hola",
+      lastUserInput: "revisar facturas en odoo",
       transcriptPath: txPath,
     });
     await h.runHook({
-      hookEventName: "PostInvocation",
+      hookEventName: "PreToolUse",
       conversationId: convId,
+      toolCall: { name: "browser", args: {} },
+    });
+    await h.runHook({
+      hookEventName: "PostToolUse",
+      conversationId: convId,
+      toolCall: { name: "browser", args: {} },
     });
 
-    const store = h.readTelemetryStore();
-    assert.equal(store.sessions[convId]?.phase, "between_steps");
-    assert.equal(store.sessions[convId]?.status, "working");
-
-    // Wait >= 2.3s with zero Stop/PreToolUse follow-up hooks
-    await sleep(2350);
+    // Normal 2.5s LLM pause between tool result and next model step MUST stay working!
+    await sleep(2400);
 
     srv = await h.startServer("win-path-d");
     const snap = await srv.getSnapshot();
     const agent = snap.agents.find((a) => a.conversationId === convId);
     assert.ok(agent, "Expected Path D conversation agent in snapshot");
-    assert.equal(agent.status, "canceled");
-    assert.equal(agent.turnState, "canceled");
-    assert.equal(agent.currentAction, "💥 Solicitud cancelada");
-    assert.notEqual(agent.currentAction, "💭 Procesando consulta...");
-    assert.equal(snap.counts.canceled, 1);
+    assert.equal(agent.status, "working", "Normal pause between tools must NEVER falsely explode");
+    assert.equal(snap.counts.canceled, 0);
   } finally {
     if (srv) srv.proc.kill("SIGTERM");
     h.cleanup();
   }
 });
 
-test("Windows Cancel Path E: Zero post/stop hooks (ONLY PreInvocation + unanswered USER_INPUT + sibling conversations/<id>.pb updated 1s later and quiet 3s) reports canceled", async () => {
+test("Windows Cancel Path E: sibling .pb with explicit cancel text triggers canceled, while plain .pb flush during thinking stays working", async () => {
   const h = createIsolatedOfficeHarness("ai-office-win-path-e-");
-  const convId = "e1000000-0000-0000-0000-000000000001";
+  const thinkConvId = "e1000000-0000-0000-0000-000000000001";
+  const cancelConvId = "e1000000-0000-0000-0000-000000000002";
   const now = new Date().toISOString();
   let srv = null;
 
   try {
-    const logsDir = path.join(h.brainDir, convId, ".system_generated", "logs");
     const conversationsDir = path.join(h.tempRoot, "conversations");
-    fs.mkdirSync(logsDir, { recursive: true });
     fs.mkdirSync(conversationsDir, { recursive: true });
 
-    const txPath = path.join(logsDir, "transcript.jsonl");
-    fs.writeFileSync(
-      txPath,
-      JSON.stringify({
-        step_index: 0,
-        source: "USER_EXPLICIT",
-        type: "USER_INPUT",
-        status: "DONE",
-        created_at: now,
-        content: "<USER_REQUEST>hola</USER_REQUEST>",
-      }) + "\n",
-    );
+    for (const [id, prompt, pbContent] of [
+      [
+        thinkConvId,
+        "pensar plan de auditoria",
+        Buffer.from([0x0a, 0x04, 0x70, 0x6c, 0x61, 0x6e, 0x10, 0x02, 0x18, 0x01]),
+      ],
+      [
+        cancelConvId,
+        "revisar balance general",
+        Buffer.from("revisar balance general\nUser cancelled agent execution.\n", "latin1"),
+      ],
+    ]) {
+      const logsDir = path.join(h.brainDir, id, ".system_generated", "logs");
+      fs.mkdirSync(logsDir, { recursive: true });
+      const txPath = path.join(logsDir, "transcript.jsonl");
+      fs.writeFileSync(
+        txPath,
+        JSON.stringify({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: now,
+          content: `<USER_REQUEST>${prompt}</USER_REQUEST>`,
+        }) + "\n",
+      );
+      fs.writeFileSync(path.join(conversationsDir, `${id}.pb`), pbContent);
+    }
 
-    await h.runHook({
-      hookEventName: "PreInvocation",
-      conversationId: convId,
-      lastUserInput: "hola",
-      transcriptPath: txPath,
-    });
-
-    // Warm server caches while turn is genuinely in flight before .pb cancel flush
     srv = await h.startServer("win-path-e");
-    const initialSnap = await srv.getSnapshot();
-    const initialAgent = initialSnap.agents.find((a) => a.conversationId === convId);
-    assert.ok(initialAgent, "Expected active Path E conversation agent before cancel flush");
-    assert.equal(initialAgent.status, "working");
-
-    // 1s later Antigravity aborts on ctx.Cancel() without PostInvocation/Stop and flushes conversations/<id>.pb
-    await sleep(1050);
-    const pbPath = path.join(conversationsDir, `${convId}.pb`);
-    fs.writeFileSync(pbPath, Buffer.from([0x0a, 0x04, 0x68, 0x6f, 0x6c, 0x61, 0x10, 0x02, 0x18, 0x01]));
-
-    // Remain quiet for 3s with transcript.jsonl still ending on bare USER_INPUT
-    await sleep(3050);
-
-    const afterFlushSnap = await srv.getSnapshot();
-    const canceledAgent = afterFlushSnap.agents.find((a) => a.conversationId === convId);
-    assert.ok(canceledAgent, "Expected Path E conversation agent after .pb flush");
-    assert.equal(canceledAgent.status, "canceled");
-    assert.equal(canceledAgent.turnState, "canceled");
-    assert.equal(canceledAgent.currentAction, "💥 Solicitud cancelada");
-    assert.notEqual(canceledAgent.currentAction, "💭 Procesando consulta...");
-    assert.equal(afterFlushSnap.counts.canceled, 1);
+    const snap = await srv.getSnapshot();
+    const thinkAgent = snap.agents.find((a) => a.conversationId === thinkConvId);
+    const canceledAgent = snap.agents.find((a) => a.conversationId === cancelConvId);
+    assert.equal(thinkAgent?.status, "working", "Binary .pb flush during LLM thinking must NEVER falsely explode");
+    assert.equal(canceledAgent?.status, "canceled", "Explicit cancel string in sibling .pb must trigger canceled");
+    assert.equal(canceledAgent?.currentAction, "💥 Solicitud cancelada");
   } finally {
     if (srv) srv.proc.kill("SIGTERM");
     h.cleanup();

@@ -1347,12 +1347,9 @@ export class BrainWatcher {
       siblings: Array<{ path: string; mtimeMs: number; size: number }>;
     },
     nowMs: number,
-    hs?: TelemetrySession,
+    _hs?: TelemetrySession,
   ): void {
     if (parsed.status !== "working" || item.siblings.length === 0) return;
-
-    const endsOnBareUserInput =
-      parsed.steps.length > 0 && parsed.steps[parsed.steps.length - 1]?.type === "USER_INPUT";
 
     for (const sib of item.siblings) {
       if (
@@ -1421,26 +1418,6 @@ export class BrainWatcher {
           }
           return;
         }
-      }
-
-      // Zero-hook post-flush cancel check: PreInvocation ran without PostInvocation/Stop,
-      // flushing sibling .pb/.db after transcript.jsonl while transcript still ends on bare USER_INPUT.
-      if (
-        endsOnBareUserInput &&
-        sib.mtimeMs > item.transcriptMtimeMs + 450 &&
-        (!hs || (hs.phase !== "in_tool" && sib.mtimeMs > (hs.preInvocationAtMs || hs.turnStartedAtMs || 0) + 450)) &&
-        nowMs - sib.mtimeMs >= 2600 &&
-        nowMs - sib.mtimeMs < CANCELED_DISPLAY_TTL_MS
-      ) {
-        parsed.status = "canceled";
-        parsed.turnState = "canceled";
-        parsed.awaitingConfirmation = false;
-        parsed.currentAction = "💥 Solicitud cancelada";
-        parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
-        for (const sub of parsed.invokedSubagents) {
-          if (sub.status === "working") sub.status = "canceled";
-        }
-        return;
       }
     }
   }
@@ -1676,7 +1653,8 @@ export class BrainWatcher {
       const existing = transcriptById.get(rawHs.conversationId);
       let hs = rawHs;
 
-      // Detect between_steps hook stall (PostInvocation/PostToolUse ran on cancel and Stop never fired)
+      // If transcript already delivered a final reply or errored after last PostInvocation/PostToolUse,
+      // settle a lingering between_steps hook cleanly without EVER fabricating a false cancel explosion!
       const stallAnchorMs = hs.lastPostAtMs || hs.updatedAtMs;
       if (
         hs.status === "working" &&
@@ -1697,29 +1675,13 @@ export class BrainWatcher {
             turnActive: false,
             activeTool: null,
           };
-        } else if (nowMs - stallAnchorMs < CANCELED_DISPLAY_TTL_MS) {
+        } else if (existing?.status === "canceled") {
           hs = {
             ...hs,
             status: "canceled",
             turnActive: false,
             activeTool: null,
             canceledAtMs: stallAnchorMs,
-            error: hs.error || "Solicitud cancelada por el usuario",
-            spawnedSubagents: (hs.spawnedSubagents ?? []).map((s) => ({
-              ...s,
-              status: "canceled",
-            })),
-          };
-        } else {
-          hs = {
-            ...hs,
-            status: "idle",
-            turnActive: false,
-            activeTool: null,
-            spawnedSubagents: (hs.spawnedSubagents ?? []).map((s) => ({
-              ...s,
-              status: "idle",
-            })),
           };
         }
       }

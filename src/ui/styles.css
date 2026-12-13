@@ -405,14 +405,17 @@ body {
   overflow-y: hidden;
   background: #1b202b;
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
+  align-items: flex-start;
 }
 
 .pixel-office-canvas {
   display: block;
+  flex: 0 0 auto;
+  margin-inline: auto;
   width: 100%;
   min-width: 580px;
-  max-width: 100%;
+  max-width: none;
   height: auto;
   aspect-ratio: 640 / 400;
   image-rendering: pixelated;
@@ -421,6 +424,7 @@ body {
 }
 
 .pixel-office-canvas.zoomed {
+  width: 880px;
   min-width: 880px;
 }
 

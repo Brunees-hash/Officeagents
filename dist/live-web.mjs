@@ -1165,9 +1165,8 @@ var BrainWatcher = class {
     });
     return results;
   }
-  applySiblingCancelCheck(parsed, item, nowMs, hs) {
+  applySiblingCancelCheck(parsed, item, nowMs, _hs) {
     if (parsed.status !== "working" || item.siblings.length === 0) return;
-    const endsOnBareUserInput = parsed.steps.length > 0 && parsed.steps[parsed.steps.length - 1]?.type === "USER_INPUT";
     for (const sib of item.siblings) {
       if (nowMs - sib.mtimeMs < CANCELED_DISPLAY_TTL_MS && sib.mtimeMs >= item.transcriptMtimeMs - 500 && sib.size > 0) {
         const titleSlice = parsed.title.slice(0, 20);
@@ -1221,17 +1220,6 @@ var BrainWatcher = class {
           }
           return;
         }
-      }
-      if (endsOnBareUserInput && sib.mtimeMs > item.transcriptMtimeMs + 450 && (!hs || hs.phase !== "in_tool" && sib.mtimeMs > (hs.preInvocationAtMs || hs.turnStartedAtMs || 0) + 450) && nowMs - sib.mtimeMs >= 2600 && nowMs - sib.mtimeMs < CANCELED_DISPLAY_TTL_MS) {
-        parsed.status = "canceled";
-        parsed.turnState = "canceled";
-        parsed.awaitingConfirmation = false;
-        parsed.currentAction = "\u{1F4A5} Solicitud cancelada";
-        parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
-        for (const sub of parsed.invokedSubagents) {
-          if (sub.status === "working") sub.status = "canceled";
-        }
-        return;
       }
     }
   }
@@ -1427,29 +1415,13 @@ var BrainWatcher = class {
             turnActive: false,
             activeTool: null
           };
-        } else if (nowMs - stallAnchorMs < CANCELED_DISPLAY_TTL_MS) {
+        } else if (existing?.status === "canceled") {
           hs = {
             ...hs,
             status: "canceled",
             turnActive: false,
             activeTool: null,
-            canceledAtMs: stallAnchorMs,
-            error: hs.error || "Solicitud cancelada por el usuario",
-            spawnedSubagents: (hs.spawnedSubagents ?? []).map((s) => ({
-              ...s,
-              status: "canceled"
-            }))
-          };
-        } else {
-          hs = {
-            ...hs,
-            status: "idle",
-            turnActive: false,
-            activeTool: null,
-            spawnedSubagents: (hs.spawnedSubagents ?? []).map((s) => ({
-              ...s,
-              status: "idle"
-            }))
+            canceledAtMs: stallAnchorMs
           };
         }
       }
