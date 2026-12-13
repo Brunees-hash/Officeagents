@@ -1207,7 +1207,7 @@ function renderChrome(forceTopRender = true): void {
                    <option value="analista-en-vivo" ${state.summonAgentType === "analista-en-vivo" ? "selected" : ""}>Ala Cisco · analista-en-vivo (Telemetría Red)</option>
                    <option value="ejecutor-sandbox" ${state.summonAgentType === "ejecutor-sandbox" ? "selected" : ""}>Ala Cisco · ejecutor-sandbox (Mega-Desk Lab)</option>
                    <option value="revisor-tecnico" ${state.summonAgentType === "revisor-tecnico" ? "selected" : ""}>Ala Cisco · revisor-tecnico (Auditoría CIS/ACL)</option>
-                   <option value="generador-imagenes" ${state.summonAgentType === "generador-imagenes" ? "selected" : ""}>Rincón Creativo · generador-imagenes (Diseño)</option>
+                   <option value="generador-imagenes" ${state.summonAgentType === "generador-imagenes" ? "selected" : ""}>Rincón Creativo · generador-imagenes (Imágenes &amp; Videos)</option>
                    <option value="research" ${state.summonAgentType === "research" ? "selected" : ""}>Temporal · research (Investigador de código)</option>
                    <option value="self" ${state.summonAgentType === "self" ? "selected" : ""}>Temporal · self (Clon temporal de refuerzo)</option>
                  </select>

@@ -29,7 +29,7 @@ export const ZONE_METADATA: Record<ZoneId, ZoneMeta> = {
   creativo: {
     id: "creativo",
     name: "Rincón Creativo",
-    subtitle: "Generador de Imágenes & Assets",
+    subtitle: "Diseño Visual, Imágenes & Videos",
     accent: "#e11d48",
   },
   automatizaciones: {
@@ -142,9 +142,29 @@ export const DEFAULT_OFFICE_ROSTER: RosterDesk[] = [
   {
     deskId: "desk-creativo-gen",
     name: "Generador de Imágenes",
-    role: "Diseño Visual & Mockups",
+    role: "Diseño Visual, Imágenes & Videos",
     zone: "creativo",
-    matchTokens: ["generate_image", "generador", "imagen", "imágenes", "imagenes", "creative", "mockup", "logo", "svg"],
+    matchTokens: [
+      "generate_image",
+      "generador",
+      "imagen",
+      "imágenes",
+      "imagenes",
+      "video",
+      "videos",
+      "creador-videos",
+      "ffmpeg",
+      "remotion",
+      "moviepy",
+      "storyboard",
+      "reel",
+      "short",
+      "motion",
+      "creative",
+      "mockup",
+      "logo",
+      "svg",
+    ],
     characterStyle: {
       shirt: "#ffe4e6",
       hair: "#581c3a",
@@ -196,15 +216,26 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
     return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
   }
 
-  // 3. Creative Corner (image generation tools or creative subagents)
+  // 3. Creative Corner (image & video generation tools or creative subagents)
   if (
     combined.includes("generador-imagenes") ||
     combined.includes("generador_imagenes") ||
+    combined.includes("creador-videos") ||
+    combined.includes("creador_videos") ||
     activeTool.includes("generate_image") ||
     toolsText.includes("generate_image") ||
-    /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico)\b/.test(combined)
+    activeTool.includes("generate_video") ||
+    toolsText.includes("generate_video") ||
+    /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
+      combined,
+    )
   ) {
-    return { zone: "creativo", preferredDeskId: "desk-creativo-gen", displayName: "Generador de Imágenes", displayRole: "Diseño Visual & Mockups" };
+    return {
+      zone: "creativo",
+      preferredDeskId: "desk-creativo-gen",
+      displayName: "Generador de Imágenes",
+      displayRole: "Diseño Visual, Imágenes & Videos",
+    };
   }
 
   // 4. Odoo ERP Wing (browser subagents or Odoo / QA / Finance work)
@@ -253,9 +284,16 @@ export function formatToolActionSpanish(toolName: string | null | undefined, arg
     const imgName = typeof args?.ImageName === "string" ? args.ImageName : "asset visual";
     return `Generando imagen: ${imgName}`;
   }
+  if (t === "generate_video") {
+    return "🎬 Generando video...";
+  }
   if (t === "run_command") {
-    const cmd = typeof args?.CommandLine === "string" ? args.CommandLine.slice(0, 34) : "comando";
-    return `Terminal: ${cmd}${typeof args?.CommandLine === "string" && args.CommandLine.length > 34 ? "…" : ""}`;
+    const rawCmd = typeof args?.CommandLine === "string" ? args.CommandLine : "";
+    if (/\b(ffmpeg|remotion|moviepy)\b/i.test(rawCmd)) {
+      return "🎬 Renderizando video...";
+    }
+    const cmd = rawCmd ? rawCmd.slice(0, 34) : "comando";
+    return `Terminal: ${cmd}${rawCmd.length > 34 ? "…" : ""}`;
   }
   if (t === "view_file" || t === "read_file") return "Leyendo archivo del proyecto";
   if (

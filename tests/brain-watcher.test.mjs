@@ -2151,4 +2151,59 @@ test("v1.4.0 BrainWatcher resilience: readTextResilient recovers on locked fallb
   }
 });
 
+test("v1.4.0 Creative Corner: creador-videos skill & generador-imagenes route video tasks to Rincón Creativo", async () => {
+  const skillPath = path.join(rootDir, "skills", "creador-videos", "SKILL.md");
+  assert.ok(fs.existsSync(skillPath), "Missing skills/creador-videos/SKILL.md");
+  const skillMd = fs.readFileSync(skillPath, "utf8");
+  assert.match(skillMd, /^---[\s\S]*?name:\s*creador-videos[\s\S]*?---/);
+  assert.match(skillMd, /generador-imagenes/);
+
+  const agentMd = fs.readFileSync(path.join(rootDir, "agents", "generador-imagenes.md"), "utf8");
+  assert.match(agentMd, /creador-videos/);
+  assert.match(agentMd, /videos/i);
+
+  const h = createIsolatedOfficeHarness("ai-office-video-zone-");
+  const convId = "99990000-0000-0000-0000-000000000001";
+  const now = new Date().toISOString();
+  let srv = null;
+
+  try {
+    const logsDir = path.join(h.brainDir, convId, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, "transcript.jsonl"),
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: now,
+          content: "<USER_REQUEST>Crear video promocional con storyboard y ffmpeg para lanzamiento</USER_REQUEST>",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "RUNNING",
+          created_at: now,
+          tool_calls: [{ name: "run_command", args: { CommandLine: "ffmpeg -i frames/%03d.png out.mp4" } }],
+        }),
+      ].join("\n") + "\n",
+    );
+
+    srv = await h.startServer("video-zone-test");
+    const snap = await srv.getSnapshot();
+    const creativeAgent = snap.agents.find((a) => a.conversationId === convId);
+    assert.ok(creativeAgent, "Expected video task conversation to bind to an office desk");
+    assert.equal(creativeAgent.zone, "creativo");
+    assert.equal(creativeAgent.deskId, "desk-creativo-gen");
+    assert.equal(creativeAgent.currentAction, "🎬 Renderizando video...");
+  } finally {
+    if (srv) srv.proc.kill("SIGTERM");
+    h.cleanup();
+  }
+});
+
+
 

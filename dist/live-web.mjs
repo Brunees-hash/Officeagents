@@ -35,7 +35,7 @@ var ZONE_METADATA = {
   creativo: {
     id: "creativo",
     name: "Rinc\xF3n Creativo",
-    subtitle: "Generador de Im\xE1genes & Assets",
+    subtitle: "Dise\xF1o Visual, Im\xE1genes & Videos",
     accent: "#e11d48"
   },
   automatizaciones: {
@@ -133,9 +133,29 @@ var DEFAULT_OFFICE_ROSTER = [
   {
     deskId: "desk-creativo-gen",
     name: "Generador de Im\xE1genes",
-    role: "Dise\xF1o Visual & Mockups",
+    role: "Dise\xF1o Visual, Im\xE1genes & Videos",
     zone: "creativo",
-    matchTokens: ["generate_image", "generador", "imagen", "im\xE1genes", "imagenes", "creative", "mockup", "logo", "svg"],
+    matchTokens: [
+      "generate_image",
+      "generador",
+      "imagen",
+      "im\xE1genes",
+      "imagenes",
+      "video",
+      "videos",
+      "creador-videos",
+      "ffmpeg",
+      "remotion",
+      "moviepy",
+      "storyboard",
+      "reel",
+      "short",
+      "motion",
+      "creative",
+      "mockup",
+      "logo",
+      "svg"
+    ],
     characterStyle: {
       shirt: "#ffe4e6",
       hair: "#581c3a",
@@ -165,8 +185,15 @@ function classifyAgentZone(input) {
   if (combined.includes("odoo-finanzas") || combined.includes("odoo_finanzas")) {
     return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
   }
-  if (combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico)\b/.test(combined)) {
-    return { zone: "creativo", preferredDeskId: "desk-creativo-gen", displayName: "Generador de Im\xE1genes", displayRole: "Dise\xF1o Visual & Mockups" };
+  if (combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || combined.includes("creador-videos") || combined.includes("creador_videos") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || activeTool.includes("generate_video") || toolsText.includes("generate_video") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
+    combined
+  )) {
+    return {
+      zone: "creativo",
+      preferredDeskId: "desk-creativo-gen",
+      displayName: "Generador de Im\xE1genes",
+      displayRole: "Dise\xF1o Visual, Im\xE1genes & Videos"
+    };
   }
   if (typeName === "browser" || activeTool.includes("browser") || /\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|auditor[ií]a\s+erp|qa\s+odoo|reportes\s+financieros)\b/.test(combined)) {
     if (/\b(finanzas|reporte|reportes|contabilidad|factura|balance|asiento|invoice|accounting)\b/.test(combined)) {
@@ -201,9 +228,16 @@ function formatToolActionSpanish(toolName, args) {
     const imgName = typeof args?.ImageName === "string" ? args.ImageName : "asset visual";
     return `Generando imagen: ${imgName}`;
   }
+  if (t === "generate_video") {
+    return "\u{1F3AC} Generando video...";
+  }
   if (t === "run_command") {
-    const cmd = typeof args?.CommandLine === "string" ? args.CommandLine.slice(0, 34) : "comando";
-    return `Terminal: ${cmd}${typeof args?.CommandLine === "string" && args.CommandLine.length > 34 ? "\u2026" : ""}`;
+    const rawCmd = typeof args?.CommandLine === "string" ? args.CommandLine : "";
+    if (/\b(ffmpeg|remotion|moviepy)\b/i.test(rawCmd)) {
+      return "\u{1F3AC} Renderizando video...";
+    }
+    const cmd = rawCmd ? rawCmd.slice(0, 34) : "comando";
+    return `Terminal: ${cmd}${rawCmd.length > 34 ? "\u2026" : ""}`;
   }
   if (t === "view_file" || t === "read_file") return "Leyendo archivo del proyecto";
   if (t === "write_to_file" || t === "write_file" || t === "replace_file_content" || t === "multi_replace_file_content" || t === "edit_file") {

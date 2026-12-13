@@ -14,7 +14,7 @@ Al instalar este plugin en Antigravity, se registran automáticamente tanto la *
 | `revisor-tecnico` (`revisor_tecnico`) | **Ala Redes / Cisco** | Auditoría de seguridad, ACLs, hardening CIS y dictamen de cambios |
 | `odoo-qa-auditor` (`Browser QA Odoo`) | **Contabilidad · Ala Odoo ERP** | QA funcional, flujos `account.move`, permisos `ir.rule` y pruebas web |
 | `odoo-finanzas` (`Browser Finanzas`) | **Contabilidad · Ala Odoo ERP** | Reportes financieros, libro mayor, impuestos y conciliación bancaria |
-| `generador-imagenes` | **Rincón Creativo** | Diseño visual, generación de imágenes, mockups UI y banners |
+| `generador-imagenes` | **Rincón Creativo** | Diseño visual, generación de imágenes, mockups UI, banners y creación/edición de videos (`skills/creador-videos`) |
 | *(dinámico)* | **Anexo · Automatizaciones** | Aparece debajo de Ala Odoo ERP **solo cuando existen automatizaciones activas** (`mail`, `erp`, `network`, `code`, `calendar`) |
 
 ## Novedades v1.4.0 & Vida en vivo en la oficina (60 FPS + Pathfinding)
