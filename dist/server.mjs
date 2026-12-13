@@ -240,10 +240,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path3) {
-  if (!path3)
+function getElementAtPath(obj, path4) {
+  if (!path4)
     return obj;
-  return path3.reduce((acc, key) => acc?.[key], obj);
+  return path4.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -492,11 +492,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path3, issues) {
+function prefixIssues(path4, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path3);
+    iss.path.unshift(path4);
     return iss;
   });
 }
@@ -685,7 +685,7 @@ function treeifyError(error40, _mapper) {
     return issue2.message;
   };
   const result = { errors: [] };
-  const processError = (error41, path3 = []) => {
+  const processError = (error41, path4 = []) => {
     var _a, _b;
     for (const issue2 of error41.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
@@ -695,7 +695,7 @@ function treeifyError(error40, _mapper) {
       } else if (issue2.code === "invalid_element") {
         processError({ issues: issue2.issues }, issue2.path);
       } else {
-        const fullpath = [...path3, ...issue2.path];
+        const fullpath = [...path4, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -725,9 +725,9 @@ function treeifyError(error40, _mapper) {
   processError(error40);
   return result;
 }
-function toDotPath(path3) {
+function toDotPath(path4) {
   const segs = [];
-  for (const seg of path3) {
+  for (const seg of path4) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -14877,8 +14877,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path3) {
-      let input = path3;
+    function removeDotSegments(path4) {
+      let input = path4;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -14952,11 +14952,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path3) {
-      if (path3 === "" || path3[0] === "/") {
-        return removeDotSegments(path3);
+    function removeDotSegmentsRelative(path4) {
+      if (path4 === "" || path4[0] === "/") {
+        return removeDotSegments(path4);
       }
-      const segments = path3.split("/");
+      const segments = path4.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -15319,8 +15319,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path3 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path3 && path3 !== "/" ? path3 : void 0;
+        const path4 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path4 && path4 !== "/" ? path4 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -18857,12 +18857,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f2;
     };
-    function addFormats(ajv, list, fs3, exportName) {
+    function addFormats(ajv, list, fs4, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f2 of list)
-        ajv.addFormat(f2, fs3[f2]);
+        ajv.addFormat(f2, fs4[f2]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -18871,8 +18871,8 @@ var require_dist = __commonJS({
 });
 
 // src/server/index.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/zod/v3/external.js
@@ -19353,8 +19353,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path3, errorMaps, issueData } = params;
-  const fullPath = [...path3, ...issueData.path || []];
+  const { data, path: path4, errorMaps, issueData } = params;
+  const fullPath = [...path4, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -19470,11 +19470,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path3, key) {
+  constructor(parent, value, path4, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path3;
+    this._path = path4;
     this._key = key;
   }
   get path() {
@@ -23058,11 +23058,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path3) {
-  if (path3.length === 0) {
+function getDotPath(path4) {
+  if (path4.length === 0) {
     return "object root";
   }
-  return path3.reduce((acc, seg, index) => {
+  return path4.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -29047,6 +29047,7 @@ function formatCronSchedule(cronRaw) {
 var ACTIVE_RECENCY_MS = 18e4;
 var BARE_USER_INPUT_RECENCY_MS = 4e4;
 var HOOK_WORKING_STALE_MS = 45e3;
+var HOOK_CACHE_FALLBACK_TTL_MS = 1e4;
 var BETWEEN_STEPS_STALL_MS = 2200;
 var SUBAGENT_TEMP_TTL_MS = 24e4;
 var CANCELED_DISPLAY_TTL_MS = 22e3;
@@ -29055,6 +29056,7 @@ var DIR_SCAN_CACHE_TTL_MS = 3500;
 var SIDECARS_SCAN_CACHE_TTL_MS = 6e3;
 var CUSTOM_AGENTS_CACHE_TTL_MS = 15e3;
 var WSL_HOMES_CACHE_TTL_MS = 3e4;
+var SWARM_TOOL_NAMES = /* @__PURE__ */ new Set(["swarm", "post_message", "read_board", "swarm_wait"]);
 var SKIP_SCAN_DIRS = /* @__PURE__ */ new Set([
   "browser_sandbox",
   "scratch",
@@ -29068,6 +29070,109 @@ var SKIP_SCAN_DIRS = /* @__PURE__ */ new Set([
   "chunks"
 ]);
 var INTERNAL_TIMER_RE = /\[monitor\]|\bswarm_monitor\b|\bstall\s+monitor\b|\bcheck\s+task-\d+|\btask-\d+\s+status\b|\bpoll\s+task\b/i;
+function readTextResilient(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    const code = err?.code;
+    if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+      let fd = null;
+      try {
+        fd = fs.openSync(filePath, "r");
+        const stat = fs.fstatSync(fd);
+        if (stat.size <= 0) return "";
+        const buf = Buffer.allocUnsafe(stat.size);
+        let offset = 0;
+        while (offset < stat.size) {
+          const bytesRead = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+          if (bytesRead <= 0) break;
+          offset += bytesRead;
+        }
+        return buf.subarray(0, offset).toString("utf8");
+      } catch {
+        return null;
+      } finally {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+          }
+        }
+      }
+    }
+    return null;
+  }
+}
+function parseIsoMs(iso) {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+function buildTurnTimeline(steps, nowMs = Date.now()) {
+  if (!steps || steps.length === 0) {
+    return { turnTimeline: [], totalTurnDurationMs: 0 };
+  }
+  const turnTimeline = [];
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const nextStep = i + 1 < steps.length ? steps[i + 1] : null;
+    const stepStartMs = parseIsoMs(step.createdAt);
+    const nextStartMs = nextStep ? parseIsoMs(nextStep.createdAt) : null;
+    let durationMs = 0;
+    if (stepStartMs !== null) {
+      if (nextStartMs !== null) {
+        durationMs = Math.max(0, nextStartMs - stepStartMs);
+      } else if (step.status.toUpperCase() === "RUNNING") {
+        durationMs = Math.max(0, nowMs - stepStartMs);
+      }
+    }
+    const upperType = step.type.toUpperCase();
+    const upperStatus = step.status.toUpperCase();
+    const isCancel = upperStatus === "CANCELLED" || upperStatus === "CANCELED" || upperStatus === "ABORTED" || upperStatus === "INTERRUPTED" || upperStatus === "STOPPED" || upperStatus === "STEP_STATUS_CANCELED" || upperStatus === "STEP_STATUS_CANCELLED" || /(?:CANCEL|ABORT|INTERRUPT)/i.test(upperType) || /user[_\s-]*cancell?ed(?:\s+agent\s+execution)?/i.test(step.summary);
+    let kind = "thinking";
+    let label = "\u{1F4AD} Pensando";
+    if (upperType === "USER_INPUT" || step.source.toUpperCase() === "USER_EXPLICIT" && upperType === "GENERIC" && !isCancel) {
+      kind = "thinking";
+      label = "\u{1F4E9} Consulta recibida";
+    } else if (isCancel) {
+      kind = "canceled";
+      label = "\u{1F4A5} Cancelado";
+    } else if (step.isError || upperType === "ERROR_MESSAGE" || upperStatus === "ERROR" || upperStatus === "FAILED") {
+      kind = "error";
+      label = step.toolNames.length > 0 ? `\u274C Error (${step.toolNames[0]})` : "\u274C Error";
+    } else if (step.toolNames.includes("invoke_subagent")) {
+      kind = "subagent";
+      label = "\u{1F91D} Subagentes";
+    } else if (step.toolNames.length > 0) {
+      kind = "tool";
+      label = `\u{1F527} ${step.toolNames[0]}`;
+    } else if (upperType === "PLANNER_RESPONSE") {
+      const isFinalReply = i === steps.length - 1 && upperStatus === "DONE";
+      if (isFinalReply) {
+        kind = "reply";
+        label = "\u2705 Respuesta final";
+      } else {
+        kind = "thinking";
+        label = "\u{1F4AD} Pensando";
+      }
+    } else if (upperType !== "GENERIC" && upperType !== "SYSTEM_MESSAGE" && upperType !== "THINKING") {
+      kind = "tool";
+      label = `\u{1F527} ${upperType.toLowerCase()}`;
+    } else {
+      kind = "thinking";
+      label = "\u{1F4AD} Pensando";
+    }
+    turnTimeline.push({
+      id: `phase-${step.stepIndex}-${i}`,
+      label,
+      kind,
+      durationMs,
+      startedAt: step.createdAt
+    });
+  }
+  const totalTurnDurationMs = turnTimeline.reduce((sum, item) => sum + item.durationMs, 0);
+  return { turnTimeline, totalTurnDurationMs };
+}
 function stripEnvelopeTags(raw) {
   if (!raw) return "";
   const reqMatch = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
@@ -29132,8 +29237,11 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   let lastCreatedAt = new Date(meta.mtimeMs).toISOString();
   let lastPlannerHadToolCalls = false;
   let lastPlannerHadFinalText = false;
+  let lastFinalReplyText = "";
   let waitingOnSubagents = false;
   let currentTurnSubagentStart = 0;
+  let turnStartStepIndex = 0;
+  let isSwarmTurn = false;
   const recentTools = [];
   const definedSubagents = /* @__PURE__ */ new Set();
   const invokedSubagents = [];
@@ -29178,13 +29286,16 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     const isCancelStatusOrType = status === "CANCELLED" || status === "CANCELED" || status === "ABORTED" || status === "INTERRUPTED" || status === "STOPPED" || status === "STEP_STATUS_CANCELED" || status === "STEP_STATUS_CANCELLED" || /(?:CANCEL|ABORT|INTERRUPT)/i.test(type);
     const isUserTurnStart = type === "USER_INPUT" || source === "USER_EXPLICIT" && type === "GENERIC" && !isCancelStatusOrType;
     if (isUserTurnStart) {
+      turnStartStepIndex = steps.length;
       wasCanceled = false;
       errorMessage = null;
       lastPlannerHadFinalText = false;
       lastPlannerHadToolCalls = false;
+      lastFinalReplyText = "";
       waitingOnSubagents = false;
       activeTool = null;
       currentTurnSubagentStart = invokedSubagents.length;
+      isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
       if (cleaned) {
         hasHumanTurn = true;
         if (!title) title = truncateText(cleaned, 72);
@@ -29211,6 +29322,9 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       recentTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args);
+      if (SWARM_TOOL_NAMES.has(tc.name.toLowerCase())) {
+        isSwarmTurn = true;
+      }
       if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
         definedSubagents.add(tc.args.name);
       }
@@ -29279,6 +29393,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     if (type === "PLANNER_RESPONSE") {
       lastPlannerHadToolCalls = toolCalls.length > 0;
       lastPlannerHadFinalText = toolCalls.length === 0 && Boolean(text.trim()) && !recordCanceled && !isStepError;
+      lastFinalReplyText = lastPlannerHadFinalText ? stripEnvelopeTags(text) : "";
       if (text.trim() && !recordCanceled && !isStepError) {
         latestSummary = truncateText(text.trim(), 180);
         const currentTurnSubs = invokedSubagents.slice(currentTurnSubagentStart);
@@ -29356,6 +29471,11 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     turnState = "idle";
     currentAction = activeTool ? `En espera \xB7 \xFAltimo: ${activeTool}` : "Tomando caf\xE9 \xB7 en espera";
   }
+  const isConfirmationTool = activeTool === "ask_question" || activeTool === "exit_plan_mode";
+  const isWaitingStatus = /^(WAITING|WAITING_FOR_USER|WAITING_FOR_INPUT|PENDING_APPROVAL)$/.test(lastStatusRaw);
+  const finalReplyEndsWithQuestion = turnDeliveredFinalReply && ageMs < 45e3 && lastFinalReplyText.endsWith("?");
+  const awaitingConfirmation = !wasCanceled && !(errorMessage && lastStep?.isError) && (isConfirmationTool && !turnDeliveredFinalReply || isWaitingStatus || finalReplyEndsWithQuestion);
+  const lastTurnSteps = steps.slice(turnStartStepIndex);
   return {
     conversationId: meta.conversationId,
     sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
@@ -29376,9 +29496,13 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     errorMessage,
     stepsCount: steps.length,
     steps: steps.slice(-25),
+    lastTurnSteps,
     hasHumanTurn,
     lastUpdatedAt: lastCreatedAt,
-    contentSample: contentParts.join(" ").slice(0, 600)
+    contentSample: contentParts.join(" ").slice(0, 600),
+    awaitingConfirmation,
+    thinkingSinceMs: null,
+    isSwarm: isSwarmTurn
   };
 }
 var BrainWatcher = class {
@@ -29388,6 +29512,9 @@ var BrainWatcher = class {
   customAgentDefsCache = null;
   sidecarAutomationsCache = null;
   wslHomesCache = null;
+  lastGoodHookSessions = [];
+  hookFileCache = /* @__PURE__ */ new Map();
+  thinkingStartByConv = /* @__PURE__ */ new Map();
   watchers = [];
   watchedPaths = /* @__PURE__ */ new Set();
   lastParsed = [];
@@ -29454,38 +29581,84 @@ var BrainWatcher = class {
   readHookTelemetrySessions(nowMs = Date.now()) {
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
     const byConv = /* @__PURE__ */ new Map();
+    const normalizeSession = (sess) => {
+      const age = nowMs - (sess.updatedAtMs || 0);
+      let effectiveStatus = sess.status;
+      let effectiveTurnActive = Boolean(sess.turnActive);
+      if (effectiveStatus === "canceled" && nowMs - (sess.canceledAtMs || sess.updatedAtMs || 0) > CANCELED_DISPLAY_TTL_MS) {
+        effectiveStatus = "idle";
+        effectiveTurnActive = false;
+      } else if (effectiveStatus === "working" && age > HOOK_WORKING_STALE_MS) {
+        effectiveStatus = "idle";
+        effectiveTurnActive = false;
+      }
+      return {
+        ...sess,
+        status: effectiveStatus,
+        turnActive: effectiveTurnActive,
+        isSwarm: Boolean(sess.isSwarm ?? sess.isSwarmTurn)
+      };
+    };
     for (const home of homes) {
       const file2 = path.join(home, ".gemini", "ai-office-telemetry", "live-sessions.json");
-      if (!fs.existsSync(file2)) continue;
-      try {
-        const raw = JSON.parse(fs.readFileSync(file2, "utf8"));
-        if (!raw?.sessions) continue;
-        for (const sess of Object.values(raw.sessions)) {
-          if (!sess?.conversationId) continue;
-          const age = nowMs - (sess.updatedAtMs || 0);
-          let effectiveStatus = sess.status;
-          let effectiveTurnActive = Boolean(sess.turnActive);
-          if (effectiveStatus === "canceled" && nowMs - (sess.canceledAtMs || sess.updatedAtMs || 0) > CANCELED_DISPLAY_TTL_MS) {
-            effectiveStatus = "idle";
-            effectiveTurnActive = false;
-          } else if (effectiveStatus === "working" && age > HOOK_WORKING_STALE_MS) {
-            effectiveStatus = "idle";
-            effectiveTurnActive = false;
-          }
-          const normalized = {
-            ...sess,
-            status: effectiveStatus,
-            turnActive: effectiveTurnActive
-          };
-          const prev = byConv.get(sess.conversationId);
-          if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
-            byConv.set(sess.conversationId, normalized);
+      if (!fs.existsSync(file2)) {
+        this.hookFileCache.delete(file2);
+        continue;
+      }
+      let rawSessions = null;
+      const text = readTextResilient(file2);
+      if (text !== null) {
+        const trimmed = text.trim();
+        if (trimmed.length > 0) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object") {
+              const list = Object.values(parsed.sessions).filter(
+                (s) => Boolean(s?.conversationId)
+              );
+              if (list.length > 0) {
+                rawSessions = list;
+                this.hookFileCache.set(file2, {
+                  sessions: list.map((s) => ({ ...s })),
+                  cachedAtMs: nowMs
+                });
+              } else {
+                const cachedFile = this.hookFileCache.get(file2);
+                if (cachedFile && cachedFile.sessions.length > 0 && nowMs - cachedFile.cachedAtMs <= HOOK_CACHE_FALLBACK_TTL_MS) {
+                  rawSessions = cachedFile.sessions;
+                } else {
+                  this.hookFileCache.delete(file2);
+                  rawSessions = [];
+                }
+              }
+            }
+          } catch {
           }
         }
-      } catch {
+      }
+      if (rawSessions === null) {
+        const cachedFile = this.hookFileCache.get(file2);
+        if (cachedFile && nowMs - cachedFile.cachedAtMs <= HOOK_CACHE_FALLBACK_TTL_MS) {
+          rawSessions = cachedFile.sessions;
+        } else {
+          continue;
+        }
+      }
+      for (const sess of rawSessions) {
+        const normalized = normalizeSession(sess);
+        const prev = byConv.get(sess.conversationId);
+        if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
+          byConv.set(sess.conversationId, normalized);
+        }
       }
     }
-    return Array.from(byConv.values());
+    const resolved = Array.from(byConv.values());
+    if (resolved.length > 0) {
+      this.lastGoodHookSessions = resolved.map((s) => ({ ...s }));
+    } else if (this.hookFileCache.size === 0) {
+      this.lastGoodHookSessions = [];
+    }
+    return resolved;
   }
   /**
    * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
@@ -29521,7 +29694,9 @@ var BrainWatcher = class {
           const jsonPath = path.join(sidecarsRoot, entry.name, "sidecar.json");
           if (!fs.existsSync(jsonPath)) continue;
           try {
-            const data = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+            const rawSidecar = readTextResilient(jsonPath);
+            if (!rawSidecar) continue;
+            const data = JSON.parse(rawSidecar);
             const id = String(data.id ?? entry.name);
             if (seenSidecarIds.has(id)) continue;
             const rawCron = String(
@@ -29620,7 +29795,8 @@ var BrainWatcher = class {
         }
         if (!mdPath) continue;
         try {
-          const raw = fs.readFileSync(mdPath, "utf8");
+          const raw = readTextResilient(mdPath);
+          if (raw === null) continue;
           const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
           const fallbackName = path.basename(mdPath, ".md");
           let name = fallbackName;
@@ -29821,6 +29997,7 @@ var BrainWatcher = class {
         if (tailMatched) {
           parsed.status = "canceled";
           parsed.turnState = "canceled";
+          parsed.awaitingConfirmation = false;
           parsed.currentAction = "\u{1F4A5} Solicitud cancelada";
           parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
           for (const sub of parsed.invokedSubagents) {
@@ -29832,6 +30009,7 @@ var BrainWatcher = class {
       if (endsOnBareUserInput && sib.mtimeMs > item.transcriptMtimeMs + 450 && (!hs || hs.phase !== "in_tool" && sib.mtimeMs > (hs.preInvocationAtMs || hs.turnStartedAtMs || 0) + 450) && nowMs - sib.mtimeMs >= 2600 && nowMs - sib.mtimeMs < CANCELED_DISPLAY_TTL_MS) {
         parsed.status = "canceled";
         parsed.turnState = "canceled";
+        parsed.awaitingConfirmation = false;
         parsed.currentAction = "\u{1F4A5} Solicitud cancelada";
         parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
         for (const sub of parsed.invokedSubagents) {
@@ -29894,7 +30072,21 @@ var BrainWatcher = class {
             size: stat.size,
             siblings
           });
-        } catch {
+        } catch (err) {
+          const code = err?.code;
+          const cached2 = this.cache.get(file2.transcriptPath);
+          if ((code === "EBUSY" || code === "EPERM" || code === "EACCES") && cached2) {
+            found.push({
+              conversationId: file2.conversationId,
+              transcriptPath: file2.transcriptPath,
+              chunkPaths: file2.chunkPaths,
+              sourceApp: candidate.sourceApp,
+              mtimeMs: cached2.mtimeMs,
+              transcriptMtimeMs: cached2.mtimeMs,
+              size: cached2.size,
+              siblings: []
+            });
+          }
         }
       }
     }
@@ -29904,10 +30096,10 @@ var BrainWatcher = class {
     for (const item of recent) {
       const matchingHook = hookById?.get(item.conversationId);
       const cached2 = this.cache.get(item.transcriptPath);
-      if (cached2 && cached2.mtimeMs === item.mtimeMs && cached2.size === item.size) {
+      const refreshCachedParsed = (cachedParsed) => {
         const refreshed = {
-          ...cached2.parsed,
-          invokedSubagents: cached2.parsed.invokedSubagents.map((s) => ({ ...s }))
+          ...cachedParsed,
+          invokedSubagents: cachedParsed.invokedSubagents.map((s) => ({ ...s }))
         };
         if (refreshed.status === "working") {
           this.applySiblingCancelCheck(refreshed, item, nowMs, matchingHook);
@@ -29917,6 +30109,7 @@ var BrainWatcher = class {
         if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
           refreshed.status = "idle";
           refreshed.turnState = "idle";
+          refreshed.awaitingConfirmation = false;
           refreshed.currentAction = "En espera \xB7 \xFAltimo turno cancelado";
           for (const sub of refreshed.invokedSubagents) {
             if (sub.status === "canceled") sub.status = "idle";
@@ -29931,11 +30124,31 @@ var BrainWatcher = class {
             }
           }
         }
-        parsedList.push(refreshed);
+        if (refreshed.awaitingConfirmation && refreshed.turnDeliveredFinalReply && refreshed.activeTool !== "ask_question" && refreshed.activeTool !== "exit_plan_mode" && !/^(WAITING|WAITING_FOR_USER|WAITING_FOR_INPUT|PENDING_APPROVAL)$/.test(lastStep?.status ?? "") && nowMs - item.mtimeMs >= 45e3) {
+          refreshed.awaitingConfirmation = false;
+        }
+        return refreshed;
+      };
+      if (cached2 && cached2.mtimeMs === item.mtimeMs && cached2.size === item.size) {
+        parsedList.push(refreshCachedParsed(cached2.parsed));
         continue;
       }
       try {
-        const rawText = item.chunkPaths ? item.chunkPaths.map((cp) => fs.readFileSync(cp, "utf8")).join("\n") : fs.readFileSync(item.transcriptPath, "utf8");
+        let rawText = null;
+        if (item.chunkPaths) {
+          const chunkTexts = item.chunkPaths.map((cp) => readTextResilient(cp));
+          if (chunkTexts.every((ct) => ct !== null)) {
+            rawText = chunkTexts.join("\n");
+          }
+        } else {
+          rawText = readTextResilient(item.transcriptPath);
+        }
+        if (rawText === null) {
+          if (cached2?.parsed) {
+            parsedList.push(refreshCachedParsed(cached2.parsed));
+          }
+          continue;
+        }
         const parsed = parseTranscriptContent(
           rawText,
           {
@@ -29958,6 +30171,9 @@ var BrainWatcher = class {
         this.applySiblingCancelCheck(parsed, item, nowMs, matchingHook);
         parsedList.push(parsed);
       } catch {
+        if (cached2?.parsed) {
+          parsedList.push(refreshCachedParsed(cached2.parsed));
+        }
       }
     }
     this.lastParsed = parsedList;
@@ -30041,6 +30257,7 @@ var BrainWatcher = class {
           existing.status = "canceled";
           existing.turnState = "canceled";
           existing.activeTool = null;
+          existing.awaitingConfirmation = false;
           existing.currentAction = "\u{1F4A5} Solicitud cancelada";
           existing.lastUpdatedAt = new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString();
           if (hs.error) existing.errorMessage = hs.error;
@@ -30055,6 +30272,8 @@ var BrainWatcher = class {
             existing.status = "working";
             existing.turnState = hs.activeTool ? "tool" : "thinking";
             existing.activeTool = hs.activeTool;
+            existing.awaitingConfirmation = Boolean(hs.awaitingConfirmation);
+            existing.isSwarm = Boolean(hs.isSwarm ?? hs.isSwarmTurn);
             existing.currentAction = hookAction;
             existing.errorMessage = hs.error;
             if (hookSubs.length > 0) {
@@ -30062,6 +30281,9 @@ var BrainWatcher = class {
             }
           }
         } else if (transcriptAlreadyFinished) {
+          if (hs.awaitingConfirmation === true) {
+            existing.awaitingConfirmation = true;
+          }
         } else if (hookIsFresh || hs.turnActive && hs.updatedAtMs > existing.mtimeMs) {
           existing.status = hs.status;
           existing.turnState = hs.status === "error" ? "error" : hs.turnActive ? hs.activeTool ? "tool" : "thinking" : "idle";
@@ -30070,6 +30292,18 @@ var BrainWatcher = class {
             existing.currentAction = hookAction;
           } else if (hs.status === "idle") {
             existing.currentAction = existing.activeTool ? `En espera \xB7 \xFAltimo: ${existing.activeTool}` : "Tomando caf\xE9 \xB7 en espera";
+          }
+          if (hs.status === "error") {
+            existing.awaitingConfirmation = false;
+          } else if (hs.awaitingConfirmation === true) {
+            existing.awaitingConfirmation = true;
+          } else if (hs.phase === "in_invocation" && hs.updatedAtMs > existing.mtimeMs) {
+            existing.awaitingConfirmation = false;
+          }
+          if ((hs.turnStartedAtMs || 0) > existing.mtimeMs + 1e3 && hs.isSwarm === false) {
+            existing.isSwarm = false;
+          } else if (hs.isSwarm) {
+            existing.isSwarm = true;
           }
           if (hs.error) existing.errorMessage = hs.error;
           if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
@@ -30086,7 +30320,7 @@ var BrainWatcher = class {
           title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesi\xF3n ${hs.conversationId.slice(0, 8)}`,
           summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesi\xF3n activa capturada por telemetr\xEDa en vivo.",
           status: hs.status,
-          turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? "thinking" : "idle",
+          turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? hs.activeTool ? "tool" : "thinking" : "idle",
           activeTool: hs.activeTool,
           currentAction: hookAction,
           recentTools: hs.activeTool ? [hs.activeTool] : [],
@@ -30096,13 +30330,37 @@ var BrainWatcher = class {
           errorMessage: hs.error,
           stepsCount: 1,
           steps: [],
+          lastTurnSteps: [],
           hasHumanTurn: Boolean(hs.lastUserInput),
           lastUpdatedAt: hs.status === "canceled" ? new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString() : hs.updatedAt || nowIso,
-          contentSample: hs.lastUserInput || ""
+          contentSample: hs.lastUserInput || "",
+          awaitingConfirmation: Boolean(hs.awaitingConfirmation) && hs.status !== "canceled" && hs.status !== "error",
+          thinkingSinceMs: null,
+          isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn)
         });
       }
     }
     const mergedTranscripts = Array.from(transcriptById.values());
+    for (const t of mergedTranscripts) {
+      if (t.turnState === "thinking") {
+        const hs = hookById.get(t.conversationId);
+        const hookSince = typeof hs?.thinkingStartedAtMs === "number" && hs.thinkingStartedAtMs > 0 ? hs.thinkingStartedAtMs : null;
+        let since = hookSince ?? this.thinkingStartByConv.get(t.conversationId) ?? null;
+        if (since === null) {
+          since = nowMs;
+        }
+        this.thinkingStartByConv.set(t.conversationId, since);
+        t.thinkingSinceMs = since;
+      } else {
+        this.thinkingStartByConv.delete(t.conversationId);
+        t.thinkingSinceMs = null;
+      }
+    }
+    for (const convId of this.thinkingStartByConv.keys()) {
+      if (!transcriptById.has(convId)) {
+        this.thinkingStartByConv.delete(convId);
+      }
+    }
     const automations = this.discoverAutomations(preferences, mergedTranscripts, nowMs);
     const matchedAutoConvIds = /* @__PURE__ */ new Set();
     const subagentHintsById = /* @__PURE__ */ new Map();
@@ -30110,6 +30368,14 @@ var BrainWatcher = class {
       for (const sub of t.invokedSubagents) {
         if (sub.conversationId) {
           subagentHintsById.set(sub.conversationId, { parentId: t.conversationId, ref: sub });
+        }
+      }
+    }
+    for (const t of mergedTranscripts) {
+      if (!t.isSwarm) {
+        const hint = subagentHintsById.get(t.conversationId);
+        if (hint && transcriptById.get(hint.parentId)?.isSwarm) {
+          t.isSwarm = true;
         }
       }
     }
@@ -30136,6 +30402,9 @@ var BrainWatcher = class {
         errorMessage: null,
         stepsCount: 0,
         isSubagent: desk.zone !== "principal",
+        awaitingConfirmation: false,
+        thinkingSinceMs: null,
+        isSwarm: false,
         characterStyle: desk.characterStyle
       });
     }
@@ -30187,6 +30456,9 @@ var BrainWatcher = class {
         errorMessage: matchingRun?.errorMessage ?? null,
         stepsCount: matchingRun?.stepsCount ?? 0,
         isSubagent: false,
+        awaitingConfirmation: Boolean(matchingRun?.awaitingConfirmation),
+        thinkingSinceMs: matchingRun?.thinkingSinceMs ?? null,
+        isSwarm: Boolean(matchingRun?.isSwarm),
         automationMeta: autoMeta,
         characterStyle: tempCharacterStyle(autoSeed + 2, DEFAULT_OFFICE_ROSTER[0].characterStyle)
       });
@@ -30227,6 +30499,9 @@ var BrainWatcher = class {
           errorMessage: null,
           stepsCount: 0,
           isSubagent: true,
+          awaitingConfirmation: false,
+          thinkingSinceMs: null,
+          isSwarm: false,
           characterStyle: baseDesk.characterStyle
         });
       }
@@ -30253,6 +30528,7 @@ var BrainWatcher = class {
       });
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d2) => d2.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
       const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
+      const parentTranscript = hint ? transcriptById.get(hint.parentId) : void 0;
       const baseAgent = {
         id: t.conversationId,
         deskId: targetDesk.deskId,
@@ -30274,6 +30550,9 @@ var BrainWatcher = class {
         errorMessage: t.errorMessage,
         stepsCount: t.stepsCount,
         isSubagent: Boolean(hint) || !t.hasHumanTurn,
+        awaitingConfirmation: Boolean(t.awaitingConfirmation),
+        thinkingSinceMs: t.thinkingSinceMs ?? null,
+        isSwarm: Boolean(t.isSwarm || parentTranscript?.isSwarm),
         characterStyle: targetDesk.characterStyle
       };
       if (!boundDesks.has(targetDesk.deskId)) {
@@ -30349,6 +30628,9 @@ var BrainWatcher = class {
             errorMessage: null,
             stepsCount: 1,
             isSubagent: true,
+            awaitingConfirmation: false,
+            thinkingSinceMs: null,
+            isSwarm: Boolean(parent.isSwarm),
             characterStyle: targetDesk.characterStyle
           });
         } else if (sub.status === "working" || sub.status === "canceled") {
@@ -30379,6 +30661,9 @@ var BrainWatcher = class {
             isSubagent: true,
             isTemporary: true,
             cloneIndex: nextNum,
+            awaitingConfirmation: false,
+            thinkingSinceMs: null,
+            isSwarm: Boolean(parent.isSwarm),
             characterStyle: tempCharacterStyle(tempVisitorSeed, targetDesk.characterStyle)
           });
         }
@@ -30445,10 +30730,14 @@ var BrainWatcher = class {
     );
     const customNames = this.discoverCustomAgentDefinitions().map((d2) => d2.name);
     const mergedDefined = Array.from(/* @__PURE__ */ new Set([...parsed?.definedSubagents ?? [], ...customNames]));
+    const timelineSteps = parsed?.lastTurnSteps ?? parsed?.steps ?? [];
+    const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(timelineSteps);
     return {
       agent,
       transcriptPath: parsed?.transcriptPath ?? null,
       steps: parsed?.steps ?? [],
+      turnTimeline,
+      totalTurnDurationMs,
       definedSubagents: mergedDefined,
       invokedSubagents: parsed?.invokedSubagents ?? agent.subagents
     };
@@ -30661,6 +30950,9 @@ function buildDemoSnapshot(preferences, nowMs = Date.now()) {
       errorMessage: phase.errorMessage ?? null,
       stepsCount: 14 + (tick + idx * 3) % 28,
       isSubagent: !isBoss,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
       characterStyle: desk.characterStyle
     };
   });
@@ -30688,6 +30980,9 @@ function buildDemoSnapshot(preferences, nowMs = Date.now()) {
       errorMessage: null,
       stepsCount: 6,
       isSubagent: false,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
       automationMeta: {
         id: "demo-mail",
         cron: "0 8 * * *",
@@ -30725,6 +31020,9 @@ function buildDemoSnapshot(preferences, nowMs = Date.now()) {
       errorMessage: null,
       stepsCount: 9,
       isSubagent: false,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
       automationMeta: {
         id: "demo-cisco",
         cron: "*/30 * * * *",
@@ -30814,8 +31112,8 @@ function buildDemoConversationDetail(agentId, preferences) {
     },
     {
       stepIndex: 2,
-      type: agent.activeTool ? agent.activeTool.toUpperCase() : "GENERIC",
-      source: "SYSTEM",
+      type: agent.activeTool ? agent.activeTool.toUpperCase() : agent.status === "idle" ? "PLANNER_RESPONSE" : "GENERIC",
+      source: agent.activeTool || agent.status !== "idle" ? "SYSTEM" : "MODEL",
       status: agent.status === "error" ? "ERROR" : agent.status === "working" ? "RUNNING" : "DONE",
       createdAt: new Date(now - 25e3).toISOString(),
       summary: agent.errorMessage ?? agent.summary,
@@ -30823,17 +31121,553 @@ function buildDemoConversationDetail(agentId, preferences) {
       isError: agent.status === "error"
     }
   ];
+  const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(steps, now);
   return {
     agent,
     transcriptPath: null,
     steps,
+    turnTimeline,
+    totalTurnDurationMs,
     definedSubagents: ["analista_en_vivo", "ejecutor_sandbox", "revisor_tecnico"],
     invokedSubagents: agent.subagents
   };
 }
 
+// src/server/environment-service.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+var BOLIVIA_OFFSET_MS = 4 * 36e5;
+var WEATHER_REFRESH_INTERVAL_MS = 30 * 6e4;
+var NETWORK_TIMEOUT_MS = 2500;
+var MAX_SEEN_TURN_KEYS = 200;
+var SANTA_CRUZ_GEO = {
+  lat: -17.7833,
+  lon: -63.1821,
+  cityLabel: "Santa Cruz, BO"
+};
+var SEASONAL_EVENT_NAMES = {
+  none: "Normal",
+  ano_nuevo: "A\xF1o Nuevo",
+  carnaval_bo: "Carnaval Cruce\xF1o",
+  dia_trabajo: "D\xEDa del Trabajo",
+  ano_nuevo_andino: "A\xF1o Nuevo Andino Amaz\xF3nico Chaque\xF1o",
+  patria_bo_6ago: "Fiestas Patrias Bolivia",
+  santa_cruz_24sep: "Efem\xE9rides de Santa Cruz \xB7 Estilo Camba",
+  halloween: "Halloween",
+  navidad: "Navidad"
+};
+var DUNDIE_DEFINITIONS = [
+  {
+    id: "dundie-orchestrator",
+    title: "Primer Subagente",
+    description: "Invocaste o activaste tu primer subagente en la oficina.",
+    target: 1,
+    getProgress: (s) => s.subagentsSummonedCount
+  },
+  {
+    id: "dundie-odoo",
+    title: "Maestro Contable Odoo",
+    description: "Completaste 5 tareas en el Ala Odoo ERP.",
+    target: 5,
+    getProgress: (s) => s.odooTasksCount
+  },
+  {
+    id: "dundie-cisco",
+    title: "Guardi\xE1n Cisco IOS",
+    description: "Completaste 5 tareas en el Ala Redes / Cisco.",
+    target: 5,
+    getProgress: (s) => s.ciscoTasksCount
+  },
+  {
+    id: "dundie-survivor",
+    title: "Sobreviviente de Explosiones",
+    description: "Sobreviviste a 3 explosiones de monitor por cancelaci\xF3n.",
+    target: 3,
+    getProgress: (s) => s.totalExplosions
+  },
+  {
+    id: "dundie-swarm",
+    title: "Director de Enjambre",
+    description: "Completaste una misi\xF3n coordinada en modo Swarm.",
+    target: 1,
+    getProgress: (s) => s.swarmsCompletedCount
+  },
+  {
+    id: "dundie-nightowl",
+    title: "B\xFAho Nocturno",
+    description: "Trabajaste con agentes en horario nocturno Bolivia (22:00\u201305:00).",
+    target: 1,
+    getProgress: (s) => s.nightOwlCount
+  }
+];
+function getBoliviaClock(now) {
+  const boDate = new Date(now.getTime() - BOLIVIA_OFFSET_MS);
+  const year = boDate.getUTCFullYear();
+  const month = boDate.getUTCMonth() + 1;
+  const day = boDate.getUTCDate();
+  const dow = boDate.getUTCDay();
+  const hour = boDate.getUTCHours();
+  const minute = boDate.getUTCMinutes();
+  const minutesOfDay = hour * 60 + minute;
+  const boliviaTimeHHMM = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const dateStrBo = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const isBoliviaLunchHour = minutesOfDay >= 12 * 60 + 30 && minutesOfDay < 14 * 60;
+  const dayPeriod = minutesOfDay >= 6 * 60 && minutesOfDay < 12 * 60 + 30 ? "morning" : minutesOfDay >= 12 * 60 + 30 && minutesOfDay < 19 * 60 ? "afternoon" : "night";
+  const isCasualFriday = dow === 5;
+  return {
+    year,
+    month,
+    day,
+    dow,
+    hour,
+    minute,
+    boliviaTimeHHMM,
+    dateStrBo,
+    isBoliviaLunchHour,
+    dayPeriod,
+    isCasualFriday
+  };
+}
+function diffCalendarDaysBo(fromDateStr, toDateStr) {
+  const parseUtcMidnight = (dateStr) => {
+    const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  };
+  const fromMs = parseUtcMidnight(fromDateStr);
+  const toMs = parseUtcMidnight(toDateStr);
+  if (fromMs === null || toMs === null) return 0;
+  return Math.max(0, Math.round((toMs - fromMs) / 864e5));
+}
+function resolveCalendarEvent(month, day) {
+  if (month === 12 && day >= 18 && day <= 19) return { eventId: "navidad", phase: "decorating" };
+  if (month === 12 && day >= 20 && day <= 26) return { eventId: "navidad", phase: "decorated" };
+  if (month === 12 && day >= 27 && day <= 28) return { eventId: "ano_nuevo", phase: "decorating" };
+  if (month === 12 && day >= 29 && day <= 31 || month === 1 && day >= 1 && day <= 2) {
+    return { eventId: "ano_nuevo", phase: "decorated" };
+  }
+  if (month === 2 && day >= 10 && day <= 11) return { eventId: "carnaval_bo", phase: "decorating" };
+  if (month === 2 && day >= 12 && day <= 19) return { eventId: "carnaval_bo", phase: "decorated" };
+  if (month === 4 && day >= 24 && day <= 25) return { eventId: "dia_trabajo", phase: "decorating" };
+  if (month === 4 && day >= 26 && day <= 30 || month === 5 && day === 1) {
+    return { eventId: "dia_trabajo", phase: "decorated" };
+  }
+  if (month === 6 && day >= 14 && day <= 15) return { eventId: "ano_nuevo_andino", phase: "decorating" };
+  if (month === 6 && day >= 16 && day <= 22) return { eventId: "ano_nuevo_andino", phase: "decorated" };
+  if (month === 7 && day >= 30 && day <= 31) return { eventId: "patria_bo_6ago", phase: "decorating" };
+  if (month === 8 && day >= 1 && day <= 7) return { eventId: "patria_bo_6ago", phase: "decorated" };
+  if (month === 9 && day >= 17 && day <= 18) return { eventId: "santa_cruz_24sep", phase: "decorating" };
+  if (month === 9 && day >= 19 && day <= 25) return { eventId: "santa_cruz_24sep", phase: "decorated" };
+  if (month === 10 && day >= 24 && day <= 25) return { eventId: "halloween", phase: "decorating" };
+  if (month === 10 && day >= 26 && day <= 31 || month === 11 && day === 1) {
+    return { eventId: "halloween", phase: "decorated" };
+  }
+  return { eventId: "none", phase: "none" };
+}
+function mapWmoWeatherCode(code) {
+  if (code === 0 || code === 1) return "clear";
+  if (code === 2 || code === 3) return "cloudy";
+  if (code === 45 || code === 48 || code >= 71 && code <= 77 || code === 85 || code === 86) {
+    return "snow_fog";
+  }
+  if (code >= 51 && code <= 67 || code >= 80 && code <= 82) {
+    return "rain";
+  }
+  if (code >= 95 && code <= 99) {
+    return "storm";
+  }
+  return "cloudy";
+}
+function createEmptyStats() {
+  return {
+    firstSeenDateBo: "",
+    lastExplosionDateBo: null,
+    bestDaysWithoutExplosion: 0,
+    totalExplosions: 0,
+    odooTasksCount: 0,
+    ciscoTasksCount: 0,
+    creativeTasksCount: 0,
+    swarmsCompletedCount: 0,
+    subagentsSummonedCount: 0,
+    nightOwlCount: 0,
+    dundieUnlockedAt: {},
+    seenTurnKeys: []
+  };
+}
+var EnvironmentService = class {
+  dataDir;
+  weatherCachePath;
+  statsPath;
+  weatherCache = {};
+  weatherRefreshInFlight = null;
+  lastWeatherAttemptMs = 0;
+  lastWeatherAttemptKey = "";
+  stats = createEmptyStats();
+  constructor(dataDir) {
+    this.dataDir = dataDir;
+    this.weatherCachePath = path2.join(dataDir, "weather-cache.json");
+    this.statsPath = path2.join(dataDir, "office-stats.json");
+    this.loadWeatherCache();
+    this.loadStats();
+  }
+  isNetworkDisabled() {
+    return process.env.AI_OFFICE_DISABLE_NET === "1" || process.env.NODE_ENV === "test";
+  }
+  loadWeatherCache() {
+    try {
+      if (fs2.existsSync(this.weatherCachePath)) {
+        const raw = JSON.parse(fs2.readFileSync(this.weatherCachePath, "utf8"));
+        if (raw && typeof raw === "object") {
+          this.weatherCache = raw;
+        }
+      }
+    } catch {
+      this.weatherCache = {};
+    }
+  }
+  saveWeatherCache() {
+    try {
+      fs2.mkdirSync(this.dataDir, { recursive: true });
+      fs2.writeFileSync(this.weatherCachePath, JSON.stringify(this.weatherCache, null, 2), "utf8");
+    } catch {
+    }
+  }
+  loadStats() {
+    try {
+      if (fs2.existsSync(this.statsPath)) {
+        const raw = JSON.parse(fs2.readFileSync(this.statsPath, "utf8"));
+        if (raw && typeof raw === "object") {
+          this.stats = {
+            firstSeenDateBo: typeof raw.firstSeenDateBo === "string" ? raw.firstSeenDateBo : "",
+            lastExplosionDateBo: typeof raw.lastExplosionDateBo === "string" ? raw.lastExplosionDateBo : null,
+            bestDaysWithoutExplosion: typeof raw.bestDaysWithoutExplosion === "number" && Number.isFinite(raw.bestDaysWithoutExplosion) ? Math.max(0, raw.bestDaysWithoutExplosion) : 0,
+            totalExplosions: typeof raw.totalExplosions === "number" && Number.isFinite(raw.totalExplosions) ? Math.max(0, raw.totalExplosions) : 0,
+            odooTasksCount: typeof raw.odooTasksCount === "number" && Number.isFinite(raw.odooTasksCount) ? Math.max(0, raw.odooTasksCount) : 0,
+            ciscoTasksCount: typeof raw.ciscoTasksCount === "number" && Number.isFinite(raw.ciscoTasksCount) ? Math.max(0, raw.ciscoTasksCount) : 0,
+            creativeTasksCount: typeof raw.creativeTasksCount === "number" && Number.isFinite(raw.creativeTasksCount) ? Math.max(0, raw.creativeTasksCount) : 0,
+            swarmsCompletedCount: typeof raw.swarmsCompletedCount === "number" && Number.isFinite(raw.swarmsCompletedCount) ? Math.max(0, raw.swarmsCompletedCount) : 0,
+            subagentsSummonedCount: typeof raw.subagentsSummonedCount === "number" && Number.isFinite(raw.subagentsSummonedCount) ? Math.max(0, raw.subagentsSummonedCount) : 0,
+            nightOwlCount: typeof raw.nightOwlCount === "number" && Number.isFinite(raw.nightOwlCount) ? Math.max(0, raw.nightOwlCount) : 0,
+            dundieUnlockedAt: raw.dundieUnlockedAt && typeof raw.dundieUnlockedAt === "object" ? { ...raw.dundieUnlockedAt } : {},
+            seenTurnKeys: Array.isArray(raw.seenTurnKeys) ? raw.seenTurnKeys.filter((k2) => typeof k2 === "string").slice(-MAX_SEEN_TURN_KEYS) : []
+          };
+        }
+      }
+    } catch {
+      this.stats = createEmptyStats();
+    }
+  }
+  saveStats() {
+    try {
+      fs2.mkdirSync(this.dataDir, { recursive: true });
+      fs2.writeFileSync(this.statsPath, JSON.stringify(this.stats, null, 2), "utf8");
+    } catch {
+    }
+  }
+  ensureStatsInitialized(now) {
+    if (!this.stats.firstSeenDateBo) {
+      this.stats.firstSeenDateBo = getBoliviaClock(now).dateStrBo;
+      return true;
+    }
+    return false;
+  }
+  evaluateDundies(now) {
+    let changed = false;
+    const nowIso = now.toISOString();
+    for (const def of DUNDIE_DEFINITIONS) {
+      const progress = def.getProgress(this.stats);
+      if (progress >= def.target && !this.stats.dundieUnlockedAt[def.id]) {
+        this.stats.dundieUnlockedAt[def.id] = nowIso;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  buildOfficeStats(now) {
+    const todayBo = getBoliviaClock(now).dateStrBo;
+    const anchor = this.stats.lastExplosionDateBo ?? (this.stats.firstSeenDateBo || todayBo);
+    const daysWithoutExplosion = diffCalendarDaysBo(anchor, todayBo);
+    const bestDaysWithoutExplosion = Math.max(this.stats.bestDaysWithoutExplosion, daysWithoutExplosion);
+    const dundies = DUNDIE_DEFINITIONS.map((def) => {
+      const progress = def.getProgress(this.stats);
+      const unlockedAt = this.stats.dundieUnlockedAt[def.id] ?? null;
+      const unlocked = Boolean(unlockedAt) || progress >= def.target;
+      return {
+        id: def.id,
+        title: def.title,
+        description: def.description,
+        unlocked,
+        unlockedAt,
+        progress,
+        target: def.target
+      };
+    });
+    return {
+      daysWithoutExplosion,
+      bestDaysWithoutExplosion,
+      lastExplosionDateBo: this.stats.lastExplosionDateBo,
+      totalExplosions: this.stats.totalExplosions,
+      odooTasksCount: this.stats.odooTasksCount,
+      ciscoTasksCount: this.stats.ciscoTasksCount,
+      creativeTasksCount: this.stats.creativeTasksCount,
+      swarmsCompletedCount: this.stats.swarmsCompletedCount,
+      subagentsSummonedCount: this.stats.subagentsSummonedCount,
+      nightOwlCount: this.stats.nightOwlCount,
+      dundies
+    };
+  }
+  getSeasonalState(preferences, now = /* @__PURE__ */ new Date()) {
+    const clock = getBoliviaClock(now);
+    const mode = preferences?.seasonalMode ?? "auto";
+    let eventId = "none";
+    let phase = "none";
+    if (mode === "none") {
+      eventId = "none";
+      phase = "none";
+    } else if (mode === "preview_decorators") {
+      eventId = clock.month === 12 ? "navidad" : "santa_cruz_24sep";
+      phase = "decorating";
+    } else if (mode !== "auto" && mode in SEASONAL_EVENT_NAMES) {
+      eventId = mode;
+      phase = "decorated";
+    } else {
+      const resolved = resolveCalendarEvent(clock.month, clock.day);
+      eventId = resolved.eventId;
+      phase = resolved.phase;
+    }
+    return {
+      eventId,
+      eventName: SEASONAL_EVENT_NAMES[eventId] ?? "Normal",
+      phase,
+      isCasualFriday: clock.isCasualFriday,
+      isBoliviaLunchHour: clock.isBoliviaLunchHour,
+      boliviaTimeHHMM: clock.boliviaTimeHHMM,
+      dayPeriod: clock.dayPeriod
+    };
+  }
+  getWeatherState(preferences, now = /* @__PURE__ */ new Date()) {
+    const clock = getBoliviaClock(now);
+    const fallback = {
+      condition: "clear",
+      temperatureC: 28,
+      cityLabel: SANTA_CRUZ_GEO.cityLabel,
+      isDay: clock.dayPeriod !== "night",
+      updatedAt: now.toISOString(),
+      source: "fallback-bo"
+    };
+    const rawMode = preferences?.weatherLocationMode ?? "auto";
+    const customCity = (preferences?.weatherCustomCity ?? "").trim();
+    const effectiveMode = rawMode === "custom" && !customCity ? "bo" : rawMode;
+    const requestKey = effectiveMode === "custom" ? `custom:${customCity.toLowerCase()}` : effectiveMode;
+    const cachedEntry = this.weatherCache.weatherByKey?.[requestKey];
+    const nowMs = now.getTime();
+    const cacheAgeMs = cachedEntry ? nowMs - cachedEntry.fetchedAtMs : Infinity;
+    if (!this.isNetworkDisabled() && !this.weatherRefreshInFlight && cacheAgeMs >= WEATHER_REFRESH_INTERVAL_MS && (requestKey !== this.lastWeatherAttemptKey || nowMs - this.lastWeatherAttemptMs >= WEATHER_REFRESH_INTERVAL_MS)) {
+      this.lastWeatherAttemptMs = nowMs;
+      this.lastWeatherAttemptKey = requestKey;
+      this.weatherRefreshInFlight = this.refreshWeatherAsync(effectiveMode, customCity, requestKey, clock.dayPeriod).finally(
+        () => {
+          this.weatherRefreshInFlight = null;
+        }
+      );
+    }
+    return cachedEntry ? { ...cachedEntry.state } : fallback;
+  }
+  async refreshWeatherAsync(mode, customCity, requestKey, dayPeriod) {
+    try {
+      let lat = SANTA_CRUZ_GEO.lat;
+      let lon = SANTA_CRUZ_GEO.lon;
+      let cityLabel = SANTA_CRUZ_GEO.cityLabel;
+      let cacheDirty = false;
+      if (mode === "auto") {
+        if (this.weatherCache.ipGeo) {
+          lat = this.weatherCache.ipGeo.lat;
+          lon = this.weatherCache.ipGeo.lon;
+          cityLabel = this.weatherCache.ipGeo.cityLabel;
+        } else {
+          try {
+            const res = await fetch("https://ipwho.is/", { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+            if (res.ok) {
+              const data = await res.json();
+              if (data && data.success !== false && typeof data.latitude === "number" && Number.isFinite(data.latitude) && typeof data.longitude === "number" && Number.isFinite(data.longitude)) {
+                const city = typeof data.city === "string" ? data.city.trim() : "";
+                const cc = typeof data.country_code === "string" ? data.country_code.trim() : "";
+                cityLabel = city && cc ? `${city}, ${cc}` : city || SANTA_CRUZ_GEO.cityLabel;
+                lat = data.latitude;
+                lon = data.longitude;
+                this.weatherCache.ipGeo = {
+                  lat,
+                  lon,
+                  cityLabel,
+                  fetchedAt: (/* @__PURE__ */ new Date()).toISOString()
+                };
+                cacheDirty = true;
+              }
+            }
+          } catch {
+          }
+        }
+      } else if (mode === "custom" && customCity) {
+        const cityKey = customCity.toLowerCase();
+        const existingGeo = this.weatherCache.customGeos?.[cityKey];
+        if (existingGeo) {
+          lat = existingGeo.lat;
+          lon = existingGeo.lon;
+          cityLabel = existingGeo.cityLabel;
+        } else {
+          try {
+            const url2 = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(customCity)}&count=1&language=es&format=json`;
+            const res = await fetch(url2, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+            if (res.ok) {
+              const data = await res.json();
+              const first = data?.results?.[0];
+              if (first && typeof first.latitude === "number" && Number.isFinite(first.latitude) && typeof first.longitude === "number" && Number.isFinite(first.longitude)) {
+                const name = typeof first.name === "string" ? first.name.trim() : customCity;
+                const cc = typeof first.country_code === "string" ? first.country_code.trim() : "";
+                cityLabel = cc ? `${name}, ${cc}` : name;
+                lat = first.latitude;
+                lon = first.longitude;
+                this.weatherCache.customGeos = {
+                  ...this.weatherCache.customGeos ?? {},
+                  [cityKey]: {
+                    lat,
+                    lon,
+                    cityLabel,
+                    fetchedAt: (/* @__PURE__ */ new Date()).toISOString()
+                  }
+                };
+                cacheDirty = true;
+              }
+            }
+          } catch {
+          }
+        }
+      }
+      const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,is_day`;
+      const weatherRes = await fetch(forecastUrl, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+      if (!weatherRes.ok) {
+        if (cacheDirty) this.saveWeatherCache();
+        return;
+      }
+      const forecastData = await weatherRes.json();
+      const current = forecastData?.current;
+      if (!current || typeof current !== "object") {
+        if (cacheDirty) this.saveWeatherCache();
+        return;
+      }
+      const temperatureC = typeof current.temperature_2m === "number" && Number.isFinite(current.temperature_2m) ? Math.round(current.temperature_2m) : 28;
+      const weatherCode = typeof current.weather_code === "number" && Number.isFinite(current.weather_code) ? current.weather_code : 0;
+      const isDay = typeof current.is_day === "number" ? current.is_day === 1 : dayPeriod !== "night";
+      const nextState = {
+        condition: mapWmoWeatherCode(weatherCode),
+        temperatureC,
+        cityLabel,
+        isDay,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        source: "open-meteo"
+      };
+      this.weatherCache.weatherByKey = {
+        ...this.weatherCache.weatherByKey ?? {},
+        [requestKey]: {
+          state: nextState,
+          fetchedAtMs: Date.now()
+        }
+      };
+      this.saveWeatherCache();
+    } catch {
+    }
+  }
+  recordExplosion(now = /* @__PURE__ */ new Date()) {
+    this.ensureStatsInitialized(now);
+    const todayBo = getBoliviaClock(now).dateStrBo;
+    const prevAnchor = this.stats.lastExplosionDateBo ?? this.stats.firstSeenDateBo;
+    const prevStreak = diffCalendarDaysBo(prevAnchor, todayBo);
+    if (prevStreak > this.stats.bestDaysWithoutExplosion) {
+      this.stats.bestDaysWithoutExplosion = prevStreak;
+    }
+    this.stats.lastExplosionDateBo = todayBo;
+    this.stats.totalExplosions += 1;
+    this.evaluateDundies(now);
+    this.saveStats();
+    return this.buildOfficeStats(now);
+  }
+  syncSnapshotStats(snapshot, now = /* @__PURE__ */ new Date()) {
+    let dirty = this.ensureStatsInitialized(now);
+    const clock = getBoliviaClock(now);
+    const todayBo = clock.dateStrBo;
+    const isNightBo = clock.hour >= 22 || clock.hour <= 4;
+    if (snapshot.dataMode === "live") {
+      const seenSet = new Set(this.stats.seenTurnKeys);
+      for (const agent of snapshot.agents) {
+        if (agent.sourceApp === "demo") continue;
+        if (!agent.conversationId && agent.stepsCount <= 0) continue;
+        const turnKey = `${agent.conversationId || agent.id}:${agent.stepsCount}:${agent.status}`;
+        if (seenSet.has(turnKey)) continue;
+        seenSet.add(turnKey);
+        this.stats.seenTurnKeys.push(turnKey);
+        if (this.stats.seenTurnKeys.length > MAX_SEEN_TURN_KEYS) {
+          this.stats.seenTurnKeys = this.stats.seenTurnKeys.slice(-MAX_SEEN_TURN_KEYS);
+        }
+        dirty = true;
+        if (agent.status === "canceled") {
+          const prevAnchor = this.stats.lastExplosionDateBo ?? this.stats.firstSeenDateBo;
+          const prevStreak = diffCalendarDaysBo(prevAnchor, todayBo);
+          if (prevStreak > this.stats.bestDaysWithoutExplosion) {
+            this.stats.bestDaysWithoutExplosion = prevStreak;
+          }
+          this.stats.lastExplosionDateBo = todayBo;
+          this.stats.totalExplosions += 1;
+        } else if (agent.status === "working" || agent.status === "idle") {
+          if (agent.zone === "odoo") {
+            this.stats.odooTasksCount += 1;
+          } else if (agent.zone === "cisco") {
+            this.stats.ciscoTasksCount += 1;
+          } else if (agent.zone === "creativo") {
+            this.stats.creativeTasksCount += 1;
+          }
+          if (agent.isSwarm) {
+            this.stats.swarmsCompletedCount += 1;
+          }
+          if (agent.isSubagent || agent.subagentsCount > 0) {
+            this.stats.subagentsSummonedCount += 1;
+          }
+          if (isNightBo) {
+            this.stats.nightOwlCount += 1;
+          }
+        }
+      }
+    }
+    const anchor = this.stats.lastExplosionDateBo ?? this.stats.firstSeenDateBo;
+    const currentStreak = diffCalendarDaysBo(anchor, todayBo);
+    if (currentStreak > this.stats.bestDaysWithoutExplosion) {
+      this.stats.bestDaysWithoutExplosion = currentStreak;
+      dirty = true;
+    }
+    if (this.evaluateDundies(now)) {
+      dirty = true;
+    }
+    if (dirty) {
+      this.saveStats();
+    }
+    return this.buildOfficeStats(now);
+  }
+};
+
 // src/server/index.ts
 var OFFICE_RESOURCE_URI = "ui://ai-office/office.html";
+var SEASONAL_MODE_VALUES = [
+  "auto",
+  "preview_decorators",
+  "none",
+  "carnaval_bo",
+  "dia_trabajo",
+  "ano_nuevo_andino",
+  "patria_bo_6ago",
+  "santa_cruz_24sep",
+  "halloween",
+  "navidad",
+  "ano_nuevo"
+];
 var DEFAULT_PREFERENCES = {
   viewMode: "expanded",
   dataMode: "live",
@@ -30841,7 +31675,13 @@ var DEFAULT_PREFERENCES = {
   customBrainDir: null,
   activeZoneFilter: "all",
   hidePausedAutomations: false,
-  soundAlerts: false
+  soundAlerts: false,
+  zoomed: false,
+  themeMode: "auto",
+  officeSkin: "scranton",
+  weatherLocationMode: "auto",
+  weatherCustomCity: null,
+  seasonalMode: "auto"
 };
 function resolveDataDir() {
   const args = process.argv.slice(2);
@@ -30852,14 +31692,14 @@ function resolveDataDir() {
   if (process.env.PLUGIN_DATA) {
     return process.env.PLUGIN_DATA;
   }
-  const currentDir = path2.dirname(fileURLToPath(import.meta.url));
-  return path2.resolve(currentDir, "..", ".plugin-data");
+  const currentDir = path3.dirname(fileURLToPath(import.meta.url));
+  return path3.resolve(currentDir, "..", ".plugin-data");
 }
 function loadPreferences(dataDir) {
-  const prefsPath = path2.join(dataDir, "preferences.json");
+  const prefsPath = path3.join(dataDir, "preferences.json");
   try {
-    if (fs2.existsSync(prefsPath)) {
-      const raw = JSON.parse(fs2.readFileSync(prefsPath, "utf8"));
+    if (fs3.existsSync(prefsPath)) {
+      const raw = JSON.parse(fs3.readFileSync(prefsPath, "utf8"));
       return { ...DEFAULT_PREFERENCES, ...raw };
     }
   } catch {
@@ -30868,21 +31708,21 @@ function loadPreferences(dataDir) {
 }
 function savePreferences(dataDir, prefs) {
   try {
-    fs2.mkdirSync(dataDir, { recursive: true });
-    const prefsPath = path2.join(dataDir, "preferences.json");
-    fs2.writeFileSync(prefsPath, JSON.stringify(prefs, null, 2), "utf8");
+    fs3.mkdirSync(dataDir, { recursive: true });
+    const prefsPath = path3.join(dataDir, "preferences.json");
+    fs3.writeFileSync(prefsPath, JSON.stringify(prefs, null, 2), "utf8");
   } catch {
   }
 }
 function loadBundledHtml() {
-  const currentDir = path2.dirname(fileURLToPath(import.meta.url));
+  const currentDir = path3.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path2.resolve(currentDir, "office.html"),
-    path2.resolve(currentDir, "..", "dist", "office.html")
+    path3.resolve(currentDir, "office.html"),
+    path3.resolve(currentDir, "..", "dist", "office.html")
   ];
   for (const candidate of candidates) {
-    if (fs2.existsSync(candidate)) {
-      return fs2.readFileSync(candidate, "utf8");
+    if (fs3.existsSync(candidate)) {
+      return fs3.readFileSync(candidate, "utf8");
     }
   }
   return `<!doctype html><html><body><p>AI Office UI bundle missing. Run <code>npm run build</code>.</p></body></html>`;
@@ -30909,20 +31749,26 @@ async function main() {
   const dataDir = resolveDataDir();
   let preferences = loadPreferences(dataDir);
   const watcher = new BrainWatcher();
+  const envService = new EnvironmentService(dataDir);
   function getSnapshot() {
+    let snap;
     if (preferences.dataMode === "demo") {
       const liveCheck = watcher.scanLiveTranscripts(preferences);
       const demo = buildDemoSnapshot(preferences);
       demo.liveAvailable = liveCheck.transcripts.length > 0 || liveCheck.brainDirs.some((d2) => d2.exists);
       demo.brainDirs = liveCheck.brainDirs;
-      return demo;
+      snap = demo;
+    } else {
+      snap = watcher.buildLiveSnapshot(preferences);
     }
-    const live = watcher.buildLiveSnapshot(preferences);
-    return live;
+    snap.weather = envService.getWeatherState(preferences);
+    snap.seasonal = envService.getSeasonalState(preferences);
+    snap.stats = envService.syncSnapshotStats(snap);
+    return snap;
   }
   const server = new McpServer({
     name: "antigravity-ai-office",
-    version: "1.0.0"
+    version: "1.4.0"
   });
   N3(
     server,
@@ -31054,7 +31900,7 @@ async function main() {
     "app_set_preferences",
     {
       title: "Update Office Preferences",
-      description: "Persists view mode (mini/expanded), data source (live/demo), zone filter, and brain folder settings.",
+      description: "Persists view mode (mini/expanded), data source (live/demo), skin, theme, weather, seasonal, and brain folder settings.",
       inputSchema: {
         viewMode: external_exports.enum(["mini", "expanded"]).optional(),
         dataMode: external_exports.enum(["live", "demo"]).optional(),
@@ -31062,7 +31908,13 @@ async function main() {
         customBrainDir: external_exports.string().nullable().optional(),
         activeZoneFilter: external_exports.enum(["all", "principal", "odoo", "cisco", "creativo", "automatizaciones"]).optional(),
         hidePausedAutomations: external_exports.boolean().optional(),
-        soundAlerts: external_exports.boolean().optional()
+        soundAlerts: external_exports.boolean().optional(),
+        zoomed: external_exports.boolean().optional(),
+        themeMode: external_exports.enum(["auto", "light", "dark"]).optional(),
+        officeSkin: external_exports.enum(["scranton", "cyber_noc", "warm_wood", "gameboy"]).optional(),
+        weatherLocationMode: external_exports.enum(["auto", "bo", "custom"]).optional(),
+        weatherCustomCity: external_exports.string().nullable().optional(),
+        seasonalMode: external_exports.enum(SEASONAL_MODE_VALUES).optional()
       },
       _meta: {
         ui: {
@@ -31079,12 +31931,45 @@ async function main() {
         ...args.customBrainDir !== void 0 ? { customBrainDir: args.customBrainDir?.trim() || null } : {},
         ...args.activeZoneFilter !== void 0 ? { activeZoneFilter: args.activeZoneFilter } : {},
         ...args.hidePausedAutomations !== void 0 ? { hidePausedAutomations: args.hidePausedAutomations } : {},
-        ...args.soundAlerts !== void 0 ? { soundAlerts: args.soundAlerts } : {}
+        ...args.soundAlerts !== void 0 ? { soundAlerts: args.soundAlerts } : {},
+        ...args.zoomed !== void 0 ? { zoomed: args.zoomed } : {},
+        ...args.themeMode !== void 0 ? { themeMode: args.themeMode } : {},
+        ...args.officeSkin !== void 0 ? { officeSkin: args.officeSkin } : {},
+        ...args.weatherLocationMode !== void 0 ? { weatherLocationMode: args.weatherLocationMode } : {},
+        ...args.weatherCustomCity !== void 0 ? { weatherCustomCity: args.weatherCustomCity?.trim() || null } : {},
+        ...args.seasonalMode !== void 0 ? { seasonalMode: args.seasonalMode } : {}
       };
       savePreferences(dataDir, preferences);
       const snapshot = getSnapshot();
       return {
         content: [{ type: "text", text: "Preferencias guardadas." }],
+        structuredContent: snapshot
+      };
+    }
+  );
+  K3(
+    server,
+    "app_record_explosion",
+    {
+      title: "Record Explosion Event",
+      description: "Records a cancel explosion, resets the explosion-free day streak, and returns the updated snapshot.",
+      inputSchema: {},
+      _meta: {
+        ui: {
+          visibility: ["app"]
+        }
+      }
+    },
+    async () => {
+      envService.recordExplosion();
+      const snapshot = getSnapshot();
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Explosi\xF3n registrada (total: ${snapshot.stats?.totalExplosions ?? 1}).`
+          }
+        ],
         structuredContent: snapshot
       };
     }

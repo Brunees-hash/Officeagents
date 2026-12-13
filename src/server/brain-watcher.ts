@@ -13,6 +13,7 @@ import type {
   OfficePreferences,
   OfficeSnapshot,
   SubagentRef,
+  TurnPhaseItem,
   TurnState,
   ZoneId,
 } from "./types.js";
@@ -69,9 +70,13 @@ export interface ParsedTranscript {
   errorMessage: string | null;
   stepsCount: number;
   steps: AgentStepSummary[];
+  lastTurnSteps?: AgentStepSummary[];
   hasHumanTurn: boolean;
   lastUpdatedAt: string;
   contentSample: string;
+  awaitingConfirmation: boolean;
+  thinkingSinceMs?: number | null;
+  isSwarm: boolean;
 }
 
 interface TelemetrySubagent {
@@ -95,6 +100,10 @@ interface TelemetrySession {
   completedInvocationsInTurn?: number;
   activeTool: string | null;
   toolArgs: Record<string, unknown> | null;
+  awaitingConfirmation?: boolean;
+  thinkingStartedAtMs?: number | null;
+  isSwarmTurn?: boolean;
+  isSwarm?: boolean;
   lastUserInput: string;
   transcriptPath: string;
   cwd: string;
@@ -129,6 +138,7 @@ interface CacheEntry {
 const ACTIVE_RECENCY_MS = 180_000;
 const BARE_USER_INPUT_RECENCY_MS = 40_000;
 const HOOK_WORKING_STALE_MS = 45_000;
+const HOOK_CACHE_FALLBACK_TTL_MS = 10_000;
 const BETWEEN_STEPS_STALL_MS = 2_200;
 const SUBAGENT_TEMP_TTL_MS = 240_000;
 const CANCELED_DISPLAY_TTL_MS = 22_000;
@@ -137,6 +147,7 @@ const DIR_SCAN_CACHE_TTL_MS = 3_500;
 const SIDECARS_SCAN_CACHE_TTL_MS = 6_000;
 const CUSTOM_AGENTS_CACHE_TTL_MS = 15_000;
 const WSL_HOMES_CACHE_TTL_MS = 30_000;
+const SWARM_TOOL_NAMES = new Set(["swarm", "post_message", "read_board", "swarm_wait"]);
 const SKIP_SCAN_DIRS = new Set([
   "browser_sandbox",
   "scratch",
@@ -151,6 +162,145 @@ const SKIP_SCAN_DIRS = new Set([
 ]);
 const INTERNAL_TIMER_RE =
   /\[monitor\]|\bswarm_monitor\b|\bstall\s+monitor\b|\bcheck\s+task-\d+|\btask-\d+\s+status\b|\bpoll\s+task\b/i;
+
+/**
+ * Windows NTFS lock-resilient UTF-8 reader: retries once via low-level openSync/fstatSync/readSync
+ * on transient EBUSY/EPERM/EACCES sharing errors, returning null if still locked.
+ */
+export function readTextResilient(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+      let fd: number | null = null;
+      try {
+        fd = fs.openSync(filePath, "r");
+        const stat = fs.fstatSync(fd);
+        if (stat.size <= 0) return "";
+        const buf = Buffer.allocUnsafe(stat.size);
+        let offset = 0;
+        while (offset < stat.size) {
+          const bytesRead = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+          if (bytesRead <= 0) break;
+          offset += bytesRead;
+        }
+        return buf.subarray(0, offset).toString("utf8");
+      } catch {
+        return null;
+      } finally {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore close error
+          }
+        }
+      }
+    }
+    return null;
+  }
+}
+
+function parseIsoMs(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function buildTurnTimeline(
+  steps: AgentStepSummary[],
+  nowMs = Date.now(),
+): { turnTimeline: TurnPhaseItem[]; totalTurnDurationMs: number } {
+  if (!steps || steps.length === 0) {
+    return { turnTimeline: [], totalTurnDurationMs: 0 };
+  }
+
+  const turnTimeline: TurnPhaseItem[] = [];
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const nextStep = i + 1 < steps.length ? steps[i + 1] : null;
+    const stepStartMs = parseIsoMs(step.createdAt);
+    const nextStartMs = nextStep ? parseIsoMs(nextStep.createdAt) : null;
+
+    let durationMs = 0;
+    if (stepStartMs !== null) {
+      if (nextStartMs !== null) {
+        durationMs = Math.max(0, nextStartMs - stepStartMs);
+      } else if (step.status.toUpperCase() === "RUNNING") {
+        durationMs = Math.max(0, nowMs - stepStartMs);
+      }
+    }
+
+    const upperType = step.type.toUpperCase();
+    const upperStatus = step.status.toUpperCase();
+    const isCancel =
+      upperStatus === "CANCELLED" ||
+      upperStatus === "CANCELED" ||
+      upperStatus === "ABORTED" ||
+      upperStatus === "INTERRUPTED" ||
+      upperStatus === "STOPPED" ||
+      upperStatus === "STEP_STATUS_CANCELED" ||
+      upperStatus === "STEP_STATUS_CANCELLED" ||
+      /(?:CANCEL|ABORT|INTERRUPT)/i.test(upperType) ||
+      /user[_\s-]*cancell?ed(?:\s+agent\s+execution)?/i.test(step.summary);
+
+    let kind: TurnPhaseItem["kind"] = "thinking";
+    let label = "💭 Pensando";
+
+    if (
+      upperType === "USER_INPUT" ||
+      (step.source.toUpperCase() === "USER_EXPLICIT" && upperType === "GENERIC" && !isCancel)
+    ) {
+      kind = "thinking";
+      label = "📩 Consulta recibida";
+    } else if (isCancel) {
+      kind = "canceled";
+      label = "💥 Cancelado";
+    } else if (
+      step.isError ||
+      upperType === "ERROR_MESSAGE" ||
+      upperStatus === "ERROR" ||
+      upperStatus === "FAILED"
+    ) {
+      kind = "error";
+      label = step.toolNames.length > 0 ? `❌ Error (${step.toolNames[0]})` : "❌ Error";
+    } else if (step.toolNames.includes("invoke_subagent")) {
+      kind = "subagent";
+      label = "🤝 Subagentes";
+    } else if (step.toolNames.length > 0) {
+      kind = "tool";
+      label = `🔧 ${step.toolNames[0]}`;
+    } else if (upperType === "PLANNER_RESPONSE") {
+      const isFinalReply = i === steps.length - 1 && upperStatus === "DONE";
+      if (isFinalReply) {
+        kind = "reply";
+        label = "✅ Respuesta final";
+      } else {
+        kind = "thinking";
+        label = "💭 Pensando";
+      }
+    } else if (upperType !== "GENERIC" && upperType !== "SYSTEM_MESSAGE" && upperType !== "THINKING") {
+      kind = "tool";
+      label = `🔧 ${upperType.toLowerCase()}`;
+    } else {
+      kind = "thinking";
+      label = "💭 Pensando";
+    }
+
+    turnTimeline.push({
+      id: `phase-${step.stepIndex}-${i}`,
+      label,
+      kind,
+      durationMs,
+      startedAt: step.createdAt,
+    });
+  }
+
+  const totalTurnDurationMs = turnTimeline.reduce((sum, item) => sum + item.durationMs, 0);
+  return { turnTimeline, totalTurnDurationMs };
+}
 
 export function stripEnvelopeTags(raw: string): string {
   if (!raw) return "";
@@ -245,8 +395,11 @@ export function parseTranscriptContent(
   let lastCreatedAt = new Date(meta.mtimeMs).toISOString();
   let lastPlannerHadToolCalls = false;
   let lastPlannerHadFinalText = false;
+  let lastFinalReplyText = "";
   let waitingOnSubagents = false;
   let currentTurnSubagentStart = 0;
+  let turnStartStepIndex = 0;
+  let isSwarmTurn = false;
 
   const recentTools: string[] = [];
   const definedSubagents = new Set<string>();
@@ -318,13 +471,16 @@ export function parseTranscriptContent(
       type === "USER_INPUT" || (source === "USER_EXPLICIT" && type === "GENERIC" && !isCancelStatusOrType);
 
     if (isUserTurnStart) {
+      turnStartStepIndex = steps.length;
       wasCanceled = false;
       errorMessage = null;
       lastPlannerHadFinalText = false;
       lastPlannerHadToolCalls = false;
+      lastFinalReplyText = "";
       waitingOnSubagents = false;
       activeTool = null;
       currentTurnSubagentStart = invokedSubagents.length;
+      isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
       if (cleaned) {
         hasHumanTurn = true;
         if (!title) title = truncateText(cleaned, 72);
@@ -363,6 +519,9 @@ export function parseTranscriptContent(
       recentTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args);
+      if (SWARM_TOOL_NAMES.has(tc.name.toLowerCase())) {
+        isSwarmTurn = true;
+      }
 
       if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
         definedSubagents.add(tc.args.name);
@@ -444,6 +603,7 @@ export function parseTranscriptContent(
     if (type === "PLANNER_RESPONSE") {
       lastPlannerHadToolCalls = toolCalls.length > 0;
       lastPlannerHadFinalText = toolCalls.length === 0 && Boolean(text.trim()) && !recordCanceled && !isStepError;
+      lastFinalReplyText = lastPlannerHadFinalText ? stripEnvelopeTags(text) : "";
       if (text.trim() && !recordCanceled && !isStepError) {
         latestSummary = truncateText(text.trim(), 180);
         const currentTurnSubs = invokedSubagents.slice(currentTurnSubagentStart);
@@ -557,6 +717,16 @@ export function parseTranscriptContent(
     currentAction = activeTool ? `En espera · último: ${activeTool}` : "Tomando café · en espera";
   }
 
+  const isConfirmationTool = activeTool === "ask_question" || activeTool === "exit_plan_mode";
+  const isWaitingStatus = /^(WAITING|WAITING_FOR_USER|WAITING_FOR_INPUT|PENDING_APPROVAL)$/.test(lastStatusRaw);
+  const finalReplyEndsWithQuestion =
+    turnDeliveredFinalReply && ageMs < 45_000 && lastFinalReplyText.endsWith("?");
+  const awaitingConfirmation =
+    !wasCanceled &&
+    !(errorMessage && lastStep?.isError) &&
+    ((isConfirmationTool && !turnDeliveredFinalReply) || isWaitingStatus || finalReplyEndsWithQuestion);
+  const lastTurnSteps = steps.slice(turnStartStepIndex);
+
   return {
     conversationId: meta.conversationId,
     sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
@@ -577,9 +747,13 @@ export function parseTranscriptContent(
     errorMessage,
     stepsCount: steps.length,
     steps: steps.slice(-25),
+    lastTurnSteps,
     hasHumanTurn,
     lastUpdatedAt: lastCreatedAt,
     contentSample: contentParts.join(" ").slice(0, 600),
+    awaitingConfirmation,
+    thinkingSinceMs: null,
+    isSwarm: isSwarmTurn,
   };
 }
 
@@ -611,6 +785,9 @@ export class BrainWatcher {
     scannedAtMs: number;
     homes: string[];
   } | null = null;
+  private lastGoodHookSessions: TelemetrySession[] = [];
+  private readonly hookFileCache = new Map<string, { sessions: TelemetrySession[]; cachedAtMs: number }>();
+  private readonly thinkingStartByConv = new Map<string, number>();
   private watchers: fs.FSWatcher[] = [];
   private watchedPaths = new Set<string>();
   private lastParsed: ParsedTranscript[] = [];
@@ -697,44 +874,103 @@ export class BrainWatcher {
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
     const byConv = new Map<string, TelemetrySession>();
 
+    const normalizeSession = (sess: TelemetrySession): TelemetrySession => {
+      const age = nowMs - (sess.updatedAtMs || 0);
+      let effectiveStatus = sess.status;
+      let effectiveTurnActive = Boolean(sess.turnActive);
+
+      if (
+        effectiveStatus === "canceled" &&
+        nowMs - (sess.canceledAtMs || sess.updatedAtMs || 0) > CANCELED_DISPLAY_TTL_MS
+      ) {
+        effectiveStatus = "idle";
+        effectiveTurnActive = false;
+      } else if (effectiveStatus === "working" && age > HOOK_WORKING_STALE_MS) {
+        effectiveStatus = "idle";
+        effectiveTurnActive = false;
+      }
+
+      return {
+        ...sess,
+        status: effectiveStatus,
+        turnActive: effectiveTurnActive,
+        isSwarm: Boolean(sess.isSwarm ?? sess.isSwarmTurn),
+      };
+    };
+
     for (const home of homes) {
       const file = path.join(home, ".gemini", "ai-office-telemetry", "live-sessions.json");
-      if (!fs.existsSync(file)) continue;
-      try {
-        const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
-          sessions?: Record<string, TelemetrySession>;
-        };
-        if (!raw?.sessions) continue;
-        for (const sess of Object.values(raw.sessions)) {
-          if (!sess?.conversationId) continue;
-          const age = nowMs - (sess.updatedAtMs || 0);
-          let effectiveStatus = sess.status;
-          let effectiveTurnActive = Boolean(sess.turnActive);
+      if (!fs.existsSync(file)) {
+        this.hookFileCache.delete(file);
+        continue;
+      }
 
-          if (effectiveStatus === "canceled" && nowMs - (sess.canceledAtMs || sess.updatedAtMs || 0) > CANCELED_DISPLAY_TTL_MS) {
-            effectiveStatus = "idle";
-            effectiveTurnActive = false;
-          } else if (effectiveStatus === "working" && age > HOOK_WORKING_STALE_MS) {
-            effectiveStatus = "idle";
-            effectiveTurnActive = false;
-          }
+      let rawSessions: TelemetrySession[] | null = null;
+      const text = readTextResilient(file);
 
-          const normalized: TelemetrySession = {
-            ...sess,
-            status: effectiveStatus,
-            turnActive: effectiveTurnActive,
-          };
-          const prev = byConv.get(sess.conversationId);
-          if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
-            byConv.set(sess.conversationId, normalized);
+      if (text !== null) {
+        const trimmed = text.trim();
+        if (trimmed.length > 0) {
+          try {
+            const parsed = JSON.parse(trimmed) as {
+              sessions?: Record<string, TelemetrySession>;
+            };
+            if (parsed && typeof parsed === "object" && parsed.sessions && typeof parsed.sessions === "object") {
+              const list = Object.values(parsed.sessions).filter(
+                (s): s is TelemetrySession => Boolean(s?.conversationId),
+              );
+              if (list.length > 0) {
+                rawSessions = list;
+                this.hookFileCache.set(file, {
+                  sessions: list.map((s) => ({ ...s })),
+                  cachedAtMs: nowMs,
+                });
+              } else {
+                const cachedFile = this.hookFileCache.get(file);
+                if (
+                  cachedFile &&
+                  cachedFile.sessions.length > 0 &&
+                  nowMs - cachedFile.cachedAtMs <= HOOK_CACHE_FALLBACK_TTL_MS
+                ) {
+                  rawSessions = cachedFile.sessions;
+                } else {
+                  this.hookFileCache.delete(file);
+                  rawSessions = [];
+                }
+              }
+            }
+          } catch {
+            // transient partial JSON while locked -> fall back below
           }
         }
-      } catch {
-        // ignore concurrent write
+      }
+
+      if (rawSessions === null) {
+        const cachedFile = this.hookFileCache.get(file);
+        if (cachedFile && nowMs - cachedFile.cachedAtMs <= HOOK_CACHE_FALLBACK_TTL_MS) {
+          rawSessions = cachedFile.sessions;
+        } else {
+          continue;
+        }
+      }
+
+      for (const sess of rawSessions) {
+        const normalized = normalizeSession(sess);
+        const prev = byConv.get(sess.conversationId);
+        if (!prev || (sess.updatedAtMs || 0) > (prev.updatedAtMs || 0)) {
+          byConv.set(sess.conversationId, normalized);
+        }
       }
     }
 
-    return Array.from(byConv.values());
+    const resolved = Array.from(byConv.values());
+    if (resolved.length > 0) {
+      this.lastGoodHookSessions = resolved.map((s) => ({ ...s }));
+    } else if (this.hookFileCache.size === 0) {
+      this.lastGoodHookSessions = [];
+    }
+
+    return resolved;
   }
 
   /**
@@ -786,7 +1022,9 @@ export class BrainWatcher {
           if (!fs.existsSync(jsonPath)) continue;
 
           try {
-            const data = JSON.parse(fs.readFileSync(jsonPath, "utf8")) as Record<string, unknown>;
+            const rawSidecar = readTextResilient(jsonPath);
+            if (!rawSidecar) continue;
+            const data = JSON.parse(rawSidecar) as Record<string, unknown>;
             const id = String(data.id ?? entry.name);
             if (seenSidecarIds.has(id)) continue;
 
@@ -912,7 +1150,8 @@ export class BrainWatcher {
         if (!mdPath) continue;
 
         try {
-          const raw = fs.readFileSync(mdPath, "utf8");
+          const raw = readTextResilient(mdPath);
+          if (raw === null) continue;
           const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
           const fallbackName = path.basename(mdPath, ".md");
           let name = fallbackName;
@@ -1174,6 +1413,7 @@ export class BrainWatcher {
         if (tailMatched) {
           parsed.status = "canceled";
           parsed.turnState = "canceled";
+          parsed.awaitingConfirmation = false;
           parsed.currentAction = "💥 Solicitud cancelada";
           parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
           for (const sub of parsed.invokedSubagents) {
@@ -1194,6 +1434,7 @@ export class BrainWatcher {
       ) {
         parsed.status = "canceled";
         parsed.turnState = "canceled";
+        parsed.awaitingConfirmation = false;
         parsed.currentAction = "💥 Solicitud cancelada";
         parsed.lastUpdatedAt = new Date(sib.mtimeMs).toISOString();
         for (const sub of parsed.invokedSubagents) {
@@ -1279,8 +1520,22 @@ export class BrainWatcher {
             size: stat.size,
             siblings,
           });
-        } catch {
-          // File locked briefly on Windows
+        } catch (err) {
+          // File locked briefly on Windows -> preserve cached transcript entry if present
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          const cached = this.cache.get(file.transcriptPath);
+          if ((code === "EBUSY" || code === "EPERM" || code === "EACCES") && cached) {
+            found.push({
+              conversationId: file.conversationId,
+              transcriptPath: file.transcriptPath,
+              chunkPaths: file.chunkPaths,
+              sourceApp: candidate.sourceApp,
+              mtimeMs: cached.mtimeMs,
+              transcriptMtimeMs: cached.mtimeMs,
+              size: cached.size,
+              siblings: [],
+            });
+          }
         }
       }
     }
@@ -1293,10 +1548,11 @@ export class BrainWatcher {
     for (const item of recent) {
       const matchingHook = hookById?.get(item.conversationId);
       const cached = this.cache.get(item.transcriptPath);
-      if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
+
+      const refreshCachedParsed = (cachedParsed: ParsedTranscript): ParsedTranscript => {
         const refreshed: ParsedTranscript = {
-          ...cached.parsed,
-          invokedSubagents: cached.parsed.invokedSubagents.map((s) => ({ ...s })),
+          ...cachedParsed,
+          invokedSubagents: cachedParsed.invokedSubagents.map((s) => ({ ...s })),
         };
         if (refreshed.status === "working") {
           this.applySiblingCancelCheck(refreshed, item, nowMs, matchingHook);
@@ -1308,6 +1564,7 @@ export class BrainWatcher {
         if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
           refreshed.status = "idle";
           refreshed.turnState = "idle";
+          refreshed.awaitingConfirmation = false;
           refreshed.currentAction = "En espera · último turno cancelado";
           for (const sub of refreshed.invokedSubagents) {
             if (sub.status === "canceled") sub.status = "idle";
@@ -1328,14 +1585,43 @@ export class BrainWatcher {
             }
           }
         }
-        parsedList.push(refreshed);
+
+        if (
+          refreshed.awaitingConfirmation &&
+          refreshed.turnDeliveredFinalReply &&
+          refreshed.activeTool !== "ask_question" &&
+          refreshed.activeTool !== "exit_plan_mode" &&
+          !/^(WAITING|WAITING_FOR_USER|WAITING_FOR_INPUT|PENDING_APPROVAL)$/.test(lastStep?.status ?? "") &&
+          nowMs - item.mtimeMs >= 45_000
+        ) {
+          refreshed.awaitingConfirmation = false;
+        }
+
+        return refreshed;
+      };
+
+      if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
+        parsedList.push(refreshCachedParsed(cached.parsed));
         continue;
       }
 
       try {
-        const rawText = item.chunkPaths
-          ? item.chunkPaths.map((cp) => fs.readFileSync(cp, "utf8")).join("\n")
-          : fs.readFileSync(item.transcriptPath, "utf8");
+        let rawText: string | null = null;
+        if (item.chunkPaths) {
+          const chunkTexts = item.chunkPaths.map((cp) => readTextResilient(cp));
+          if (chunkTexts.every((ct) => ct !== null)) {
+            rawText = chunkTexts.join("\n");
+          }
+        } else {
+          rawText = readTextResilient(item.transcriptPath);
+        }
+
+        if (rawText === null) {
+          if (cached?.parsed) {
+            parsedList.push(refreshCachedParsed(cached.parsed));
+          }
+          continue;
+        }
 
         const parsed = parseTranscriptContent(
           rawText,
@@ -1360,7 +1646,9 @@ export class BrainWatcher {
         this.applySiblingCancelCheck(parsed, item, nowMs, matchingHook);
         parsedList.push(parsed);
       } catch {
-        // Ignore transient read errors
+        if (cached?.parsed) {
+          parsedList.push(refreshCachedParsed(cached.parsed));
+        }
       }
     }
 
@@ -1467,6 +1755,7 @@ export class BrainWatcher {
           existing.status = "canceled";
           existing.turnState = "canceled";
           existing.activeTool = null;
+          existing.awaitingConfirmation = false;
           existing.currentAction = "💥 Solicitud cancelada";
           existing.lastUpdatedAt = new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString();
           if (hs.error) existing.errorMessage = hs.error;
@@ -1481,6 +1770,8 @@ export class BrainWatcher {
             existing.status = "working";
             existing.turnState = hs.activeTool ? "tool" : "thinking";
             existing.activeTool = hs.activeTool;
+            existing.awaitingConfirmation = Boolean(hs.awaitingConfirmation);
+            existing.isSwarm = Boolean(hs.isSwarm ?? hs.isSwarmTurn);
             existing.currentAction = hookAction;
             existing.errorMessage = hs.error;
             if (hookSubs.length > 0) {
@@ -1490,6 +1781,9 @@ export class BrainWatcher {
         } else if (transcriptAlreadyFinished) {
           // Existing transcript already finished with final text at/after the last hook update;
           // do not let stale hs.turnActive overwrite it with "💭 Procesando consulta..."
+          if (hs.awaitingConfirmation === true) {
+            existing.awaitingConfirmation = true;
+          }
         } else if (hookIsFresh || (hs.turnActive && hs.updatedAtMs > existing.mtimeMs)) {
           existing.status = hs.status;
           existing.turnState =
@@ -1508,6 +1802,18 @@ export class BrainWatcher {
               ? `En espera · último: ${existing.activeTool}`
               : "Tomando café · en espera";
           }
+          if (hs.status === "error") {
+            existing.awaitingConfirmation = false;
+          } else if (hs.awaitingConfirmation === true) {
+            existing.awaitingConfirmation = true;
+          } else if (hs.phase === "in_invocation" && hs.updatedAtMs > existing.mtimeMs) {
+            existing.awaitingConfirmation = false;
+          }
+          if ((hs.turnStartedAtMs || 0) > existing.mtimeMs + 1000 && hs.isSwarm === false) {
+            existing.isSwarm = false;
+          } else if (hs.isSwarm) {
+            existing.isSwarm = true;
+          }
           if (hs.error) existing.errorMessage = hs.error;
           if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
             existing.invokedSubagents = hookSubs;
@@ -1523,7 +1829,7 @@ export class BrainWatcher {
           title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesión ${hs.conversationId.slice(0, 8)}`,
           summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesión activa capturada por telemetría en vivo.",
           status: hs.status,
-          turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? "thinking" : "idle",
+          turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? (hs.activeTool ? "tool" : "thinking") : "idle",
           activeTool: hs.activeTool,
           currentAction: hookAction,
           recentTools: hs.activeTool ? [hs.activeTool] : [],
@@ -1533,28 +1839,65 @@ export class BrainWatcher {
           errorMessage: hs.error,
           stepsCount: 1,
           steps: [],
+          lastTurnSteps: [],
           hasHumanTurn: Boolean(hs.lastUserInput),
           lastUpdatedAt:
             hs.status === "canceled"
               ? new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString()
               : hs.updatedAt || nowIso,
           contentSample: hs.lastUserInput || "",
+          awaitingConfirmation: Boolean(hs.awaitingConfirmation) && hs.status !== "canceled" && hs.status !== "error",
+          thinkingSinceMs: null,
+          isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn),
         });
       }
     }
 
     const mergedTranscripts = Array.from(transcriptById.values());
 
+    // Update long-thinking start timer per conversation
+    for (const t of mergedTranscripts) {
+      if (t.turnState === "thinking") {
+        const hs = hookById.get(t.conversationId);
+        const hookSince =
+          typeof hs?.thinkingStartedAtMs === "number" && hs.thinkingStartedAtMs > 0
+            ? hs.thinkingStartedAtMs
+            : null;
+        let since = hookSince ?? this.thinkingStartByConv.get(t.conversationId) ?? null;
+        if (since === null) {
+          since = nowMs;
+        }
+        this.thinkingStartByConv.set(t.conversationId, since);
+        t.thinkingSinceMs = since;
+      } else {
+        this.thinkingStartByConv.delete(t.conversationId);
+        t.thinkingSinceMs = null;
+      }
+    }
+    for (const convId of this.thinkingStartByConv.keys()) {
+      if (!transcriptById.has(convId)) {
+        this.thinkingStartByConv.delete(convId);
+      }
+    }
+
     // 2. Discover real Automations (sidecars + active schedule tasks)
     const automations = this.discoverAutomations(preferences, mergedTranscripts, nowMs);
     const matchedAutoConvIds = new Set<string>();
 
-    // 3. Map child subagent metadata from parent transcripts
+    // 3. Map child subagent metadata from parent transcripts and inherit swarm flag
     const subagentHintsById = new Map<string, { parentId: string; ref: SubagentRef }>();
     for (const t of mergedTranscripts) {
       for (const sub of t.invokedSubagents) {
         if (sub.conversationId) {
           subagentHintsById.set(sub.conversationId, { parentId: t.conversationId, ref: sub });
+        }
+      }
+    }
+    for (const t of mergedTranscripts) {
+      if (!t.isSwarm) {
+        const hint = subagentHintsById.get(t.conversationId);
+        if (hint && transcriptById.get(hint.parentId)?.isSwarm) {
+          t.isSwarm = true;
         }
       }
     }
@@ -1583,6 +1926,9 @@ export class BrainWatcher {
         errorMessage: null,
         stepsCount: 0,
         isSubagent: desk.zone !== "principal",
+        awaitingConfirmation: false,
+        thinkingSinceMs: null,
+        isSwarm: false,
         characterStyle: desk.characterStyle,
       });
     }
@@ -1658,6 +2004,9 @@ export class BrainWatcher {
         errorMessage: matchingRun?.errorMessage ?? null,
         stepsCount: matchingRun?.stepsCount ?? 0,
         isSubagent: false,
+        awaitingConfirmation: Boolean(matchingRun?.awaitingConfirmation),
+        thinkingSinceMs: matchingRun?.thinkingSinceMs ?? null,
+        isSwarm: Boolean(matchingRun?.isSwarm),
         automationMeta: autoMeta,
         characterStyle: tempCharacterStyle(autoSeed + 2, DEFAULT_OFFICE_ROSTER[0].characterStyle),
       });
@@ -1700,6 +2049,9 @@ export class BrainWatcher {
           errorMessage: null,
           stepsCount: 0,
           isSubagent: true,
+          awaitingConfirmation: false,
+          thinkingSinceMs: null,
+          isSwarm: false,
           characterStyle: baseDesk.characterStyle,
         });
       }
@@ -1736,6 +2088,7 @@ export class BrainWatcher {
 
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
       const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
+      const parentTranscript = hint ? transcriptById.get(hint.parentId) : undefined;
 
       const baseAgent: OfficeAgent = {
         id: t.conversationId,
@@ -1758,6 +2111,9 @@ export class BrainWatcher {
         errorMessage: t.errorMessage,
         stepsCount: t.stepsCount,
         isSubagent: Boolean(hint) || !t.hasHumanTurn,
+        awaitingConfirmation: Boolean(t.awaitingConfirmation),
+        thinkingSinceMs: t.thinkingSinceMs ?? null,
+        isSwarm: Boolean(t.isSwarm || parentTranscript?.isSwarm),
         characterStyle: targetDesk.characterStyle,
       };
 
@@ -1846,6 +2202,9 @@ export class BrainWatcher {
             errorMessage: null,
             stepsCount: 1,
             isSubagent: true,
+            awaitingConfirmation: false,
+            thinkingSinceMs: null,
+            isSwarm: Boolean(parent.isSwarm),
             characterStyle: targetDesk.characterStyle,
           });
         } else if (sub.status === "working" || sub.status === "canceled") {
@@ -1888,6 +2247,9 @@ export class BrainWatcher {
             isSubagent: true,
             isTemporary: true,
             cloneIndex: nextNum,
+            awaitingConfirmation: false,
+            thinkingSinceMs: null,
+            isSwarm: Boolean(parent.isSwarm),
             characterStyle: tempCharacterStyle(tempVisitorSeed, targetDesk.characterStyle),
           });
         }
@@ -1972,11 +2334,15 @@ export class BrainWatcher {
     );
     const customNames = this.discoverCustomAgentDefinitions().map((d) => d.name);
     const mergedDefined = Array.from(new Set([...(parsed?.definedSubagents ?? []), ...customNames]));
+    const timelineSteps = parsed?.lastTurnSteps ?? parsed?.steps ?? [];
+    const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(timelineSteps);
 
     return {
       agent,
       transcriptPath: parsed?.transcriptPath ?? null,
       steps: parsed?.steps ?? [],
+      turnTimeline,
+      totalTurnDurationMs,
       definedSubagents: mergedDefined,
       invokedSubagents: parsed?.invokedSubagents ?? agent.subagents,
     };

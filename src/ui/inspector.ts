@@ -1,4 +1,4 @@
-import type { ConversationDetail, OfficeAgent } from "../server/types.js";
+import type { ConversationDetail, OfficeAgent, TurnPhaseItem } from "../server/types.js";
 import { ZONE_METADATA } from "../server/zone-classifier.js";
 
 function escapeHtml(value: string): string {
@@ -19,6 +19,77 @@ function formatTime(isoStr: string): string {
   } catch {
     return "";
   }
+}
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) {
+    const sec = ms / 1000;
+    return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+  }
+  const totalSec = Math.round(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function normalizePhaseKind(kind: TurnPhaseItem["kind"]): TurnPhaseItem["kind"] {
+  switch (kind) {
+    case "thinking":
+    case "tool":
+    case "subagent":
+    case "reply":
+    case "error":
+    case "canceled":
+      return kind;
+    default:
+      return "tool";
+  }
+}
+
+function renderTurnTimeline(phases: TurnPhaseItem[] | undefined, totalTurnDurationMs?: number): string {
+  const items = phases ?? [];
+  const sumDuration = items.reduce((acc, item) => acc + Math.max(0, item.durationMs), 0);
+  const totalMs = Math.max(totalTurnDurationMs ?? 0, sumDuration);
+
+  return `
+    <div class="inspector-section">
+      <div class="timeline-header">
+        <div class="section-label">⏱ Línea de Tiempo del Turno</div>
+        ${totalMs > 0 ? `<span class="timeline-total">Total ${formatDurationMs(totalMs)}</span>` : ""}
+      </div>
+      ${
+        items.length === 0
+          ? `<div class="info-box" style="color:var(--ao-muted);">Sin fases registradas en el turno actual.</div>`
+          : `<div class="timeline-list">
+              ${items
+                .map((item) => {
+                  const kind = normalizePhaseKind(item.kind);
+                  const dur = Math.max(0, item.durationMs);
+                  const pct =
+                    totalMs > 0 && dur > 0
+                      ? Math.min(100, Math.max(4, Math.round((dur / totalMs) * 100)))
+                      : 0;
+                  return `
+                  <div class="timeline-row">
+                    <div class="timeline-row-top">
+                      <span class="timeline-label-group">
+                        <span class="timeline-dot kind-${kind}" aria-hidden="true"></span>
+                        <span class="timeline-label">${escapeHtml(item.label)}</span>
+                      </span>
+                      <span class="timeline-duration">${formatDurationMs(dur)}</span>
+                    </div>
+                    <div class="timeline-bar-track" aria-hidden="true">
+                      <div class="timeline-bar-fill kind-${kind}" style="width:${pct}%;"></div>
+                    </div>
+                  </div>`;
+                })
+                .join("")}
+            </div>`
+      }
+    </div>
+  `;
 }
 
 function statusLabel(agent: OfficeAgent): string {
@@ -60,7 +131,7 @@ export function renderInspectorDrawer(options: {
 
   if (!detail) return "";
 
-  const { agent, steps, definedSubagents, invokedSubagents, transcriptPath } = detail;
+  const { agent, steps, definedSubagents, invokedSubagents, transcriptPath, turnTimeline, totalTurnDurationMs } = detail;
   const zone = ZONE_METADATA[agent.zone];
 
   return `
@@ -85,6 +156,16 @@ export function renderInspectorDrawer(options: {
           <span class="stat-chip" style="background: var(--ao-surface-alt); color: var(--ao-muted);">
             ${agent.stepsCount} pasos
           </span>
+          ${
+            agent.awaitingConfirmation
+              ? `<span class="stat-chip confirm-badge">👀 Esperando tu confirmación</span>`
+              : ""
+          }
+          ${
+            agent.isSwarm
+              ? `<span class="stat-chip swarm-badge">🔥 Swarm Activo</span>`
+              : ""
+          }
         </div>
 
         ${
@@ -139,6 +220,8 @@ export function renderInspectorDrawer(options: {
                </div>`
             : ""
         }
+
+        ${renderTurnTimeline(turnTimeline, totalTurnDurationMs)}
 
         ${
           invokedSubagents.length > 0 || definedSubagents.length > 0

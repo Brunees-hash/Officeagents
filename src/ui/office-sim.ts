@@ -1,27 +1,57 @@
-import type { AgentStatus, OfficeAgent, OfficeSnapshot, ZoneId } from "../server/types.js";
+import type {
+  AgentStatus,
+  DayPeriod,
+  OfficeAgent,
+  OfficeSkinId,
+  OfficeSnapshot,
+  SeasonalEventId,
+  SeasonalPhase,
+  TurnState,
+  WeatherCondition,
+  ZoneId,
+} from "../server/types.js";
 import {
   ANNEX_SLOTS,
   buildWalkGrid,
+  CLICKABLE_PROP_RECTS,
   createStaticOfficeCanvas,
   DESK_STATIONS,
+  drawDundieShelfOverlay,
   drawDynamicAutomationStation,
+  drawExplosionStreakSign,
+  drawSeasonalDecorations,
+  drawWindowWeatherAndLighting,
+  drawWingDynamicProps,
   findGridPath,
   OFFICE_POIS,
   TILE_SIZE,
   WORLD_H,
   WORLD_W,
   type AnnexSlot,
+  type ClickablePropId,
+  type ClickablePropRect,
   type Facing,
   type GridPoint,
 } from "./pixel-map.js";
 import {
   drawPixelCharacter,
   drawPixelReactionAndTag,
+  drawThinkingGearsOrBulb,
+  getDecoratorNpcAppearance,
   getPixelAppearance,
   type HeldItem,
   type PixelAppearance,
   type SpritePose,
 } from "./pixel-sprites.js";
+
+export interface PixelOfficeSimulationOptions {
+  isDark: boolean;
+  skin?: OfficeSkinId;
+  onSelectAgent: (agentId: string) => void;
+  onContextMenuAgent?: (agentId: string, clientX: number, clientY: number) => void;
+  onClickProp?: (propId: ClickablePropId) => void;
+  onSoundEvent?: (kind: "explosion" | "alert" | "complete") => void;
+}
 
 type ActorRoutine =
   | "at_desk_working"
@@ -38,13 +68,26 @@ type ActorRoutine =
   | "conference_meeting"
   | "error_panic"
   | "cancel_shocked"
+  | "walking_to_lunch_door"
+  | "waiting_at_lunch_door"
+  | "walking_extinguisher"
+  | "spraying_extinguisher"
   | "exiting_door";
+
+interface RescueTarget {
+  deskId: string;
+  monitorPx: { x: number; y: number };
+  targetTile: GridPoint;
+  spraying: boolean;
+  sprayTimer: number;
+}
 
 interface SimActor {
   id: string;
   deskId: string;
   agent: OfficeAgent;
   appearance: PixelAppearance;
+  assignedSeat: GridPoint;
   x: number;
   y: number;
   tx: number;
@@ -67,8 +110,60 @@ interface SimActor {
   overrideTimer: number;
   lastServerStatus: AgentStatus;
   lastServerAction: string;
+  lastTurnState: TurnState | undefined;
   lastCancelStamp: string;
   errandStep: number;
+  coffeeSlotIndex: number | null;
+  onLunchOutside: boolean;
+  walkingToLunchDoor: boolean;
+  lunchCohort: number;
+  lunchCooldownTimer: number;
+  workingStartedAtMs: number | null;
+  wasSwarmTurn: boolean;
+  bulbFlashTimer: number;
+  celebrateTimer: number;
+  rescueTarget: RescueTarget | null;
+}
+
+interface DecoratorNpc {
+  id: number;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  facing: Facing;
+  path: GridPoint[];
+  routineTimer: number;
+  reaction: string | null;
+  reactionTimer: number;
+  targetIdx: number;
+  exiting: boolean;
+  appearance: PixelAppearance;
+}
+
+interface TempRescuer {
+  id: string;
+  deskId: string;
+  monitorPx: { x: number; y: number };
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  facing: Facing;
+  path: GridPoint[];
+  spraying: boolean;
+  sprayTimer: number;
+  exiting: boolean;
+  reaction: string | null;
+  reactionTimer: number;
+  appearance: PixelAppearance;
+}
+
+interface PropReactionBubble {
+  x: number;
+  y: number;
+  text: string;
+  timer: number;
 }
 
 interface FloatingParticle {
@@ -86,9 +181,18 @@ interface FloatingParticle {
 interface DeskExplosion {
   deskId: string;
   monitorPx: { x: number; y: number };
+  seatTile: GridPoint;
   elapsed: number;
   duration: number;
+  extinguisherDispatched: boolean;
 }
+
+const COFFEE_QUEUE_SLOTS: GridPoint[] = [
+  { tx: 33, ty: 4, facing: "up" },
+  { tx: 32, ty: 4, facing: "up" },
+  { tx: 34, ty: 4, facing: "up" },
+  { tx: 31, ty: 5, facing: "up" },
+];
 
 const IDLE_DESTINATIONS: Array<{ poi: keyof typeof OFFICE_POIS; reaction: string; item: HeldItem }> = [
   { poi: "waterCoolerLeft", reaction: "💬 ¿Viste el deploy?", item: "coffee" },
@@ -111,6 +215,37 @@ const CONF_SEATS: Array<keyof typeof OFFICE_POIS> = [
   "confBot3",
 ];
 
+const CONF_OVERFLOW_POOL: GridPoint[] = [
+  OFFICE_POIS.confTop1,
+  OFFICE_POIS.confBot1,
+  OFFICE_POIS.confTop2,
+  OFFICE_POIS.confBot2,
+  OFFICE_POIS.confTop3,
+  OFFICE_POIS.confBot3,
+  OFFICE_POIS.confHead,
+];
+
+const LOUNGE_OVERFLOW_POOL: GridPoint[] = [
+  OFFICE_POIS.sofa,
+  OFFICE_POIS.breakTableA,
+  OFFICE_POIS.breakTableB,
+  OFFICE_POIS.breakTableC,
+  OFFICE_POIS.receptionFront,
+  OFFICE_POIS.hallwayChatA,
+  OFFICE_POIS.hallwayChatB,
+];
+
+const DECORATOR_SPOTS: GridPoint[] = [
+  OFFICE_POIS.receptionFront,
+  { tx: 3, ty: 3, facing: "up" },
+  { tx: 12, ty: 3, facing: "up" },
+  OFFICE_POIS.confHead,
+  { tx: 2, ty: 11, facing: "left" },
+  { tx: 24, ty: 11, facing: "right" },
+  { tx: 14, ty: 22, facing: "left" },
+  { tx: 23, ty: 22, facing: "right" },
+];
+
 // Hysteresis window (seconds) before a finished agent gets up to grab coffee
 const IDLE_COFFEE_HYSTERESIS_SEC = 7.0;
 
@@ -121,6 +256,10 @@ function tileCenterPx(tx: number, ty: number): { x: number; y: number } {
   };
 }
 
+function seatKey(pt: { tx: number; ty: number }): string {
+  return `${pt.tx},${pt.ty}`;
+}
+
 export class PixelOfficeSimulation {
   private static readonly MAX_PARTICLES = 120;
 
@@ -129,19 +268,53 @@ export class PixelOfficeSimulation {
   private readonly walkGrid: boolean[][];
   private bgCanvas: HTMLCanvasElement;
   private isDark = false;
+  private skin: OfficeSkinId = "scranton";
 
   private readonly actors = new Map<string, SimActor>();
   private readonly deskExplosions = new Map<string, DeskExplosion>();
   private particles: FloatingParticle[] = [];
+  private decoratorNpcs: DecoratorNpc[] = [];
+  private tempRescuers: TempRescuer[] = [];
+  private propReactions: PropReactionBubble[] = [];
 
   private selectedAgentId: string | null = null;
   private hoveredAgentId: string | null = null;
   private activeZoneFilter: ZoneId | "all" = "all";
   private onSelectAgent: (agentId: string) => void;
+  private onContextMenuAgent?: (agentId: string, clientX: number, clientY: number) => void;
+  private onClickProp?: (propId: ClickablePropId) => void;
+  private onSoundEvent?: (kind: "explosion" | "alert" | "complete") => void;
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
   private elapsedSec = 0;
+
+  // Environment, seasonal & dynamic prop states synced from snapshot
+  private weatherCondition: WeatherCondition = "clear";
+  private dayPeriod: DayPeriod = "morning";
+  private seasonalEventId: SeasonalEventId = "none";
+  private seasonalPhase: SeasonalPhase = "none";
+  private isCasualFriday = false;
+  private isBoliviaLunchHour = false;
+  private daysWithoutExplosion = 0;
+  private lastStatsExplosions: number | null = null;
+  private explosionFlashTimer = 0;
+  private unlockedDundiesCount = 0;
+
+  // Wing dynamic props & Easter egg state
+  private odooFolders = 0;
+  private odooStampTimer = 0;
+  private creativeArtworkIndex = 0;
+  private bloomedPlants: Record<string, number> = {};
+  private jelloDeskId: string | null = null;
+
+  // Sound debouncing timestamps (performance.now())
+  private lastExplosionSoundMs = -10_000;
+  private lastAlertSoundMs = -10_000;
+  private lastCompleteSoundMs = -10_000;
+
+  // Lunch check cadence timer
+  private lunchEvalTimer = 0;
 
   // Conference TV bouncing DVD logo state!
   private dvdX = 21 * 16 + 8;
@@ -150,9 +323,13 @@ export class PixelOfficeSimulation {
   private dvdVy = 6;
   private dvdColor = "#38bdf8";
 
-  constructor(options: { isDark: boolean; onSelectAgent: (agentId: string) => void }) {
+  constructor(options: PixelOfficeSimulationOptions) {
     this.isDark = options.isDark;
+    this.skin = options.skin ?? "scranton";
     this.onSelectAgent = options.onSelectAgent;
+    this.onContextMenuAgent = options.onContextMenuAgent;
+    this.onClickProp = options.onClickProp;
+    this.onSoundEvent = options.onSoundEvent;
 
     this.canvas = document.createElement("canvas");
     this.canvas.width = WORLD_W;
@@ -165,7 +342,7 @@ export class PixelOfficeSimulation {
     this.ctx.imageSmoothingEnabled = false;
 
     this.walkGrid = buildWalkGrid();
-    this.bgCanvas = createStaticOfficeCanvas(this.isDark);
+    this.bgCanvas = createStaticOfficeCanvas(this.isDark, this.skin);
 
     this.bindPointerEvents();
   }
@@ -194,7 +371,23 @@ export class PixelOfficeSimulation {
   public setTheme(isDark: boolean): void {
     if (this.isDark === isDark) return;
     this.isDark = isDark;
-    this.bgCanvas = createStaticOfficeCanvas(isDark);
+    this.bgCanvas = createStaticOfficeCanvas(this.isDark, this.skin);
+  }
+
+  public setSkin(skin: OfficeSkinId): void {
+    if (this.skin === skin) return;
+    this.skin = skin;
+    this.bgCanvas = createStaticOfficeCanvas(this.isDark, this.skin);
+  }
+
+  public isAgentOnLunch(agentId: string): boolean {
+    for (const actor of this.actors.values()) {
+      if (actor.exiting) continue;
+      if (actor.id === agentId || actor.deskId === agentId || actor.agent.conversationId === agentId) {
+        return actor.onLunchOutside;
+      }
+    }
+    return false;
   }
 
   public setSelectionAndFilter(selectedAgentId: string | null, zoneFilter: ZoneId | "all"): void {
@@ -202,37 +395,100 @@ export class PixelOfficeSimulation {
     this.activeZoneFilter = zoneFilter;
   }
 
-  private getDeskSeat(agent: OfficeAgent, indexHint: number, annexSlotIndex: number | null): GridPoint {
-    if (agent.zone === "automatizaciones" && annexSlotIndex !== null) {
-      const slot = ANNEX_SLOTS[annexSlotIndex % ANNEX_SLOTS.length];
-      return slot.seat;
+  private getSeatCandidates(agent: OfficeAgent, indexHint: number, annexSlotIndex: number | null): GridPoint[] {
+    const candidates: GridPoint[] = [];
+
+    if (agent.zone === "automatizaciones") {
+      if (annexSlotIndex !== null) {
+        for (let i = 0; i < ANNEX_SLOTS.length; i++) {
+          candidates.push(ANNEX_SLOTS[(annexSlotIndex + i) % ANNEX_SLOTS.length].seat);
+        }
+      } else {
+        for (const s of ANNEX_SLOTS) {
+          candidates.push(s.seat);
+        }
+      }
     }
 
     const direct = DESK_STATIONS[agent.deskId];
-    if (direct) return direct.seat;
-
-    // Generic temporary auxiliary agents (research, self, etc.) sit in Sala de Juntas!
-    if (agent.isTemporary && agent.zone === "principal") {
-      const confPool = [
-        OFFICE_POIS.confTop1,
-        OFFICE_POIS.confBot1,
-        OFFICE_POIS.confTop2,
-        OFFICE_POIS.confBot2,
-        OFFICE_POIS.confTop3,
-        OFFICE_POIS.confBot3,
-      ];
-      return confPool[indexHint % confPool.length];
+    if (direct) {
+      candidates.push(direct.seat);
     }
 
-    const fallbacks: Record<ZoneId, GridPoint[]> = {
-      principal: [OFFICE_POIS.confTop1, OFFICE_POIS.confBot1, OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight],
+    const wingPools: Record<ZoneId, GridPoint[]> = {
+      principal: agent.isTemporary
+        ? [...CONF_OVERFLOW_POOL, OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight, OFFICE_POIS.bullpenSupervisor]
+        : [OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight, OFFICE_POIS.bullpenSupervisor],
       cisco: [OFFICE_POIS.ciscoHotDesk1, OFFICE_POIS.ciscoHotDesk2, OFFICE_POIS.ciscoHotDesk3, OFFICE_POIS.ciscoRack],
       odoo: [OFFICE_POIS.odooHotDesk1, OFFICE_POIS.odooHotDesk2, OFFICE_POIS.odooHotDesk3, OFFICE_POIS.odooCabinets],
       creativo: [OFFICE_POIS.creativeHotDesk1, OFFICE_POIS.creativeEasel, OFFICE_POIS.creativePlotter],
       automatizaciones: ANNEX_SLOTS.map((s) => s.seat),
     };
-    const pool = fallbacks[agent.zone];
-    return pool[indexHint % pool.length];
+
+    const wingPool = wingPools[agent.zone];
+    if (wingPool.length > 0) {
+      const start = Math.abs(indexHint) % wingPool.length;
+      for (let i = 0; i < wingPool.length; i++) {
+        candidates.push(wingPool[(start + i) % wingPool.length]);
+      }
+    }
+
+    for (const c of CONF_OVERFLOW_POOL) {
+      candidates.push(c);
+    }
+    for (const c of LOUNGE_OVERFLOW_POOL) {
+      candidates.push(c);
+    }
+
+    return candidates;
+  }
+
+  private allocateUnoccupiedSeat(
+    agent: OfficeAgent,
+    indexHint: number,
+    annexSlotIndex: number | null,
+    occupiedSeats: Set<string>,
+    preferredExistingSeat?: GridPoint | null,
+  ): GridPoint {
+    // Primary station owners always claim their dedicated station if free
+    const direct = DESK_STATIONS[agent.deskId];
+    if (!agent.isTemporary && direct && !occupiedSeats.has(seatKey(direct.seat))) {
+      occupiedSeats.add(seatKey(direct.seat));
+      return direct.seat;
+    }
+
+    // Keep an existing actor's already-allocated overflow chair stable across snapshot polls
+    if (preferredExistingSeat && !occupiedSeats.has(seatKey(preferredExistingSeat))) {
+      occupiedSeats.add(seatKey(preferredExistingSeat));
+      return preferredExistingSeat;
+    }
+
+    const candidates = this.getSeatCandidates(agent, indexHint, annexSlotIndex);
+    for (const candidate of candidates) {
+      const key = seatKey(candidate);
+      if (!occupiedSeats.has(key)) {
+        occupiedSeats.add(key);
+        return candidate;
+      }
+    }
+
+    // Ultimate walkable bullpen tile fallback if >25 simultaneous overflow clones fill every seat
+    for (let ty = 10; ty <= 17; ty++) {
+      for (let tx = 11; tx <= 25; tx++) {
+        if (this.walkGrid[ty]?.[tx]) {
+          const pt: GridPoint = { tx, ty, facing: "down" };
+          const key = seatKey(pt);
+          if (!occupiedSeats.has(key)) {
+            occupiedSeats.add(key);
+            return pt;
+          }
+        }
+      }
+    }
+
+    const fallback = candidates[0] ?? OFFICE_POIS.confTop1;
+    occupiedSeats.add(seatKey(fallback));
+    return fallback;
   }
 
   private getMonitorPxForActor(actor: SimActor): { x: number; y: number } {
@@ -252,9 +508,41 @@ export class PixelOfficeSimulation {
     actor.speedPx = speed;
   }
 
+  private navigatePointEntity(
+    entity: { x: number; y: number; path: GridPoint[]; facing: Facing },
+    target: GridPoint,
+  ): void {
+    const curTx = Math.round((entity.x - TILE_SIZE / 2) / TILE_SIZE);
+    const curTy = Math.round((entity.y - (TILE_SIZE - 2)) / TILE_SIZE);
+    entity.path = findGridPath(this.walkGrid, curTx, curTy, target.tx, target.ty);
+  }
+
   private setReaction(actor: SimActor, text: string, duration = 3.2): void {
     actor.reaction = text;
     actor.reactionTimer = duration;
+  }
+
+  private addPropReaction(x: number, y: number, text: string, duration = 3.0): void {
+    this.propReactions.push({ x, y, text, timer: duration });
+    if (this.propReactions.length > 8) {
+      this.propReactions.shift();
+    }
+  }
+
+  private emitSound(kind: "explosion" | "alert" | "complete"): void {
+    if (!this.onSoundEvent) return;
+    const nowMs = performance.now();
+    if (kind === "explosion") {
+      if (nowMs - this.lastExplosionSoundMs < 350) return;
+      this.lastExplosionSoundMs = nowMs;
+    } else if (kind === "alert") {
+      if (nowMs - this.lastAlertSoundMs < 350) return;
+      this.lastAlertSoundMs = nowMs;
+    } else {
+      if (nowMs - this.lastCompleteSoundMs < 450) return;
+      this.lastCompleteSoundMs = nowMs;
+    }
+    this.onSoundEvent(kind);
   }
 
   private pushParticle(particle: FloatingParticle): void {
@@ -265,18 +553,65 @@ export class PixelOfficeSimulation {
   }
 
   public syncSnapshot(snapshot: OfficeSnapshot): void {
+    this.weatherCondition = snapshot.weather?.condition ?? "clear";
+    this.dayPeriod = snapshot.seasonal?.dayPeriod ?? "morning";
+    this.seasonalEventId = snapshot.seasonal?.eventId ?? "none";
+    this.seasonalPhase = snapshot.seasonal?.phase ?? "none";
+    this.isCasualFriday = Boolean(snapshot.seasonal?.isCasualFriday);
+
+    const prevLunch = this.isBoliviaLunchHour;
+    this.isBoliviaLunchHour = Boolean(snapshot.seasonal?.isBoliviaLunchHour);
+
+    if (snapshot.stats) {
+      const prevExplosions = this.lastStatsExplosions;
+      this.daysWithoutExplosion = snapshot.stats.daysWithoutExplosion;
+      if (prevExplosions !== null && snapshot.stats.totalExplosions > prevExplosions) {
+        this.explosionFlashTimer = 3.8;
+      }
+      this.lastStatsExplosions = snapshot.stats.totalExplosions;
+      this.unlockedDundiesCount = snapshot.stats.dundies.filter((d) => d.unlocked).length;
+    }
+
+    this.syncDecoratorNpcs();
+
     const seenKeys = new Set<string>();
+    const allEntities = [...snapshot.agents, ...(snapshot.automations ?? [])];
+    const annexSlotByKey = new Map<string, number | null>();
     let nextAnnexSlot = 0;
 
-    const allEntities = [...snapshot.agents, ...(snapshot.automations ?? [])];
+    allEntities.forEach((agent) => {
+      const actorKey = agent.deskId || agent.id;
+      seenKeys.add(actorKey);
+      const annexSlotIndex =
+        agent.zone === "automatizaciones" ? nextAnnexSlot++ % ANNEX_SLOTS.length : null;
+      annexSlotByKey.set(actorKey, annexSlotIndex);
+    });
+
+    // Two-pass seat allocation so primary desk owners reserve their desks before overflow clones pick hot-desks
+    const occupiedSeats = new Set<string>();
+    const allocatedSeats = new Map<string, GridPoint>();
+    for (let pass = 0; pass < 2; pass++) {
+      allEntities.forEach((agent, idx) => {
+        const isTemp = Boolean(agent.isTemporary);
+        if ((pass === 0 && isTemp) || (pass === 1 && !isTemp)) return;
+        const actorKey = agent.deskId || agent.id;
+        const existing = this.actors.get(actorKey);
+        const annexSlotIndex = annexSlotByKey.get(actorKey) ?? null;
+        const seat = this.allocateUnoccupiedSeat(
+          agent,
+          idx,
+          annexSlotIndex,
+          occupiedSeats,
+          existing?.assignedSeat,
+        );
+        allocatedSeats.set(actorKey, seat);
+      });
+    }
 
     allEntities.forEach((agent, idx) => {
       const actorKey = agent.deskId || agent.id;
-      seenKeys.add(actorKey);
-
-      const annexSlotIndex =
-        agent.zone === "automatizaciones" ? nextAnnexSlot++ % ANNEX_SLOTS.length : null;
-      const seat = this.getDeskSeat(agent, idx, annexSlotIndex);
+      const annexSlotIndex = annexSlotByKey.get(actorKey) ?? null;
+      const seat = allocatedSeats.get(actorKey) ?? OFFICE_POIS.confTop1;
       const cancelStamp = `${agent.conversationId ?? ""}:${agent.lastUpdatedAt ?? ""}`;
       let actor = this.actors.get(actorKey);
 
@@ -305,7 +640,8 @@ export class PixelOfficeSimulation {
           id: agent.id,
           deskId: agent.deskId,
           agent,
-          appearance: getPixelAppearance(agent.deskId, agent.characterStyle),
+          appearance: getPixelAppearance(agent.deskId, agent.characterStyle, this.isCasualFriday),
+          assignedSeat: seat,
           x: pos.x,
           y: pos.y,
           tx: spawnTile.tx,
@@ -357,10 +693,25 @@ export class PixelOfficeSimulation {
           overrideTimer: 0,
           lastServerStatus: agent.status,
           lastServerAction: agent.currentAction,
+          lastTurnState: agent.turnState,
           lastCancelStamp: "",
           errandStep: 0,
+          coffeeSlotIndex: null,
+          onLunchOutside: false,
+          walkingToLunchDoor: false,
+          lunchCohort: 0,
+          lunchCooldownTimer: 0,
+          workingStartedAtMs: agent.status === "working" ? Date.now() : null,
+          wasSwarmTurn: agent.status === "working" && Boolean(agent.isSwarm),
+          bulbFlashTimer: 0,
+          celebrateTimer: 0,
+          rescueTarget: null,
         };
         this.actors.set(actorKey, actor);
+
+        if (agent.zone === "odoo" && agent.status === "working") {
+          this.odooFolders = Math.max(1, Math.min(4, this.odooFolders + 1));
+        }
 
         if (agent.status === "canceled") {
           actor.lastCancelStamp = cancelStamp;
@@ -379,15 +730,55 @@ export class PixelOfficeSimulation {
         actor.exitFade = 1;
       }
 
+      const wasAwaitingConfirmation = Boolean(actor.agent.awaitingConfirmation);
       actor.id = agent.id;
       actor.agent = agent;
       actor.annexSlotIndex = annexSlotIndex;
-      actor.appearance = getPixelAppearance(agent.deskId, agent.characterStyle);
+      actor.assignedSeat = seat;
+      actor.appearance = getPixelAppearance(agent.deskId, agent.characterStyle, this.isCasualFriday);
 
       const prevStatus = actor.lastServerStatus;
       const prevAction = actor.lastServerAction;
+      const prevTurnState = actor.lastTurnState;
       actor.lastServerStatus = agent.status;
       actor.lastServerAction = agent.currentAction;
+      actor.lastTurnState = agent.turnState;
+
+      // Track working start timestamp, swarm flag, and lightbulb flash across turns
+      if (agent.status === "working") {
+        if (prevStatus !== "working") {
+          actor.workingStartedAtMs = Date.now();
+          actor.wasSwarmTurn = Boolean(agent.isSwarm);
+        } else if (agent.isSwarm) {
+          actor.wasSwarmTurn = true;
+        }
+        if (actor.deskId === this.jelloDeskId) {
+          this.jelloDeskId = null;
+        }
+      } else if (agent.status === "canceled" || agent.status === "error") {
+        actor.workingStartedAtMs = null;
+        actor.wasSwarmTurn = false;
+      }
+
+      if (
+        prevTurnState === "thinking" &&
+        agent.turnState !== "thinking" &&
+        agent.turnState !== "canceled" &&
+        agent.turnState !== "error" &&
+        agent.status !== "canceled" &&
+        agent.status !== "error"
+      ) {
+        actor.bulbFlashTimer = 2.0;
+      }
+
+      if (
+        !wasAwaitingConfirmation &&
+        agent.awaitingConfirmation &&
+        agent.status !== "error" &&
+        agent.status !== "canceled"
+      ) {
+        this.setReaction(actor, "👀 ¿Aprobamos?", 3.8);
+      }
 
       if (agent.status === "canceled" || agent.status === "error") {
         actor.overrideTimer = 0;
@@ -396,6 +787,18 @@ export class PixelOfficeSimulation {
       }
 
       if (actor.overrideTimer > 0) return;
+
+      // Express return if an agent on Bolivia lunch break receives work, error, or cancel!
+      if (
+        (actor.onLunchOutside || actor.walkingToLunchDoor) &&
+        (agent.status === "working" || agent.status === "error" || agent.status === "canceled")
+      ) {
+        this.triggerExpressLunchReturn(actor, seat, agent.status);
+        if (agent.status === "canceled") {
+          actor.lastCancelStamp = cancelStamp;
+        }
+        return;
+      }
 
       if (
         agent.status === "canceled" &&
@@ -410,6 +813,11 @@ export class PixelOfficeSimulation {
         this.sendActorToError(actor);
       } else if (agent.status === "working" && prevStatus !== "working") {
         actor.idleConfirmTimer = 0;
+        actor.rescueTarget = null;
+        actor.coffeeSlotIndex = null;
+        if (agent.zone === "odoo") {
+          this.odooFolders = Math.max(1, Math.min(4, this.odooFolders + 1));
+        }
         this.dispatchTaskMovement(actor, seat, agent.isSubagent);
       } else if (agent.status === "working") {
         actor.idleConfirmTimer = 0;
@@ -417,15 +825,39 @@ export class PixelOfficeSimulation {
           this.setReaction(actor, agent.turnState === "thinking" ? "💭 Analizando..." : `⚡ ${agent.activeTool || "Ejecutando"}`, 2.4);
         }
       } else if (agent.status === "idle" && prevStatus === "working") {
-        // DO NOT run for coffee immediately! Start hysteresis countdown at the desk first.
-        actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
-        this.setReaction(actor, "⏳ Confirmando cierre...", 2.8);
+        const workedMs = actor.workingStartedAtMs ? Date.now() - actor.workingStartedAtMs : 0;
+        const isSwarmCompletion = Boolean(agent.isSwarm || actor.wasSwarmTurn);
+        actor.workingStartedAtMs = null;
+        actor.wasSwarmTurn = false;
+
+        if (agent.zone === "odoo") {
+          this.odooFolders = (this.odooFolders % 4) + 1;
+          this.odooStampTimer = 4.0;
+        } else if (agent.zone === "creativo") {
+          this.creativeArtworkIndex = (this.creativeArtworkIndex + 1) % 4;
+        }
+
+        if (isSwarmCompletion) {
+          this.triggerSwarmCelebration(actor);
+          actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
+        } else {
+          if (workedMs >= 10_000) {
+            this.emitSound("complete");
+          }
+          // DO NOT run for coffee immediately! Start hysteresis countdown at the desk first.
+          actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
+          this.setReaction(actor, "⏳ Confirmando cierre...", 2.8);
+        }
       }
     });
 
     // Complete exit walk all the way to mainEntranceDoor (no premature 4.2s timeout!)
     for (const [key, actor] of this.actors.entries()) {
       if (!seenKeys.has(key)) {
+        if (actor.onLunchOutside) {
+          this.actors.delete(key);
+          continue;
+        }
         if (actor.exiting) continue;
 
         if (actor.agent.isTemporary) {
@@ -433,6 +865,8 @@ export class PixelOfficeSimulation {
           actor.exitFade = 1;
           actor.routine = "exiting_door";
           actor.heldItem = "none";
+          actor.rescueTarget = null;
+          actor.walkingToLunchDoor = false;
           actor.routineTimer = 24; // Safety cap only if blocked, normal deletion happens on arrival!
           this.setReaction(actor, "👋 ¡Misión cumplida!", 4.5);
           this.navigateActorTo(actor, OFFICE_POIS.mainEntranceDoor, 70);
@@ -441,10 +875,222 @@ export class PixelOfficeSimulation {
         }
       }
     }
+
+    if (prevLunch && !this.isBoliviaLunchHour) {
+      this.returnLunchAgentsPeacefully();
+    } else if (this.isBoliviaLunchHour) {
+      this.evaluateBoliviaLunchBreak();
+    }
+  }
+
+  private syncDecoratorNpcs(): void {
+    const isDecorating = this.seasonalPhase === "decorating";
+    if (isDecorating) {
+      for (const npc of this.decoratorNpcs) {
+        if (npc.exiting) {
+          npc.exiting = false;
+          const target = DECORATOR_SPOTS[npc.targetIdx % DECORATOR_SPOTS.length];
+          this.navigatePointEntity(npc, target);
+        }
+      }
+      for (const id of [0, 1] as const) {
+        if (!this.decoratorNpcs.some((n) => n.id === id)) {
+          const spawn = OFFICE_POIS.mainEntranceDoor;
+          const pos = tileCenterPx(spawn.tx, spawn.ty);
+          const startTargetIdx = id === 0 ? 0 : 3;
+          const npc: DecoratorNpc = {
+            id,
+            x: pos.x,
+            y: pos.y,
+            tx: spawn.tx,
+            ty: spawn.ty,
+            facing: "right",
+            path: [],
+            routineTimer: 1.5,
+            reaction: this.pickDecoratorMessage(id),
+            reactionTimer: 3.8,
+            targetIdx: startTargetIdx,
+            exiting: false,
+            appearance: getDecoratorNpcAppearance(id),
+          };
+          this.navigatePointEntity(npc, DECORATOR_SPOTS[startTargetIdx]);
+          this.decoratorNpcs.push(npc);
+        }
+      }
+    } else {
+      for (const npc of this.decoratorNpcs) {
+        if (!npc.exiting) {
+          npc.exiting = true;
+          npc.reaction = "👋 ¡Ofi decorada!";
+          npc.reactionTimer = 3.2;
+          this.navigatePointEntity(npc, OFFICE_POIS.mainEntranceDoor);
+        }
+      }
+    }
+  }
+
+  private pickDecoratorMessage(stepHint: number): string {
+    if (this.seasonalEventId === "navidad") {
+      const msgs = ["🎄 ¡Más luces aquí!", "📦 Acomodando la ofi...", "✨ ¡Colgando guirnaldas!"];
+      return msgs[stepHint % msgs.length];
+    }
+    if (this.seasonalEventId === "santa_cruz_24sep") {
+      const msgs = [
+        "🌺 ¡Alistando tajibo pa' Santa Cruz!",
+        "🎋 Colgando cintas cambas",
+        "📦 Acomodando la ofi...",
+      ];
+      return msgs[stepHint % msgs.length];
+    }
+    const msgs = [
+      "🌺 ¡Alistando tajibo pa' Santa Cruz!",
+      "🎋 Colgando cintas cambas",
+      "🎄 ¡Más luces aquí!",
+      "📦 Acomodando la ofi...",
+    ];
+    return msgs[stepHint % msgs.length];
+  }
+
+  private evaluateBoliviaLunchBreak(): void {
+    if (!this.isBoliviaLunchHour) return;
+
+    const mainActors = Array.from(this.actors.values()).filter(
+      (a) => !a.exiting && a.agent.zone !== "automatizaciones",
+    );
+    const outOrLeaving = mainActors.filter((a) => a.onLunchOutside || a.walkingToLunchDoor);
+    const insideCount = mainActors.length - outOrLeaving.length;
+
+    if (outOrLeaving.length >= 3 || insideCount <= 2) return;
+
+    const eligible = mainActors
+      .filter(
+        (a) =>
+          !a.onLunchOutside &&
+          !a.walkingToLunchDoor &&
+          a.deskId !== "desk-principal-boss" &&
+          this.effectiveStatus(a) === "idle" &&
+          a.idleConfirmTimer <= 0 &&
+          a.overrideTimer <= 0 &&
+          a.lunchCooldownTimer <= 0 &&
+          !a.rescueTarget &&
+          !this.deskExplosions.has(a.deskId),
+      )
+      .sort((a, b) => a.lunchCohort - b.lunchCohort);
+
+    let slotsLeft = 3 - outOrLeaving.length;
+    let remainingInside = insideCount;
+
+    for (const actor of eligible) {
+      if (slotsLeft <= 0 || remainingInside <= 2) break;
+      actor.walkingToLunchDoor = true;
+      actor.lunchCohort += 1;
+      actor.coffeeSlotIndex = null;
+      actor.heldItem = "none";
+      actor.routine = "walking_to_lunch_door";
+      this.setReaction(actor, "🍽️ ¡Hora de almuerzo! (vuelvo 14:00)", 4.6);
+      this.navigateActorTo(actor, OFFICE_POIS.mainEntranceDoor, 54);
+      slotsLeft--;
+      remainingInside--;
+    }
+  }
+
+  private triggerExpressLunchReturn(actor: SimActor, seat: GridPoint, nextStatus: AgentStatus): void {
+    if (actor.onLunchOutside) {
+      const doorPos = tileCenterPx(OFFICE_POIS.mainEntranceDoor.tx, OFFICE_POIS.mainEntranceDoor.ty);
+      actor.x = doorPos.x;
+      actor.y = doorPos.y;
+      actor.tx = OFFICE_POIS.mainEntranceDoor.tx;
+      actor.ty = OFFICE_POIS.mainEntranceDoor.ty;
+    }
+    actor.onLunchOutside = false;
+    actor.walkingToLunchDoor = false;
+    actor.lunchCooldownTimer = 18;
+    actor.idleConfirmTimer = 0;
+    actor.rescueTarget = null;
+    actor.coffeeSlotIndex = null;
+
+    if (nextStatus === "canceled") {
+      this.triggerComputerExplosion(actor);
+      return;
+    }
+
+    if (nextStatus === "error") {
+      this.sendActorToError(actor, 110);
+      this.setReaction(actor, "🏃 ¡Volví rápido del almuerzo!", 3.8);
+      return;
+    }
+
+    actor.routine = "walking_to_desk_task";
+    actor.heldItem = "folder";
+    this.setReaction(actor, "🏃 ¡Volví rápido del almuerzo!", 3.8);
+    this.navigateActorTo(actor, seat, 110);
+    if (actor.path.length === 0) {
+      actor.routine = "at_desk_working";
+      actor.heldItem = "none";
+      actor.facing = seat.facing ?? "down";
+      actor.routineTimer = 7 + Math.random() * 6;
+    }
+  }
+
+  private returnLunchAgentsPeacefully(): void {
+    for (const actor of this.actors.values()) {
+      if (actor.exiting) continue;
+      if (actor.onLunchOutside) {
+        const doorPos = tileCenterPx(OFFICE_POIS.mainEntranceDoor.tx, OFFICE_POIS.mainEntranceDoor.ty);
+        actor.onLunchOutside = false;
+        actor.walkingToLunchDoor = false;
+        actor.x = doorPos.x;
+        actor.y = doorPos.y;
+        actor.tx = OFFICE_POIS.mainEntranceDoor.tx;
+        actor.ty = OFFICE_POIS.mainEntranceDoor.ty;
+        actor.routine = "walking_to_desk_task";
+        actor.heldItem = "none";
+        this.setReaction(actor, "😋 ¡Qué rico almuerzo!", 4.2);
+        this.navigateActorTo(actor, actor.assignedSeat, 52);
+      } else if (actor.walkingToLunchDoor) {
+        actor.walkingToLunchDoor = false;
+        actor.routine = "walking_to_desk_task";
+        actor.heldItem = "none";
+        this.setReaction(actor, "😋 ¡Qué rico almuerzo!", 3.8);
+        this.navigateActorTo(actor, actor.assignedSeat, 52);
+      }
+    }
+  }
+
+  private triggerSwarmCelebration(actor: SimActor): void {
+    actor.celebrateTimer = 3.2;
+    this.setReaction(actor, "🎉 ¡Swarm listo!", 3.2);
+    this.emitSound("complete");
+
+    const confettiColors = ["#facc15", "#38bdf8", "#f43f5e", "#4ade80", "#c084fc"];
+    for (let i = 0; i < 22; i++) {
+      const angle = (Math.PI * 2 * i) / 22 + (Math.random() - 0.5) * 0.3;
+      const spd = 16 + Math.random() * 34;
+      const life = 0.8 + Math.random() * 0.7;
+      this.pushParticle({
+        x: actor.x,
+        y: actor.y - 14,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd - 20,
+        gravity: 44,
+        life,
+        maxLife: life,
+        color: confettiColors[i % confettiColors.length],
+        size: 2,
+      });
+    }
+
+    for (const other of this.actors.values()) {
+      if (other === actor || other.exiting || other.onLunchOutside) continue;
+      if (Math.hypot(other.x - actor.x, other.y - actor.y) < 96 && this.effectiveStatus(other) === "idle") {
+        this.setReaction(other, "👏 ¡Brillante!", 2.8);
+      }
+    }
   }
 
   private dispatchTaskMovement(actor: SimActor, seat: GridPoint, briefWithBoss: boolean): void {
     actor.heldItem = "folder";
+    actor.coffeeSlotIndex = null;
     if (actor.agent.zone === "automatizaciones") {
       actor.routine = "walking_to_desk_task";
       this.setReaction(actor, "⏰ ¡Hora del cron!", 3.2);
@@ -477,28 +1123,60 @@ export class PixelOfficeSimulation {
     }
   }
 
-  private startCoffeeRun(actor: SimActor): void {
-    actor.routine = "walking_to_coffee";
-    actor.heldItem = "none";
-    this.navigateActorTo(actor, OFFICE_POIS.coffeeMaker, 52);
+  private getAvailableCoffeeSlot(actor: SimActor): { idx: number; point: GridPoint } {
+    const claimedCounts = [0, 0, 0, 0];
+    for (const other of this.actors.values()) {
+      if (other === actor || other.exiting || other.onLunchOutside) continue;
+      if (
+        (other.routine === "walking_to_coffee" || other.routine === "brewing_coffee") &&
+        other.coffeeSlotIndex !== null
+      ) {
+        claimedCounts[other.coffeeSlotIndex % COFFEE_QUEUE_SLOTS.length]++;
+      }
+    }
+    let bestIdx = 0;
+    for (let i = 1; i < COFFEE_QUEUE_SLOTS.length; i++) {
+      if (claimedCounts[i] < claimedCounts[bestIdx]) {
+        bestIdx = i;
+      }
+    }
+    return { idx: bestIdx, point: COFFEE_QUEUE_SLOTS[bestIdx] };
   }
 
-  private sendActorToError(actor: SimActor): void {
-    const seat = this.getDeskSeat(actor.agent, 0, actor.annexSlotIndex);
+  private startCoffeeRun(actor: SimActor): void {
+    const slot = this.getAvailableCoffeeSlot(actor);
+    actor.coffeeSlotIndex = slot.idx;
+    actor.routine = "walking_to_coffee";
+    actor.heldItem = "none";
+    this.navigateActorTo(actor, slot.point, 52);
+  }
+
+  private sendActorToError(actor: SimActor, speed = 82): void {
+    const seat = actor.assignedSeat;
     actor.routine = "error_panic";
     actor.heldItem = "none";
+    actor.rescueTarget = null;
+    actor.coffeeSlotIndex = null;
+    actor.celebrateTimer = 0;
     actor.routineTimer = 8;
+    this.emitSound("alert");
     this.setReaction(actor, "🚨 ¡ALERTA CRÍTICA!", 4.5);
-    this.navigateActorTo(actor, seat, 82);
+    this.navigateActorTo(actor, seat, speed);
   }
 
   /**
    * Exploding computer sequence when the user cancels a running request (USER_CANCELED).
    */
   public triggerComputerExplosion(actor: SimActor): void {
-    const seat = this.getDeskSeat(actor.agent, 0, actor.annexSlotIndex);
+    const isFresh = !this.deskExplosions.has(actor.deskId);
+    const seat = actor.assignedSeat;
     const seatPx = tileCenterPx(seat.tx, seat.ty);
     // Snap/step back to desk to witness their monitor blow up!
+    actor.onLunchOutside = false;
+    actor.walkingToLunchDoor = false;
+    actor.rescueTarget = null;
+    actor.coffeeSlotIndex = null;
+    actor.celebrateTimer = 0;
     actor.x = seatPx.x;
     actor.y = seatPx.y + 4; // Jump back 4px in shock!
     actor.tx = seat.tx;
@@ -506,17 +1184,26 @@ export class PixelOfficeSimulation {
     actor.path = [];
     actor.facing = seat.facing ?? "down";
     actor.routine = "cancel_shocked";
-    actor.routineTimer = 7.2;
+    actor.routineTimer = 8.8;
     actor.idleConfirmTimer = 0;
     actor.heldItem = "none";
+    if (this.jelloDeskId === actor.deskId) {
+      this.jelloDeskId = null;
+    }
     this.setReaction(actor, "💥 ¡CANCELADO! 🔥", 6.0);
+    if (isFresh) {
+      this.emitSound("explosion");
+    }
+    this.explosionFlashTimer = 3.8;
 
     const monitorPx = this.getMonitorPxForActor(actor);
     this.deskExplosions.set(actor.deskId, {
       deskId: actor.deskId,
       monitorPx,
+      seatTile: seat,
       elapsed: 0,
-      duration: 7.5,
+      duration: 9.5,
+      extinguisherDispatched: false,
     });
 
     // Stage 1 initial burst: 40 bright sparks & flying dark keycaps!
@@ -544,7 +1231,7 @@ export class PixelOfficeSimulation {
 
     // Nearby coworkers react in shock!
     for (const other of this.actors.values()) {
-      if (other === actor || other.exiting) continue;
+      if (other === actor || other.exiting || other.onLunchOutside) continue;
       if (Math.hypot(other.x - actor.x, other.y - actor.y) < 84) {
         this.setReaction(other, "😱 ¡Explosión!", 4.0);
       }
@@ -561,6 +1248,8 @@ export class PixelOfficeSimulation {
       if (!specificAgentId && targetZone !== "all" && actor.agent.zone !== targetZone) continue;
 
       actor.idleConfirmTimer = 0;
+      actor.rescueTarget = null;
+      actor.celebrateTimer = 0;
       actor.overrideStatus = "working";
       actor.overrideAction =
         actor.agent.zone === "odoo"
@@ -574,16 +1263,29 @@ export class PixelOfficeSimulation {
                 : "Coordinando equipo en vivo";
       actor.overrideTimer = 16;
 
-      const seat = this.getDeskSeat(actor.agent, i++, actor.annexSlotIndex);
-      this.dispatchTaskMovement(actor, seat, actor.deskId !== "desk-principal-boss" && i % 2 === 1);
+      if (actor.deskId === this.jelloDeskId) {
+        this.jelloDeskId = null;
+      }
+      if (actor.agent.zone === "creativo") {
+        this.creativeArtworkIndex = (this.creativeArtworkIndex + 1) % 4;
+      }
+
+      const seat = actor.assignedSeat;
+      if (actor.onLunchOutside || actor.walkingToLunchDoor) {
+        this.triggerExpressLunchReturn(actor, seat, "working");
+      } else {
+        this.dispatchTaskMovement(actor, seat, actor.deskId !== "desk-principal-boss" && i % 2 === 1);
+      }
+      i++;
     }
   }
 
   public triggerCoffeeBreak(): void {
     let idx = 0;
     for (const actor of this.actors.values()) {
-      if (actor.exiting) continue;
+      if (actor.exiting || actor.onLunchOutside || actor.walkingToLunchDoor) continue;
       actor.idleConfirmTimer = 0;
+      actor.rescueTarget = null;
       actor.overrideStatus = "idle";
       actor.overrideAction = "Pausa de café en la cafetería";
       actor.overrideTimer = 15;
@@ -607,7 +1309,22 @@ export class PixelOfficeSimulation {
     for (const actor of this.actors.values()) {
       if (actor.exiting) continue;
       actor.idleConfirmTimer = 0;
-      const seatKey = CONF_SEATS[idx % CONF_SEATS.length];
+      actor.rescueTarget = null;
+      actor.coffeeSlotIndex = null;
+      actor.celebrateTimer = 0;
+
+      const wasOutsideOrLeaving = actor.onLunchOutside || actor.walkingToLunchDoor;
+      if (actor.onLunchOutside) {
+        const doorPos = tileCenterPx(OFFICE_POIS.mainEntranceDoor.tx, OFFICE_POIS.mainEntranceDoor.ty);
+        actor.x = doorPos.x;
+        actor.y = doorPos.y;
+        actor.tx = OFFICE_POIS.mainEntranceDoor.tx;
+        actor.ty = OFFICE_POIS.mainEntranceDoor.ty;
+        actor.onLunchOutside = false;
+      }
+      actor.walkingToLunchDoor = false;
+
+      const seatKeyName = CONF_SEATS[idx % CONF_SEATS.length];
       actor.overrideStatus = "working";
       actor.overrideAction = "En junta general (Sala de Conferencias)";
       actor.overrideTimer = 16;
@@ -616,24 +1333,32 @@ export class PixelOfficeSimulation {
       actor.heldItem = idx === 0 ? "coffee" : "folder";
       this.setReaction(
         actor,
-        actor.deskId === "desk-principal-boss" ? "📣 ¡Sala de juntas, 5 min!" : "📋 ¡Voy a la junta!",
+        wasOutsideOrLeaving
+          ? "🏃 ¡Volví rápido del almuerzo!"
+          : actor.deskId === "desk-principal-boss"
+            ? "📣 ¡Sala de juntas, 5 min!"
+            : "📋 ¡Voy a la junta!",
         3.8,
       );
-      this.navigateActorTo(actor, OFFICE_POIS[seatKey], 68);
+      this.navigateActorTo(actor, OFFICE_POIS[seatKeyName], wasOutsideOrLeaving ? 110 : 68);
       idx++;
     }
   }
 
   public triggerSimulatedAlert(): void {
     const target =
-      Array.from(this.actors.values()).find((a) => a.deskId === "desk-cisco-sandbox") ??
-      Array.from(this.actors.values())[0];
+      Array.from(this.actors.values()).find((a) => !a.exiting && a.deskId === "desk-cisco-sandbox") ??
+      Array.from(this.actors.values()).find((a) => !a.exiting);
     if (!target) return;
     target.idleConfirmTimer = 0;
     target.overrideStatus = "error";
     target.overrideAction = "Alerta: conflicto VLAN 40 en router";
     target.overrideTimer = 12;
-    this.sendActorToError(target);
+    if (target.onLunchOutside || target.walkingToLunchDoor) {
+      this.triggerExpressLunchReturn(target, target.assignedSeat, "error");
+    } else {
+      this.sendActorToError(target);
+    }
   }
 
   public triggerSimulatedCancel(): void {
@@ -649,7 +1374,7 @@ export class PixelOfficeSimulation {
     target.idleConfirmTimer = 0;
     target.overrideStatus = "canceled";
     target.overrideAction = "💥 Solicitud cancelada por el usuario";
-    target.overrideTimer = 7.8;
+    target.overrideTimer = 8.8;
     this.triggerComputerExplosion(target);
   }
 
@@ -664,6 +1389,12 @@ export class PixelOfficeSimulation {
     const tempKey = `desk-summoned-${params.zone}-${Date.now().toString(36)}`;
     const spawnTile = OFFICE_POIS.mainEntranceDoor;
     const pos = tileCenterPx(spawnTile.tx, spawnTile.ty);
+
+    const occupiedSeats = new Set<string>();
+    for (const existing of this.actors.values()) {
+      if (existing.exiting) continue;
+      occupiedSeats.add(seatKey(existing.assignedSeat));
+    }
 
     const syntheticAgent: OfficeAgent = {
       id: tempKey,
@@ -697,12 +1428,13 @@ export class PixelOfficeSimulation {
       },
     };
 
-    const seat = this.getDeskSeat(syntheticAgent, cloneNum, null);
+    const seat = this.allocateUnoccupiedSeat(syntheticAgent, cloneNum, null, occupiedSeats);
     const actor: SimActor = {
       id: tempKey,
       deskId: tempKey,
       agent: syntheticAgent,
-      appearance: getPixelAppearance(tempKey, syntheticAgent.characterStyle),
+      appearance: getPixelAppearance(tempKey, syntheticAgent.characterStyle, this.isCasualFriday),
+      assignedSeat: seat,
       x: pos.x,
       y: pos.y,
       tx: spawnTile.tx,
@@ -725,8 +1457,19 @@ export class PixelOfficeSimulation {
       overrideTimer: 22,
       lastServerStatus: "working",
       lastServerAction: params.taskText,
+      lastTurnState: "tool",
       lastCancelStamp: "",
       errandStep: 0,
+      coffeeSlotIndex: null,
+      onLunchOutside: false,
+      walkingToLunchDoor: false,
+      lunchCohort: 0,
+      lunchCooldownTimer: 0,
+      workingStartedAtMs: Date.now(),
+      wasSwarmTurn: false,
+      bulbFlashTimer: 0,
+      celebrateTimer: 0,
+      rescueTarget: null,
     };
 
     this.actors.set(tempKey, actor);
@@ -889,7 +1632,13 @@ export class PixelOfficeSimulation {
       actor.routine = "walking_to_lounge";
       actor.heldItem = prep.item;
       this.setReaction(actor, prep.reaction, 3.2);
-      this.navigateActorTo(actor, OFFICE_POIS[prep.poi], 52);
+      if (prep.poi === "coffeeMaker") {
+        const slot = this.getAvailableCoffeeSlot(actor);
+        actor.coffeeSlotIndex = slot.idx;
+        this.navigateActorTo(actor, slot.point, 52);
+      } else {
+        this.navigateActorTo(actor, OFFICE_POIS[prep.poi], 52);
+      }
     }
 
     if (actor.path.length === 0) {
@@ -899,7 +1648,175 @@ export class PixelOfficeSimulation {
     }
   }
 
+  private findAdjacentWalkableTile(tile: GridPoint): GridPoint {
+    const offsets = [
+      [1, 0, "left"],
+      [-1, 0, "right"],
+      [0, 1, "up"],
+      [0, -1, "down"],
+      [1, 1, "left"],
+      [-1, 1, "right"],
+    ] as const;
+    for (const [dx, dy, facing] of offsets) {
+      const tx = tile.tx + dx;
+      const ty = tile.ty + dy;
+      if (this.walkGrid[ty]?.[tx]) {
+        return { tx, ty, facing };
+      }
+    }
+    return tile;
+  }
+
+  private facingTowardPx(fromX: number, fromY: number, toX: number, toY: number): Facing {
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      return dx < 0 ? "left" : "right";
+    }
+    return dy < 0 ? "up" : "down";
+  }
+
+  private dispatchExtinguisherRescue(exp: DeskExplosion): void {
+    const targetTile = this.findAdjacentWalkableTile(exp.seatTile);
+    const targetPx = tileCenterPx(targetTile.tx, targetTile.ty);
+
+    let bestCoworker: SimActor | null = null;
+    let bestDist = Infinity;
+    for (const actor of this.actors.values()) {
+      if (actor.exiting || actor.onLunchOutside || actor.walkingToLunchDoor) continue;
+      if (actor.deskId === "desk-principal-boss" || actor.deskId === exp.deskId) continue;
+      if (actor.agent.zone === "automatizaciones") continue;
+      if (this.effectiveStatus(actor) !== "idle") continue;
+      if (actor.idleConfirmTimer > 0 || actor.overrideTimer > 0 || actor.rescueTarget) continue;
+
+      const d = Math.hypot(actor.x - targetPx.x, actor.y - targetPx.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestCoworker = actor;
+      }
+    }
+
+    if (bestCoworker) {
+      bestCoworker.rescueTarget = {
+        deskId: exp.deskId,
+        monitorPx: exp.monitorPx,
+        targetTile,
+        spraying: false,
+        sprayTimer: 2.5,
+      };
+      bestCoworker.coffeeSlotIndex = null;
+      bestCoworker.heldItem = "extinguisher";
+      bestCoworker.routine = "walking_extinguisher";
+      this.setReaction(bestCoworker, "🧯 ¡Voy a apagarlo!", 3.2);
+      this.navigateActorTo(bestCoworker, targetTile, 78);
+      if (bestCoworker.path.length === 0) {
+        bestCoworker.routine = "spraying_extinguisher";
+        bestCoworker.routineTimer = 2.5;
+        bestCoworker.rescueTarget.spraying = true;
+        bestCoworker.facing = this.facingTowardPx(
+          bestCoworker.x,
+          bestCoworker.y,
+          exp.monitorPx.x + 5,
+          exp.monitorPx.y + 4,
+        );
+        this.setReaction(bestCoworker, "🧯 ¡Apagando incendio!", 2.8);
+      }
+      return;
+    }
+
+    // No idle coworker available — dispatch quick temp maintenance helper from mainEntranceDoor!
+    const spawn = OFFICE_POIS.mainEntranceDoor;
+    const pos = tileCenterPx(spawn.tx, spawn.ty);
+    const rescuer: TempRescuer = {
+      id: `rescuer-${exp.deskId}-${Date.now().toString(36)}`,
+      deskId: exp.deskId,
+      monitorPx: exp.monitorPx,
+      x: pos.x,
+      y: pos.y,
+      tx: spawn.tx,
+      ty: spawn.ty,
+      facing: "right",
+      path: [],
+      spraying: false,
+      sprayTimer: 2.5,
+      exiting: false,
+      reaction: "🧯 ¡Mantenimiento en camino!",
+      reactionTimer: 3.2,
+      appearance: getDecoratorNpcAppearance(1),
+    };
+    this.navigatePointEntity(rescuer, targetTile);
+    this.tempRescuers.push(rescuer);
+  }
+
+  private emitExtinguisherFoam(fromX: number, fromY: number, monitorPx: { x: number; y: number }, dt: number): void {
+    if (Math.random() >= dt * 28) return;
+    const targetX = monitorPx.x + 5;
+    const targetY = monitorPx.y + 3;
+    const dx = targetX - fromX;
+    const dy = targetY - (fromY - 8);
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const speed = 36 + Math.random() * 18;
+    const life = 0.35 + Math.random() * 0.25;
+    this.pushParticle({
+      x: fromX + (dx / dist) * 5,
+      y: fromY - 8 + (dy / dist) * 5,
+      vx: (dx / dist) * speed + (Math.random() - 0.5) * 14,
+      vy: (dy / dist) * speed + (Math.random() - 0.5) * 12,
+      gravity: 14,
+      life,
+      maxLife: life,
+      color: Math.random() < 0.55 ? "#f8fafc" : "#e2e8f0",
+      size: Math.random() < 0.4 ? 3 : 2,
+    });
+  }
+
   private update(dt: number): void {
+    // Tick global prop/sign timers
+    if (this.explosionFlashTimer > 0) {
+      this.explosionFlashTimer = Math.max(0, this.explosionFlashTimer - dt);
+    }
+    if (this.odooStampTimer > 0) {
+      this.odooStampTimer = Math.max(0, this.odooStampTimer - dt);
+    }
+    for (const [plantId, rem] of Object.entries(this.bloomedPlants)) {
+      const next = rem - dt;
+      if (next <= 0) {
+        delete this.bloomedPlants[plantId];
+      } else {
+        this.bloomedPlants[plantId] = next;
+      }
+    }
+    for (let i = this.propReactions.length - 1; i >= 0; i--) {
+      this.propReactions[i].timer -= dt;
+      if (this.propReactions[i].timer <= 0) {
+        this.propReactions.splice(i, 1);
+      }
+    }
+
+    // Rare Jello Stapler Easter egg (~0.04/min during idle)
+    if (this.jelloDeskId === null && Math.random() < (0.04 / 60) * dt) {
+      const idleDesks = Array.from(this.actors.values()).filter(
+        (a) =>
+          !a.exiting &&
+          !a.onLunchOutside &&
+          a.deskId !== "desk-principal-boss" &&
+          Boolean(DESK_STATIONS[a.deskId]) &&
+          this.effectiveStatus(a) === "idle" &&
+          !this.deskExplosions.has(a.deskId),
+      );
+      if (idleDesks.length > 0) {
+        this.jelloDeskId = idleDesks[Math.floor(Math.random() * idleDesks.length)].deskId;
+      }
+    }
+
+    if (this.isBoliviaLunchHour) {
+      this.lunchEvalTimer -= dt;
+      if (this.lunchEvalTimer <= 0) {
+        this.lunchEvalTimer = 2.5;
+        this.evaluateBoliviaLunchBreak();
+      }
+    }
+
     // 1. Update Conference Room TV bouncing DVD logo!
     this.dvdX += this.dvdVx * dt;
     this.dvdY += this.dvdVy * dt;
@@ -924,18 +1841,23 @@ export class PixelOfficeSimulation {
       this.dvdColor = colors[Math.floor(Math.random() * colors.length)];
       if (hitX && hitY) {
         for (const a of this.actors.values()) {
-          if (a.tx >= 12 && a.tx <= 22 && a.ty <= 7) {
+          if (!a.onLunchOutside && a.tx >= 12 && a.tx <= 22 && a.ty <= 7) {
             this.setReaction(a, "🎉 ¡DIO EN LA ESQUINA!", 3.5);
           }
         }
       }
     }
 
-    // 2. Update 7.5s multi-stage desk computer explosions, electric sparks & smoke plumes
+    // 2. Update multi-stage desk computer explosions, electric sparks, smoke plumes & extinguisher dispatch
     const smokePalette = ["#334155", "#64748b", "#94a3b8"];
     const emberPalette = ["#fef08a", "#facc15", "#fb923c", "#ef4444"];
     for (const [deskId, exp] of this.deskExplosions.entries()) {
       exp.elapsed += dt;
+      if (exp.elapsed >= 4.5 && !exp.extinguisherDispatched) {
+        exp.extinguisherDispatched = true;
+        this.dispatchExtinguisherRescue(exp);
+      }
+
       if (exp.elapsed < 1.6) {
         // Stage 1 (0.0s – 1.6s): blazing fireball embers + initial dark smoke
         if (Math.random() < dt * 14) {
@@ -993,8 +1915,8 @@ export class PixelOfficeSimulation {
           });
         }
       } else if (exp.elapsed < exp.duration) {
-        // Stage 3 (5.2s – 7.5s): charred cracked monitor smoking gently before recovery
-        const fadeFactor = Math.max(0.25, 1 - (exp.elapsed - 5.2) / 2.3);
+        // Stage 3 (5.2s+): charred cracked monitor smoking gently before extinguisher/recovery
+        const fadeFactor = Math.max(0.25, 1 - (exp.elapsed - 5.2) / 4.3);
         if (Math.random() < dt * 5.5 * fadeFactor) {
           this.pushParticle({
             x: exp.monitorPx.x + 2 + Math.random() * 6,
@@ -1030,12 +1952,130 @@ export class PixelOfficeSimulation {
       }
     }
 
+    // 3b. Update 2 Progressive Seasonal Decorator NPCs
+    for (let i = this.decoratorNpcs.length - 1; i >= 0; i--) {
+      const npc = this.decoratorNpcs[i];
+      if (npc.reactionTimer > 0) {
+        npc.reactionTimer = Math.max(0, npc.reactionTimer - dt);
+        if (npc.reactionTimer === 0) npc.reaction = null;
+      }
+      if (npc.path.length > 0) {
+        const nextTile = npc.path[0];
+        const targetPx = tileCenterPx(nextTile.tx, nextTile.ty);
+        const dx = targetPx.x - npc.x;
+        const dy = targetPx.y - npc.y;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dx) > Math.abs(dy)) {
+          npc.facing = dx < 0 ? "left" : "right";
+        } else if (dist > 0.5) {
+          npc.facing = dy < 0 ? "up" : "down";
+        }
+        const step = 46 * dt;
+        if (dist <= step) {
+          npc.x = targetPx.x;
+          npc.y = targetPx.y;
+          npc.tx = nextTile.tx;
+          npc.ty = nextTile.ty;
+          npc.path.shift();
+          if (npc.path.length === 0) {
+            if (npc.exiting) {
+              this.decoratorNpcs.splice(i, 1);
+              continue;
+            }
+            const spot = DECORATOR_SPOTS[npc.targetIdx % DECORATOR_SPOTS.length];
+            npc.facing = spot.facing ?? "down";
+            npc.routineTimer = 2.8 + Math.random() * 2.2;
+            npc.reaction = this.pickDecoratorMessage(npc.targetIdx + npc.id);
+            npc.reactionTimer = 3.2;
+          }
+        } else {
+          npc.x += (dx / dist) * step;
+          npc.y += (dy / dist) * step;
+        }
+      } else {
+        if (npc.exiting) {
+          this.decoratorNpcs.splice(i, 1);
+          continue;
+        }
+        npc.routineTimer -= dt;
+        if (npc.routineTimer <= 0) {
+          npc.targetIdx = (npc.targetIdx + 1) % DECORATOR_SPOTS.length;
+          npc.reaction = this.pickDecoratorMessage(npc.targetIdx + npc.id);
+          npc.reactionTimer = 3.2;
+          this.navigatePointEntity(npc, DECORATOR_SPOTS[npc.targetIdx]);
+        }
+      }
+    }
+
+    // 3c. Update temporary maintenance extinguisher rescuers
+    for (let i = this.tempRescuers.length - 1; i >= 0; i--) {
+      const r = this.tempRescuers[i];
+      if (r.reactionTimer > 0) {
+        r.reactionTimer = Math.max(0, r.reactionTimer - dt);
+        if (r.reactionTimer === 0) r.reaction = null;
+      }
+      if (r.path.length > 0) {
+        const nextTile = r.path[0];
+        const targetPx = tileCenterPx(nextTile.tx, nextTile.ty);
+        const dx = targetPx.x - r.x;
+        const dy = targetPx.y - r.y;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dx) > Math.abs(dy)) {
+          r.facing = dx < 0 ? "left" : "right";
+        } else if (dist > 0.5) {
+          r.facing = dy < 0 ? "up" : "down";
+        }
+        const step = 82 * dt;
+        if (dist <= step) {
+          r.x = targetPx.x;
+          r.y = targetPx.y;
+          r.tx = nextTile.tx;
+          r.ty = nextTile.ty;
+          r.path.shift();
+          if (r.path.length === 0) {
+            if (r.exiting) {
+              this.tempRescuers.splice(i, 1);
+              continue;
+            }
+            r.spraying = true;
+            r.sprayTimer = 2.5;
+            r.facing = this.facingTowardPx(r.x, r.y, r.monitorPx.x + 5, r.monitorPx.y + 4);
+            r.reaction = "🧯 ¡Apagando incendio!";
+            r.reactionTimer = 2.8;
+          }
+        } else {
+          r.x += (dx / dist) * step;
+          r.y += (dy / dist) * step;
+        }
+      } else if (r.spraying) {
+        this.emitExtinguisherFoam(r.x, r.y, r.monitorPx, dt);
+        r.sprayTimer -= dt;
+        if (r.sprayTimer <= 0) {
+          r.spraying = false;
+          r.exiting = true;
+          this.deskExplosions.delete(r.deskId);
+          r.reaction = "🔧 ¡Monitor nuevo!";
+          r.reactionTimer = 2.6;
+          this.navigatePointEntity(r, OFFICE_POIS.mainEntranceDoor);
+        }
+      } else if (r.exiting) {
+        this.tempRescuers.splice(i, 1);
+      }
+    }
+
     // 4. Update actors
-    let idx = 0;
     for (const [actorKey, actor] of this.actors.entries()) {
-      idx++;
       if (actor.overrideTimer > 0) {
         actor.overrideTimer = Math.max(0, actor.overrideTimer - dt);
+      }
+      if (actor.bulbFlashTimer > 0) {
+        actor.bulbFlashTimer = Math.max(0, actor.bulbFlashTimer - dt);
+      }
+      if (actor.celebrateTimer > 0) {
+        actor.celebrateTimer = Math.max(0, actor.celebrateTimer - dt);
+      }
+      if (actor.lunchCooldownTimer > 0) {
+        actor.lunchCooldownTimer = Math.max(0, actor.lunchCooldownTimer - dt);
       }
       if (actor.reactionTimer > 0) {
         actor.reactionTimer = Math.max(0, actor.reactionTimer - dt);
@@ -1053,8 +2093,13 @@ export class PixelOfficeSimulation {
         continue;
       }
 
+      // Skip autonomous updates while actor is outside on Bolivia lunch break
+      if (actor.onLunchOutside) {
+        continue;
+      }
+
       const status = this.effectiveStatus(actor);
-      const seat = this.getDeskSeat(actor.agent, idx, actor.annexSlotIndex);
+      const seat = actor.assignedSeat;
 
       // Hysteresis countdown: confirm idle really holds for 7s before going for coffee!
       if (!actor.exiting && actor.idleConfirmTimer > 0) {
@@ -1105,7 +2150,27 @@ export class PixelOfficeSimulation {
       // Stationary routine timers
       actor.routineTimer -= dt;
 
-      if (actor.routine === "at_desk_working" && Math.random() < dt * 3.5) {
+      if (actor.routine === "spraying_extinguisher" && actor.rescueTarget) {
+        if (status !== "idle") {
+          actor.rescueTarget = null;
+          actor.heldItem = "none";
+          actor.routine = "walking_to_desk_task";
+          this.navigateActorTo(actor, seat, 74);
+          continue;
+        }
+        this.emitExtinguisherFoam(actor.x, actor.y, actor.rescueTarget.monitorPx, dt);
+        if (actor.routineTimer <= 0) {
+          this.deskExplosions.delete(actor.rescueTarget.deskId);
+          actor.rescueTarget = null;
+          actor.heldItem = "none";
+          actor.routine = "walking_to_desk_task";
+          this.setReaction(actor, "✅ ¡Fuego apagado!", 2.8);
+          this.navigateActorTo(actor, seat, 56);
+        }
+        continue;
+      }
+
+      if (actor.routine === "at_desk_working" && Math.random() < dt * (actor.agent.isSwarm ? 6.0 : 3.5)) {
         this.pushParticle({
           x: actor.x + (Math.random() * 10 - 5),
           y: actor.y - 16,
@@ -1113,7 +2178,13 @@ export class PixelOfficeSimulation {
           vy: -10 - Math.random() * 8,
           life: 0.7,
           maxLife: 0.7,
-          color: actor.agent.zone === "automatizaciones" ? "#a78bfa" : "#38bdf8",
+          color: actor.agent.isSwarm
+            ? Math.random() < 0.5
+              ? "#facc15"
+              : "#fb923c"
+            : actor.agent.zone === "automatizaciones"
+              ? "#a78bfa"
+              : "#38bdf8",
           size: 1,
         });
       } else if (status === "error" && Math.random() < dt * 8) {
@@ -1137,8 +2208,17 @@ export class PixelOfficeSimulation {
         continue;
       }
 
+      if (actor.routine === "waiting_at_lunch_door") {
+        actor.onLunchOutside = true;
+        actor.walkingToLunchDoor = false;
+        actor.routine = "at_desk_idle";
+        actor.reaction = null;
+        actor.reactionTimer = 0;
+        continue;
+      }
+
       if (actor.routine === "cancel_shocked") {
-        // Recover cleanly after 7.5s explosion sequence
+        // Recover cleanly after explosion + extinguisher rescue sequence
         actor.routine = "at_desk_idle";
         actor.routineTimer = 6;
         const pos = tileCenterPx(seat.tx, seat.ty);
@@ -1168,10 +2248,13 @@ export class PixelOfficeSimulation {
           this.setReaction(actor, "⚡ ¡Manos a la obra!", 2.5);
           this.navigateActorTo(actor, seat, 68);
         } else if (actor.routine === "at_desk_working") {
-          // Stay seated if waiting on thinking/subagents; only do brief physical work errands when using tools
+          // Stay seated if waiting on thinking/subagents or awaiting confirmation; brief work errands when using tools
           const isAutomation = actor.agent.zone === "automatizaciones";
           const errandChance = isAutomation ? 0.55 : 0.35;
-          if ((isAutomation || actor.agent.turnState !== "thinking") && Math.random() < errandChance) {
+          if (
+            (isAutomation || (actor.agent.turnState !== "thinking" && !actor.agent.awaitingConfirmation)) &&
+            Math.random() < errandChance
+          ) {
             const errand = this.pickWorkErrandSpot(actor);
             actor.routine = "walking_work_errand";
             actor.heldItem = errand.item;
@@ -1227,6 +2310,7 @@ export class PixelOfficeSimulation {
             this.navigateActorTo(actor, OFFICE_POIS[dest.poi], 48);
           }
         } else if (actor.routine === "brewing_coffee") {
+          actor.coffeeSlotIndex = null;
           actor.heldItem = "coffee";
           const loungeChoices: Array<keyof typeof OFFICE_POIS> = [
             "breakTableA",
@@ -1270,11 +2354,32 @@ export class PixelOfficeSimulation {
       return;
     }
 
+    if (actor.routine === "walking_to_lunch_door") {
+      actor.routine = "waiting_at_lunch_door";
+      actor.routineTimer = 0.7;
+      actor.facing = "left";
+      return;
+    }
+
+    if (actor.routine === "walking_extinguisher" && actor.rescueTarget) {
+      actor.routine = "spraying_extinguisher";
+      actor.routineTimer = 2.5;
+      actor.rescueTarget.spraying = true;
+      actor.facing = this.facingTowardPx(
+        actor.x,
+        actor.y,
+        actor.rescueTarget.monitorPx.x + 5,
+        actor.rescueTarget.monitorPx.y + 4,
+      );
+      this.setReaction(actor, "🧯 ¡Apagando incendio!", 2.8);
+      return;
+    }
+
     if (actor.routine === "walking_to_briefing") {
       this.setReaction(actor, "🫡 ¡Entendido jefe!", 2.2);
       actor.routine = "walking_to_desk_task";
       window.setTimeout(() => {
-        if (!actor.exiting && this.effectiveStatus(actor) === "working") {
+        if (!actor.exiting && !actor.onLunchOutside && this.effectiveStatus(actor) === "working") {
           this.navigateActorTo(actor, seat, 72);
         }
       }, 950);
@@ -1303,6 +2408,7 @@ export class PixelOfficeSimulation {
 
     if (actor.routine === "walking_to_coffee") {
       actor.routine = "brewing_coffee";
+      actor.facing = "up";
       actor.routineTimer = 2.6;
       this.setReaction(actor, "☕ Sirviendo café...", 2.5);
       return;
@@ -1343,7 +2449,7 @@ export class PixelOfficeSimulation {
 
   private findNearbyCoworker(actor: SimActor, maxDistPx: number): SimActor | null {
     for (const other of this.actors.values()) {
-      if (other === actor || other.exiting) continue;
+      if (other === actor || other.exiting || other.onLunchOutside) continue;
       if (other.path.length > 0) continue;
       const d = Math.hypot(other.x - actor.x, other.y - actor.y);
       if (d <= maxDistPx) return other;
@@ -1377,11 +2483,91 @@ export class PixelOfficeSimulation {
       }
     }
 
-    // 3. Draw animated environmental props
+    // 3. Draw seasonal decorations (boxes/garlands or full BO/Camba/intl decor)
+    drawSeasonalDecorations(ctx, this.seasonalEventId, this.seasonalPhase, this.elapsedSec);
+
+    // 4. Draw Explosion Streak Sign & Dundie Shelf Overlay
+    drawExplosionStreakSign(ctx, this.daysWithoutExplosion, this.explosionFlashTimer > 0);
+    drawDundieShelfOverlay(ctx, this.unlockedDundiesCount);
+
+    // 5. Draw Wing Dynamic Props (Odoo folders + OK stamp, Creative Easel art, Cisco alert, bloomed plants, Jello stapler)
+    const ciscoAlertActive = sortedActors.some(
+      (a) =>
+        !a.exiting &&
+        a.agent.zone === "cisco" &&
+        (this.effectiveStatus(a) === "error" || this.effectiveStatus(a) === "canceled"),
+    );
+    drawWingDynamicProps(ctx, {
+      odooFolders: this.odooFolders,
+      odooStampActive: this.odooStampTimer > 0,
+      creativeArtworkIndex: this.creativeArtworkIndex,
+      ciscoAlertActive,
+      bloomedPlants: this.bloomedPlants,
+      jelloDeskId: this.jelloDeskId,
+      animTime: this.elapsedSec,
+    });
+
+    // 6. Draw animated environmental props (TV DVD, Cisco Rack LEDs, Coffee steam, Water cooler bubble)
     this.drawAnimatedEnvironment(ctx);
 
-    // 4. Y-sort characters back-to-front
+    // 7. Y-sort characters (actors + decorators + maintenance rescuers), monitors, gears/bulb/on_fire, explosions & particles
+    type DrawEntity =
+      | { kind: "actor"; y: number; actor: SimActor }
+      | { kind: "decorator"; y: number; npc: DecoratorNpc }
+      | { kind: "rescuer"; y: number; rescuer: TempRescuer };
+
+    const renderables: DrawEntity[] = [];
     for (const actor of sortedActors) {
+      if (!actor.onLunchOutside) {
+        renderables.push({ kind: "actor", y: actor.y, actor });
+      }
+    }
+    for (const npc of this.decoratorNpcs) {
+      renderables.push({ kind: "decorator", y: npc.y, npc });
+    }
+    for (const rescuer of this.tempRescuers) {
+      renderables.push({ kind: "rescuer", y: rescuer.y, rescuer });
+    }
+    renderables.sort((a, b) => a.y - b.y);
+
+    const activeMonitors: Array<{ x: number; y: number }> = [];
+
+    for (const item of renderables) {
+      if (item.kind === "decorator") {
+        const npc = item.npc;
+        drawPixelCharacter({
+          ctx,
+          x: npc.x,
+          y: npc.y,
+          facing: npc.facing,
+          pose: npc.path.length > 0 ? "walk" : "idle",
+          animTime: this.elapsedSec,
+          appearance: npc.appearance,
+          heldItem: "box",
+          selected: false,
+          dimmed: false,
+        });
+        continue;
+      }
+
+      if (item.kind === "rescuer") {
+        const r = item.rescuer;
+        drawPixelCharacter({
+          ctx,
+          x: r.x,
+          y: r.y,
+          facing: r.facing,
+          pose: r.path.length > 0 ? "walk" : "idle",
+          animTime: this.elapsedSec,
+          appearance: r.appearance,
+          heldItem: "extinguisher",
+          selected: false,
+          dimmed: false,
+        });
+        continue;
+      }
+
+      const actor = item.actor;
       const status = this.effectiveStatus(actor);
       const isWalking = actor.path.length > 0;
       const station = DESK_STATIONS[actor.deskId];
@@ -1394,6 +2580,13 @@ export class PixelOfficeSimulation {
         Math.abs(actor.x - tileCenterPx(ownSeat.tx, ownSeat.ty).x) < 4 &&
         Math.abs(actor.y - tileCenterPx(ownSeat.tx, ownSeat.ty).y) < 4;
 
+      const isCameraLook =
+        !isWalking &&
+        Boolean(actor.agent.awaitingConfirmation) &&
+        status !== "error" &&
+        status !== "canceled" &&
+        actor.celebrateTimer <= 0;
+
       let pose: SpritePose = "idle";
       if (isWalking) {
         pose = "walk";
@@ -1403,6 +2596,10 @@ export class PixelOfficeSimulation {
         (status === "canceled" && this.deskExplosions.has(actor.deskId))
       ) {
         pose = "panic";
+      } else if (actor.celebrateTimer > 0) {
+        pose = "celebrate";
+      } else if (isCameraLook) {
+        pose = "camera_look";
       } else if (isAtOwnSeat && status === "working" && actor.agent.turnState !== "thinking" && actor.idleConfirmTimer <= 0) {
         pose = "sit_type";
       } else if (isAtOwnSeat) {
@@ -1411,6 +2608,8 @@ export class PixelOfficeSimulation {
 
       const dimmed = this.activeZoneFilter !== "all" && actor.agent.zone !== this.activeZoneFilter;
       const selected = this.selectedAgentId === actor.id || this.hoveredAgentId === actor.id;
+      const charFacing: Facing = isCameraLook ? "down" : actor.facing;
+      const charAnimTime = actor.agent.isSwarm && pose === "sit_type" ? this.elapsedSec * 1.65 : this.elapsedSec;
 
       ctx.save();
       if (actor.exiting && actor.exitFade < 1) {
@@ -1421,9 +2620,9 @@ export class PixelOfficeSimulation {
         ctx,
         x: actor.x,
         y: actor.y,
-        facing: actor.facing,
+        facing: charFacing,
         pose,
-        animTime: this.elapsedSec,
+        animTime: charAnimTime,
         appearance: actor.appearance,
         heldItem: actor.heldItem,
         selected,
@@ -1431,12 +2630,44 @@ export class PixelOfficeSimulation {
       });
       ctx.restore();
 
+      if (!dimmed) {
+        if (actor.agent.isSwarm === true && status === "working") {
+          drawThinkingGearsOrBulb(ctx, actor.x, actor.y, "on_fire", this.elapsedSec);
+        }
+        if (
+          status === "working" &&
+          actor.agent.turnState === "thinking" &&
+          actor.agent.thinkingSinceMs &&
+          Date.now() - actor.agent.thinkingSinceMs > 15_000
+        ) {
+          drawThinkingGearsOrBulb(ctx, actor.x, actor.y, "gears", this.elapsedSec);
+        } else if (actor.bulbFlashTimer > 0 && status !== "error" && status !== "canceled") {
+          drawThinkingGearsOrBulb(ctx, actor.x, actor.y, "bulb", this.elapsedSec);
+        }
+      }
+
       // Draw workstation monitor on desk AFTER character if facing down
       if (station && station.seat.facing === "down") {
-        this.drawDeskMonitor(ctx, actor.deskId, station.monitorPx.x, station.monitorPx.y, status, isAtOwnSeat && status === "working");
+        const typingActive = isAtOwnSeat && status === "working";
+        if (typingActive) activeMonitors.push(station.monitorPx);
+        this.drawDeskMonitor(ctx, actor.deskId, station.monitorPx.x, station.monitorPx.y, status, typingActive);
       } else if (actor.annexSlotIndex !== null) {
         const slot = ANNEX_SLOTS[actor.annexSlotIndex % ANNEX_SLOTS.length];
-        this.drawDeskMonitor(ctx, actor.deskId, slot.monitorPx.x, slot.monitorPx.y, status, isAtOwnSeat && status === "working");
+        const typingActive = isAtOwnSeat && status === "working";
+        if (typingActive) activeMonitors.push(slot.monitorPx);
+        this.drawDeskMonitor(ctx, actor.deskId, slot.monitorPx.x, slot.monitorPx.y, status, typingActive);
+      }
+    }
+
+    // Also render idle monitors for actors currently outside on lunch break so desks don't look missing
+    for (const actor of sortedActors) {
+      if (!actor.onLunchOutside) continue;
+      const station = DESK_STATIONS[actor.deskId];
+      if (station && station.seat.facing === "down") {
+        this.drawDeskMonitor(ctx, actor.deskId, station.monitorPx.x, station.monitorPx.y, "idle", false);
+      } else if (actor.annexSlotIndex !== null) {
+        const slot = ANNEX_SLOTS[actor.annexSlotIndex % ANNEX_SLOTS.length];
+        this.drawDeskMonitor(ctx, actor.deskId, slot.monitorPx.x, slot.monitorPx.y, "idle", false);
       }
     }
 
@@ -1444,38 +2675,169 @@ export class PixelOfficeSimulation {
     for (const actor of sortedActors) {
       const station = DESK_STATIONS[actor.deskId];
       if (station && station.seat.facing === "up") {
-        const status = this.effectiveStatus(actor);
-        this.drawDeskMonitor(ctx, actor.deskId, station.monitorPx.x, station.monitorPx.y, status, status === "working");
+        const status = actor.onLunchOutside ? "idle" : this.effectiveStatus(actor);
+        const typingActive = !actor.onLunchOutside && status === "working";
+        if (typingActive) activeMonitors.push(station.monitorPx);
+        this.drawDeskMonitor(ctx, actor.deskId, station.monitorPx.x, station.monitorPx.y, status, typingActive);
       }
     }
 
-    // 5. Draw pixel explosions & floating particles
+    // Draw pixel explosions & floating particles
     this.drawExplosionsOverlay(ctx);
     for (const p of this.particles) {
       ctx.fillStyle = p.color;
       ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
     }
 
-    // 6. Draw reaction bubbles & status tags on top
+    // 8. Draw Window Weather & Atmospheric Day/Night Lighting overlay
+    drawWindowWeatherAndLighting(
+      ctx,
+      this.dayPeriod,
+      this.weatherCondition,
+      this.elapsedSec,
+      activeMonitors,
+    );
+
+    // 9. Draw reaction bubbles & status tags cleanly de-cluttered on top!
+    interface LabelEntry {
+      actor: SimActor;
+      status: AgentStatus;
+      selected: boolean;
+      priority: number;
+      reaction: string | null;
+      hideIdleStatusTag: boolean;
+      labelOffsetY: number;
+    }
+
+    const labelEntries: LabelEntry[] = [];
     for (const actor of sortedActors) {
+      if (actor.onLunchOutside) continue;
       const dimmed = this.activeZoneFilter !== "all" && actor.agent.zone !== this.activeZoneFilter;
       if (dimmed) continue;
       const status = this.effectiveStatus(actor);
       const selected = this.selectedAgentId === actor.id || this.hoveredAgentId === actor.id;
+      const isErr = status === "error" || status === "canceled";
+      const isWork = status === "working";
+      const reaction =
+        actor.reaction ??
+        (actor.agent.awaitingConfirmation && !isErr ? "👀 ¿Aprobamos?" : null);
+      const priority =
+        (selected ? 1000 : 0) +
+        (isErr ? 400 : 0) +
+        (isWork ? 200 : 0) +
+        (reaction ? 50 : 0);
 
+      labelEntries.push({
+        actor,
+        status,
+        selected,
+        priority,
+        reaction,
+        hideIdleStatusTag: !selected && status === "idle",
+        labelOffsetY: 0,
+      });
+    }
+
+    // Assign labelOffsetY (0, -12, -24) giving priority to active/selected/hovered actors first
+    labelEntries.sort((a, b) => b.priority - a.priority || a.actor.y - b.actor.y);
+    const placedLabels: Array<{ x: number; y: number; offsetY: number }> = [];
+    const offsetSteps = [0, -12, -24] as const;
+
+    for (const entry of labelEntries) {
+      const hasVisibleText = !entry.hideIdleStatusTag || Boolean(entry.reaction) || entry.selected;
+      if (!hasVisibleText) {
+        entry.labelOffsetY = 0;
+        continue;
+      }
+
+      let chosenOffset = -24;
+      for (const candidate of offsetSteps) {
+        const collides = placedLabels.some(
+          (prev) =>
+            Math.abs(entry.actor.x - prev.x) < 38 &&
+            Math.abs(entry.actor.y - prev.y) < 18 &&
+            Math.abs(entry.actor.y + candidate - (prev.y + prev.offsetY)) < 12,
+        );
+        if (!collides) {
+          chosenOffset = candidate;
+          break;
+        }
+      }
+      entry.labelOffsetY = chosenOffset;
+      placedLabels.push({ x: entry.actor.x, y: entry.actor.y, offsetY: chosenOffset });
+    }
+
+    // Draw lowest-priority tags first so active/selected/hovered actors paint cleanly on top
+    labelEntries.sort((a, b) => a.priority - b.priority || a.actor.y - b.actor.y);
+    for (const entry of labelEntries) {
       drawPixelReactionAndTag({
         ctx,
-        x: actor.x,
-        y: actor.y,
-        name: actor.agent.name,
-        reaction: actor.reaction,
-        statusTag: this.effectiveAction(actor),
-        isError: status === "error" || status === "canceled",
-        isWorking: status === "working",
-        selected,
+        x: entry.actor.x,
+        y: entry.actor.y,
+        name: entry.actor.agent.name,
+        reaction: entry.reaction,
+        statusTag: this.effectiveAction(entry.actor),
+        isError: entry.status === "error" || entry.status === "canceled",
+        isWorking: entry.status === "working",
+        selected: entry.selected,
+        animTime: this.elapsedSec,
+        labelOffsetY: entry.labelOffsetY,
+        hideIdleStatusTag: entry.hideIdleStatusTag,
+      });
+    }
+
+    for (const npc of this.decoratorNpcs) {
+      if (!npc.reaction) continue;
+      drawPixelReactionAndTag({
+        ctx,
+        x: npc.x,
+        y: npc.y,
+        name: npc.id === 0 ? "Decorador" : "Ayudante",
+        reaction: npc.reaction,
+        statusTag: null,
+        isError: false,
+        isWorking: false,
+        selected: false,
+        animTime: this.elapsedSec,
+        hideIdleStatusTag: true,
+      });
+    }
+
+    for (const r of this.tempRescuers) {
+      if (!r.reaction) continue;
+      drawPixelReactionAndTag({
+        ctx,
+        x: r.x,
+        y: r.y,
+        name: "Seguridad",
+        reaction: r.reaction,
+        statusTag: null,
+        isError: false,
+        isWorking: true,
+        selected: false,
         animTime: this.elapsedSec,
       });
     }
+
+    for (const pr of this.propReactions) {
+      this.drawPropSpeechBubble(ctx, pr.x, pr.y, pr.text);
+    }
+  }
+
+  private drawPropSpeechBubble(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
+    ctx.save();
+    ctx.font = "bold 8px sans-serif";
+    const rw = Math.max(20, Math.ceil(ctx.measureText(text).width) + 8);
+    const rx = Math.max(4, Math.min(WORLD_W - rw - 4, Math.round(x - rw / 2)));
+    const ry = Math.max(4, Math.round(y));
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(rx - 1, ry - 1, rw + 2, 13);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(rx, ry, rw, 11);
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "center";
+    ctx.fillText(text, rx + rw / 2, ry + 8.5);
+    ctx.restore();
   }
 
   private drawDeskMonitor(
@@ -1520,7 +2882,7 @@ export class PixelOfficeSimulation {
           ctx.fillRect(dx + 5, my + 2, 2, 1);
         }
       } else {
-        // Stage 3 (5.2s – 7.5s): Charred cracked monitor cooling down in soot before restart
+        // Stage 3 (5.2s+): Charred cracked monitor cooling down in soot before restart
         ctx.fillStyle = "#090d16";
         ctx.fillRect(dx + 1, my + 1, 8, 5);
         ctx.fillStyle = exp.elapsed < 6.4 ? "#991b1b" : "#475569";
@@ -1666,7 +3028,7 @@ export class PixelOfficeSimulation {
           ctx.fillRect(leftSide ? mx : mx + 8, my + 2, 1, 2);
         }
       } else {
-        // Stage 3 (5.2s – 7.5s): Charred cracked monitor smoking gently before clean recovery
+        // Stage 3 (5.2s+): Charred cracked monitor smoking gently before extinguisher/recovery
         if (exp.elapsed < 6.2 && Math.floor(exp.elapsed * 10) % 2 === 0) {
           ctx.fillStyle = "#ef4444";
           ctx.fillRect(mx + 4, my + 2, 2, 1);
@@ -1722,7 +3084,9 @@ export class PixelOfficeSimulation {
   }
 
   private hitTestActor(wx: number, wy: number): SimActor | null {
-    const sorted = Array.from(this.actors.values()).sort((a, b) => b.y - a.y);
+    const sorted = Array.from(this.actors.values())
+      .filter((a) => !a.exiting && !a.onLunchOutside)
+      .sort((a, b) => b.y - a.y);
     for (const actor of sorted) {
       if (wx >= actor.x - 11 && wx <= actor.x + 11 && wy >= actor.y - 26 && wy <= actor.y + 8) {
         return actor;
@@ -1741,23 +3105,194 @@ export class PixelOfficeSimulation {
     return null;
   }
 
+  private hitTestJello(wx: number, wy: number): boolean {
+    if (!this.jelloDeskId || !DESK_STATIONS[this.jelloDeskId]) return false;
+    const station = DESK_STATIONS[this.jelloDeskId];
+    const jx = station.monitorPx.x + 13;
+    const jy = station.monitorPx.y + 1;
+    return wx >= jx - 2 && wx <= jx + 11 && wy >= jy - 2 && wy <= jy + 9;
+  }
+
+  private hitTestProp(wx: number, wy: number): ClickablePropRect | null {
+    for (const prop of CLICKABLE_PROP_RECTS) {
+      if (wx >= prop.x && wx <= prop.x + prop.w && wy >= prop.y && wy <= prop.y + prop.h) {
+        return prop;
+      }
+    }
+    return null;
+  }
+
+  private handlePropClick(prop: ClickablePropRect): void {
+    if (prop.id === "tv") {
+      const speedScale = Math.hypot(this.dvdVx, this.dvdVy) > 26 ? 0.65 : 1.35;
+      this.dvdVx *= speedScale;
+      this.dvdVy *= speedScale;
+      const colors = ["#38bdf8", "#f43f5e", "#4ade80", "#facc15", "#c084fc"];
+      this.dvdColor = colors[(colors.indexOf(this.dvdColor) + 1) % colors.length];
+      this.addPropReaction(prop.x + prop.w / 2, prop.y - 4, "📺 ¡DVD Turbo!");
+      return;
+    }
+
+    if (prop.id === "copier") {
+      const originX = 10 * 16 + 10;
+      const originY = 11 * 16 + 3;
+      const paperColors = ["#ffffff", "#f8fafc", "#e2e8f0"];
+      for (let i = 0; i < 18; i++) {
+        const angle = -Math.PI * (0.15 + Math.random() * 0.7);
+        const spd = 18 + Math.random() * 28;
+        const life = 0.7 + Math.random() * 0.55;
+        this.pushParticle({
+          x: originX,
+          y: originY,
+          vx: Math.cos(angle) * spd,
+          vy: Math.sin(angle) * spd - 8,
+          gravity: 34,
+          life,
+          maxLife: life,
+          color: paperColors[i % paperColors.length],
+          size: 2,
+        });
+      }
+      this.addPropReaction(originX, originY - 12, "📄 PC LOAD LETTER");
+      for (const actor of this.actors.values()) {
+        if (!actor.exiting && !actor.onLunchOutside && Math.hypot(actor.x - originX, actor.y - originY) < 64) {
+          this.setReaction(actor, "📄 PC LOAD LETTER", 3.2);
+        }
+      }
+      return;
+    }
+
+    if (prop.id === "water_cooler") {
+      const wx = 24 * 16 + 8;
+      const wy = 6 * 16 + 3;
+      for (let i = 0; i < 10; i++) {
+        this.pushParticle({
+          x: wx + (Math.random() - 0.5) * 6,
+          y: wy,
+          vx: (Math.random() - 0.5) * 10,
+          vy: -12 - Math.random() * 14,
+          life: 0.65 + Math.random() * 0.35,
+          maxLife: 1.0,
+          color: i % 2 === 0 ? "#bae6fd" : "#e0f2fe",
+          size: 2,
+        });
+      }
+      const coolerSpots = [OFFICE_POIS.waterCoolerLeft, OFFICE_POIS.waterCoolerRight];
+      let attracted = 0;
+      for (const actor of this.actors.values()) {
+        if (attracted >= 2) break;
+        if (
+          actor.exiting ||
+          actor.onLunchOutside ||
+          actor.walkingToLunchDoor ||
+          actor.deskId === "desk-principal-boss" ||
+          actor.agent.zone === "automatizaciones"
+        ) {
+          continue;
+        }
+        if (this.effectiveStatus(actor) !== "idle" || actor.rescueTarget) continue;
+        actor.idleConfirmTimer = 0;
+        actor.coffeeSlotIndex = null;
+        actor.routine = "walking_to_lounge";
+        actor.heldItem = "coffee";
+        this.setReaction(actor, "💧 ¡Charla en el dispensador!", 3.6);
+        this.navigateActorTo(actor, coolerSpots[attracted], 54);
+        attracted++;
+      }
+      if (attracted === 0) {
+        this.addPropReaction(wx, wy - 10, "💧 ¡Agua fresca!");
+      }
+      return;
+    }
+
+    if (prop.id === "plant_boss" || prop.id === "plant_cisco" || prop.id === "plant_annex") {
+      this.bloomedPlants[prop.id] = 20;
+      const petalColors = ["#f472b6", "#facc15", "#4ade80"];
+      for (let i = 0; i < 8; i++) {
+        this.pushParticle({
+          x: prop.x + 6 + (Math.random() - 0.5) * 6,
+          y: prop.y + 2,
+          vx: (Math.random() - 0.5) * 16,
+          vy: -10 - Math.random() * 14,
+          gravity: 16,
+          life: 0.7 + Math.random() * 0.4,
+          maxLife: 1.1,
+          color: petalColors[i % petalColors.length],
+          size: 2,
+        });
+      }
+      this.addPropReaction(prop.x + 7, prop.y - 8, "🌸 ¡Planta florecida!");
+      this.onClickProp?.(prop.id);
+      return;
+    }
+
+    if (prop.id === "dundie_shelf" || prop.id === "explosion_sign") {
+      this.onClickProp?.(prop.id);
+    }
+  }
+
   private bindPointerEvents(): void {
     this.canvas.addEventListener("mousemove", (event) => {
       const { wx, wy } = this.clientToWorld(event);
       const hit = this.hitTestActor(wx, wy);
+      const jelloHit = !hit && this.hitTestJello(wx, wy);
+      const propHit = !hit && !jelloHit ? this.hitTestProp(wx, wy) : null;
       this.hoveredAgentId = hit ? hit.id : null;
-      this.canvas.style.cursor = hit ? "pointer" : "default";
+      this.canvas.style.cursor = hit || jelloHit || propHit ? "pointer" : "default";
     });
 
     this.canvas.addEventListener("mouseleave", () => {
       this.hoveredAgentId = null;
     });
 
-    this.canvas.addEventListener("click", (event) => {
+    this.canvas.addEventListener("contextmenu", (event) => {
       const { wx, wy } = this.clientToWorld(event);
       const hit = this.hitTestActor(wx, wy);
       if (hit) {
+        event.preventDefault();
+        this.onContextMenuAgent?.(hit.id, event.clientX, event.clientY);
+      }
+    });
+
+    this.canvas.addEventListener("click", (event) => {
+      const { wx, wy } = this.clientToWorld(event);
+      if (this.hitTestJello(wx, wy) && this.jelloDeskId) {
+        const deskId = this.jelloDeskId;
+        this.jelloDeskId = null;
+        const station = DESK_STATIONS[deskId];
+        if (station) {
+          for (let i = 0; i < 10; i++) {
+            this.pushParticle({
+              x: station.monitorPx.x + 17,
+              y: station.monitorPx.y + 3,
+              vx: (Math.random() - 0.5) * 28,
+              vy: -14 - Math.random() * 16,
+              gravity: 40,
+              life: 0.65,
+              maxLife: 0.65,
+              color: i % 2 === 0 ? "#facc15" : "#fef08a",
+              size: 2,
+            });
+          }
+          this.addPropReaction(station.monitorPx.x + 16, station.monitorPx.y - 10, "🍮 ¡Engrapadora liberada!");
+        }
+        for (const actor of this.actors.values()) {
+          if (actor.deskId === deskId && !actor.exiting && !actor.onLunchOutside) {
+            this.setReaction(actor, "🍮 ¡Engrapadora liberada!", 3.6);
+          }
+        }
+        return;
+      }
+
+      const hit = this.hitTestActor(wx, wy);
+      if (hit) {
         this.onSelectAgent(hit.id);
+        return;
+      }
+
+      const prop = this.hitTestProp(wx, wy);
+      if (prop) {
+        this.handlePropClick(prop);
       }
     });
   }

@@ -8,6 +8,7 @@ import type {
   OfficeSnapshot,
   ZoneId,
 } from "./types.js";
+import { buildTurnTimeline } from "./brain-watcher.js";
 import { DEFAULT_OFFICE_ROSTER, ZONE_METADATA } from "./zone-classifier.js";
 
 interface DemoPhase {
@@ -230,6 +231,9 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       errorMessage: phase.errorMessage ?? null,
       stepsCount: 14 + ((tick + idx * 3) % 28),
       isSubagent: !isBoss,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
       characterStyle: desk.characterStyle,
     };
   });
@@ -259,6 +263,9 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       errorMessage: null,
       stepsCount: 6,
       isSubagent: false,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
       automationMeta: {
         id: "demo-mail",
         cron: "0 8 * * *",
@@ -296,6 +303,9 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       errorMessage: null,
       stepsCount: 9,
       isSubagent: false,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
       automationMeta: {
         id: "demo-cisco",
         cron: "*/30 * * * *",
@@ -394,8 +404,12 @@ export function buildDemoConversationDetail(agentId: string, preferences: Office
     },
     {
       stepIndex: 2,
-      type: agent.activeTool ? agent.activeTool.toUpperCase() : "GENERIC",
-      source: "SYSTEM",
+      type: agent.activeTool
+        ? agent.activeTool.toUpperCase()
+        : agent.status === "idle"
+          ? "PLANNER_RESPONSE"
+          : "GENERIC",
+      source: agent.activeTool || agent.status !== "idle" ? "SYSTEM" : "MODEL",
       status: agent.status === "error" ? "ERROR" : agent.status === "working" ? "RUNNING" : "DONE",
       createdAt: new Date(now - 25_000).toISOString(),
       summary: agent.errorMessage ?? agent.summary,
@@ -404,10 +418,14 @@ export function buildDemoConversationDetail(agentId: string, preferences: Office
     },
   ];
 
+  const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(steps, now);
+
   return {
     agent,
     transcriptPath: null,
     steps,
+    turnTimeline,
+    totalTurnDurationMs,
     definedSubagents: ["analista_en_vivo", "ejecutor_sandbox", "revisor_tecnico"],
     invokedSubagents: agent.subagents,
   };

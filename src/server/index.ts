@@ -11,9 +11,24 @@ import {
 import { z } from "zod";
 import { BrainWatcher } from "./brain-watcher.js";
 import { buildDemoConversationDetail, buildDemoSnapshot } from "./demo-simulator.js";
+import { EnvironmentService } from "./environment-service.js";
 import type { OfficePreferences, OfficeSnapshot } from "./types.js";
 
 const OFFICE_RESOURCE_URI = "ui://ai-office/office.html";
+
+const SEASONAL_MODE_VALUES = [
+  "auto",
+  "preview_decorators",
+  "none",
+  "carnaval_bo",
+  "dia_trabajo",
+  "ano_nuevo_andino",
+  "patria_bo_6ago",
+  "santa_cruz_24sep",
+  "halloween",
+  "navidad",
+  "ano_nuevo",
+] as const;
 
 const DEFAULT_PREFERENCES: OfficePreferences = {
   viewMode: "expanded",
@@ -23,6 +38,12 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   activeZoneFilter: "all",
   hidePausedAutomations: false,
   soundAlerts: false,
+  zoomed: false,
+  themeMode: "auto",
+  officeSkin: "scranton",
+  weatherLocationMode: "auto",
+  weatherCustomCity: null,
+  seasonalMode: "auto",
 };
 
 function resolveDataDir(): string {
@@ -98,24 +119,29 @@ async function main(): Promise<void> {
   const dataDir = resolveDataDir();
   let preferences = loadPreferences(dataDir);
   const watcher = new BrainWatcher();
+  const envService = new EnvironmentService(dataDir);
 
   function getSnapshot(): OfficeSnapshot {
+    let snap: OfficeSnapshot;
     if (preferences.dataMode === "demo") {
       const liveCheck = watcher.scanLiveTranscripts(preferences);
       const demo = buildDemoSnapshot(preferences);
       demo.liveAvailable = liveCheck.transcripts.length > 0 || liveCheck.brainDirs.some((d) => d.exists);
       demo.brainDirs = liveCheck.brainDirs;
-      return demo;
+      snap = demo;
+    } else {
+      // If no brain directories exist at all yet, still return live snapshot (with clear empty-dir status)
+      snap = watcher.buildLiveSnapshot(preferences);
     }
-
-    const live = watcher.buildLiveSnapshot(preferences);
-    // If no brain directories exist at all yet, still return live snapshot (with clear empty-dir status)
-    return live;
+    snap.weather = envService.getWeatherState(preferences);
+    snap.seasonal = envService.getSeasonalState(preferences);
+    snap.stats = envService.syncSnapshotStats(snap);
+    return snap;
   }
 
   const server = new McpServer({
     name: "antigravity-ai-office",
-    version: "1.0.0",
+    version: "1.4.0",
   });
 
   // 1. Register single-file HTML MCP App resource (ui://ai-office/office.html)
@@ -264,7 +290,8 @@ async function main(): Promise<void> {
     "app_set_preferences",
     {
       title: "Update Office Preferences",
-      description: "Persists view mode (mini/expanded), data source (live/demo), zone filter, and brain folder settings.",
+      description:
+        "Persists view mode (mini/expanded), data source (live/demo), skin, theme, weather, seasonal, and brain folder settings.",
       inputSchema: {
         viewMode: z.enum(["mini", "expanded"]).optional(),
         dataMode: z.enum(["live", "demo"]).optional(),
@@ -273,6 +300,12 @@ async function main(): Promise<void> {
         activeZoneFilter: z.enum(["all", "principal", "odoo", "cisco", "creativo", "automatizaciones"]).optional(),
         hidePausedAutomations: z.boolean().optional(),
         soundAlerts: z.boolean().optional(),
+        zoomed: z.boolean().optional(),
+        themeMode: z.enum(["auto", "light", "dark"]).optional(),
+        officeSkin: z.enum(["scranton", "cyber_noc", "warm_wood", "gameboy"]).optional(),
+        weatherLocationMode: z.enum(["auto", "bo", "custom"]).optional(),
+        weatherCustomCity: z.string().nullable().optional(),
+        seasonalMode: z.enum(SEASONAL_MODE_VALUES).optional(),
       },
       _meta: {
         ui: {
@@ -290,12 +323,49 @@ async function main(): Promise<void> {
         ...(args.activeZoneFilter !== undefined ? { activeZoneFilter: args.activeZoneFilter } : {}),
         ...(args.hidePausedAutomations !== undefined ? { hidePausedAutomations: args.hidePausedAutomations } : {}),
         ...(args.soundAlerts !== undefined ? { soundAlerts: args.soundAlerts } : {}),
+        ...(args.zoomed !== undefined ? { zoomed: args.zoomed } : {}),
+        ...(args.themeMode !== undefined ? { themeMode: args.themeMode } : {}),
+        ...(args.officeSkin !== undefined ? { officeSkin: args.officeSkin } : {}),
+        ...(args.weatherLocationMode !== undefined ? { weatherLocationMode: args.weatherLocationMode } : {}),
+        ...(args.weatherCustomCity !== undefined
+          ? { weatherCustomCity: args.weatherCustomCity?.trim() || null }
+          : {}),
+        ...(args.seasonalMode !== undefined ? { seasonalMode: args.seasonalMode } : {}),
       };
       savePreferences(dataDir, preferences);
 
       const snapshot = getSnapshot();
       return {
         content: [{ type: "text", text: "Preferencias guardadas." }],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // 6. App-only helper: record explosion streak reset & Dundie progress
+  registerAppTool(
+    server,
+    "app_record_explosion",
+    {
+      title: "Record Explosion Event",
+      description: "Records a cancel explosion, resets the explosion-free day streak, and returns the updated snapshot.",
+      inputSchema: {},
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async () => {
+      envService.recordExplosion();
+      const snapshot = getSnapshot();
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Explosión registrada (total: ${snapshot.stats?.totalExplosions ?? 1}).`,
+          },
+        ],
         structuredContent: snapshot as unknown as Record<string, unknown>,
       };
     },

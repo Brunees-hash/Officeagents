@@ -4,13 +4,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrainWatcher } from "./brain-watcher.js";
 import { buildDemoConversationDetail, buildDemoSnapshot } from "./demo-simulator.js";
-import type { OfficePreferences } from "./types.js";
+import { EnvironmentService } from "./environment-service.js";
+import type { OfficePreferences, OfficeSnapshot } from "./types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const port = Number(process.env.PORT || 4173);
+const dataDir = process.env.PLUGIN_DATA || path.resolve(rootDir, ".plugin-data");
 
-let preferences: OfficePreferences = {
+const DEFAULT_PREFERENCES: OfficePreferences = {
   viewMode: "expanded",
   dataMode: "live",
   watchAllApps: true,
@@ -18,9 +20,35 @@ let preferences: OfficePreferences = {
   activeZoneFilter: "all",
   hidePausedAutomations: false,
   soundAlerts: false,
+  zoomed: false,
+  themeMode: "auto",
+  officeSkin: "scranton",
+  weatherLocationMode: "auto",
+  weatherCustomCity: null,
+  seasonalMode: "auto",
 };
 
+let preferences: OfficePreferences = { ...DEFAULT_PREFERENCES };
+
 const watcher = new BrainWatcher();
+const envService = new EnvironmentService(dataDir);
+
+function getSnapshot(): OfficeSnapshot {
+  let snap: OfficeSnapshot;
+  if (preferences.dataMode === "demo") {
+    const check = watcher.scanLiveTranscripts(preferences);
+    const demo = buildDemoSnapshot(preferences);
+    demo.brainDirs = check.brainDirs;
+    demo.liveAvailable = check.transcripts.length > 0 || watcher.discoverCustomAgentDefinitions().length > 0;
+    snap = demo;
+  } else {
+    snap = watcher.buildLiveSnapshot(preferences);
+  }
+  snap.weather = envService.getWeatherState(preferences);
+  snap.seasonal = envService.getSeasonalState(preferences);
+  snap.stats = envService.syncSnapshotStats(snap);
+  return snap;
+}
 
 function getHtml(): string {
   const htmlPath = path.join(rootDir, "dist", "office.html");
@@ -48,16 +76,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/snapshot") {
-    if (preferences.dataMode === "demo") {
-      const check = watcher.scanLiveTranscripts(preferences);
-      const demo = buildDemoSnapshot(preferences);
-      demo.brainDirs = check.brainDirs;
-      demo.liveAvailable = check.transcripts.length > 0 || watcher.discoverCustomAgentDefinitions().length > 0;
-      sendJson(res, 200, demo);
-      return;
-    }
-    const live = watcher.buildLiveSnapshot(preferences);
-    sendJson(res, 200, live);
+    sendJson(res, 200, getSnapshot());
     return;
   }
 
@@ -83,14 +102,25 @@ const server = http.createServer((req, res) => {
     req.on("end", () => {
       try {
         const patch = JSON.parse(body || "{}") as Partial<OfficePreferences>;
-        preferences = { ...preferences, ...patch };
+        preferences = {
+          ...preferences,
+          ...patch,
+          ...(patch.customBrainDir !== undefined ? { customBrainDir: patch.customBrainDir?.trim() || null } : {}),
+          ...(patch.weatherCustomCity !== undefined
+            ? { weatherCustomCity: patch.weatherCustomCity?.trim() || null }
+            : {}),
+        };
       } catch {
         // ignore invalid json
       }
-      const snap =
-        preferences.dataMode === "demo" ? buildDemoSnapshot(preferences) : watcher.buildLiveSnapshot(preferences);
-      sendJson(res, 200, snap);
+      sendJson(res, 200, getSnapshot());
     });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/explosion") {
+    envService.recordExplosion();
+    sendJson(res, 200, getSnapshot());
     return;
   }
 

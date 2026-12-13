@@ -1,12 +1,53 @@
 #!/usr/bin/env node
 /**
- * Antigravity AI Office — Real-time Lifecycle Telemetry Hook (v1.3.0)
- * Captures turn-level execution state (turnActive, thinking, tool, USER_CANCELED, ERROR, fullyIdle)
- * without ever interrupting or blocking agent execution.
+ * Antigravity AI Office — Real-time Lifecycle Telemetry Hook (v1.4.0)
+ * Captures turn-level execution state (turnActive, thinking, tool, USER_CANCELED, ERROR, fullyIdle,
+ * awaitingConfirmation, thinkingStartedAtMs, isSwarm) without ever interrupting or blocking agent execution.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+const SWARM_TOOLS = new Set(["swarm", "post_message", "read_board", "swarm_wait"]);
+
+function hasSwarmSlashCommand(text) {
+  return Boolean(text && /(?:^|\s)\/swarm\b/i.test(String(text)));
+}
+
+function readTextResilient(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    const code = err && typeof err === "object" ? err.code : undefined;
+    if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+      let fd = null;
+      try {
+        fd = fs.openSync(filePath, "r");
+        const stat = fs.fstatSync(fd);
+        if (stat.size <= 0) return "";
+        const buf = Buffer.allocUnsafe(stat.size);
+        let offset = 0;
+        while (offset < stat.size) {
+          const bytesRead = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+          if (bytesRead <= 0) break;
+          offset += bytesRead;
+        }
+        return buf.subarray(0, offset).toString("utf8");
+      } catch {
+        return null;
+      } finally {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore close error
+          }
+        }
+      }
+    }
+    return null;
+  }
+}
 
 function expandHome(p) {
   if (!p || typeof p !== "string") return "";
@@ -47,9 +88,12 @@ function getTelemetryPaths() {
 function safeReadStore(filePath) {
   try {
     if (fs.existsSync(filePath)) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      if (parsed && typeof parsed === "object" && parsed.sessions) {
-        return parsed;
+      const rawText = readTextResilient(filePath);
+      if (rawText) {
+        const parsed = JSON.parse(rawText);
+        if (parsed && typeof parsed === "object" && parsed.sessions) {
+          return parsed;
+        }
       }
     }
   } catch {
@@ -63,8 +107,23 @@ function safeWriteStore(dirPath, store) {
     fs.mkdirSync(dirPath, { recursive: true });
     const target = path.join(dirPath, "live-sessions.json");
     const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), "utf8");
-    fs.renameSync(tmp, target);
+    const serialized = JSON.stringify(store, null, 2);
+    fs.writeFileSync(tmp, serialized, "utf8");
+    try {
+      fs.renameSync(tmp, target);
+    } catch (err) {
+      const code = err && typeof err === "object" ? err.code : undefined;
+      if (code === "EBUSY" || code === "EPERM" || code === "EACCES") {
+        fs.writeFileSync(target, serialized, "utf8");
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          // ignore cleanup failure
+        }
+      } else {
+        throw err;
+      }
+    }
   } catch {
     // never block agent execution on telemetry error
   }
@@ -426,6 +485,8 @@ function markCanceled(prev, nowMs, payload) {
   prev.stoppedAtMs = nowMs;
   prev.canceledAtMs = nowMs;
   prev.activeTool = null;
+  prev.awaitingConfirmation = false;
+  prev.thinkingStartedAtMs = null;
   prev.error = "Solicitud cancelada por el usuario";
   prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
     ...s,
@@ -493,6 +554,10 @@ async function main() {
         recentHooks: [],
         activeTool: null,
         toolArgs: null,
+        awaitingConfirmation: false,
+        thinkingStartedAtMs: null,
+        isSwarmTurn: false,
+        isSwarm: false,
         lastUserInput: "",
         transcriptPath: "",
         cwd: "",
@@ -515,6 +580,13 @@ async function main() {
       prev.recentHooks = Array.isArray(prev.recentHooks) ? prev.recentHooks : [];
       prev.definedSubagents = Array.isArray(prev.definedSubagents) ? prev.definedSubagents : [];
       prev.spawnedSubagents = Array.isArray(prev.spawnedSubagents) ? prev.spawnedSubagents : [];
+      prev.awaitingConfirmation = Boolean(prev.awaitingConfirmation);
+      prev.thinkingStartedAtMs =
+        typeof prev.thinkingStartedAtMs === "number" && Number.isFinite(prev.thinkingStartedAtMs)
+          ? prev.thinkingStartedAtMs
+          : null;
+      prev.isSwarmTurn = Boolean(prev.isSwarmTurn ?? prev.isSwarm);
+      prev.isSwarm = prev.isSwarmTurn;
 
       prev.updatedAt = nowIso;
       prev.updatedAtMs = nowMs;
@@ -538,7 +610,16 @@ async function main() {
           prev.spawnedSubagents = [];
           prev.activeTool = null;
           prev.toolArgs = null;
+          prev.thinkingStartedAtMs = nowMs;
+          prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
+        } else {
+          prev.activeTool = null;
+          prev.toolArgs = null;
+          if (!prev.thinkingStartedAtMs) {
+            prev.thinkingStartedAtMs = nowMs;
+          }
         }
+        prev.awaitingConfirmation = false;
         prev.turnActive = true;
         prev.status = "working";
         prev.phase = "in_invocation";
@@ -554,16 +635,28 @@ async function main() {
             prev.spawnedSubagents = [];
             prev.completedInvocationsInTurn = 0;
           }
+          prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
+        } else if (hasNewUserInput) {
+          prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
         }
         prev.turnActive = true;
         prev.status = "working";
         prev.phase = "in_tool";
+        prev.thinkingStartedAtMs = null;
         prev.error = null;
         prev.terminationReason = null;
         prev.canceledAtMs = 0;
         const tc = payload.toolCall || {};
+        const tcNameLower = String(tc.name || "").toLowerCase();
         prev.activeTool = tc.name || null;
         prev.toolArgs = tc.args || null;
+        prev.awaitingConfirmation =
+          tcNameLower === "ask_question" ||
+          tcNameLower === "exit_plan_mode" ||
+          payload.waitingForApproval === true;
+        if (SWARM_TOOLS.has(tcNameLower)) {
+          prev.isSwarmTurn = true;
+        }
 
         if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
           if (!prev.definedSubagents.includes(tc.args.name)) {
@@ -606,6 +699,7 @@ async function main() {
         } else if (!prev.turnActive) {
           // Turn already stopped or canceled — never revive turnActive or status = "working"
           prev.activeTool = null;
+          prev.thinkingStartedAtMs = null;
           if (prev.status === "idle" && nowMs - (prev.stoppedAtMs || 0) < 10000) {
             markCanceled(prev, nowMs, payload);
           }
@@ -617,6 +711,8 @@ async function main() {
             prev.status = "error";
             prev.phase = "between_steps";
             prev.lastPostAtMs = nowMs;
+            prev.thinkingStartedAtMs = null;
+            prev.awaitingConfirmation = false;
             prev.error = errText.slice(0, 200);
           }
         } else {
@@ -626,6 +722,9 @@ async function main() {
           prev.phase = "between_steps";
           prev.lastPostAtMs = nowMs;
           prev.activeTool = null;
+          if (payload.waitingForApproval === true) {
+            prev.awaitingConfirmation = true;
+          }
         }
       } else if (eventName === "PostInvocation") {
         if (isCancelPayload(payload)) {
@@ -633,6 +732,7 @@ async function main() {
         } else if (!prev.turnActive) {
           // Turn already stopped or canceled — never revive turnActive or status = "working"
           prev.activeTool = null;
+          prev.thinkingStartedAtMs = null;
           if (prev.status === "idle" && nowMs - (prev.stoppedAtMs || 0) < 10000) {
             markCanceled(prev, nowMs, payload);
           }
@@ -645,6 +745,8 @@ async function main() {
             prev.turnActive = false;
             prev.phase = "stopped";
             prev.stoppedAtMs = nowMs;
+            prev.thinkingStartedAtMs = null;
+            prev.awaitingConfirmation = false;
             prev.error = errText.slice(0, 200);
           }
         } else {
@@ -661,6 +763,7 @@ async function main() {
         const priorPhase = prev.phase;
         prev.turnActive = false;
         prev.stoppedAtMs = nowMs;
+        prev.thinkingStartedAtMs = null;
         if (reason) prev.terminationReason = reason;
 
         if (isCancelPayload(payload)) {
@@ -668,12 +771,24 @@ async function main() {
         } else if (prev.status === "canceled" && nowMs - (prev.canceledAtMs || 0) < 15000) {
           prev.phase = "stopped";
           prev.activeTool = null;
+          prev.awaitingConfirmation = false;
         } else if (payload.error || reason.toUpperCase() === "ERROR") {
           prev.status = "error";
           prev.phase = "stopped";
           prev.activeTool = null;
+          prev.awaitingConfirmation = false;
           prev.terminationReason = reason || "ERROR";
           prev.error = (extractTextField(payload.error) || "Ejecución detenida con error").slice(0, 200);
+        } else if (payload.waitingForApproval === true) {
+          prev.status = "idle";
+          prev.phase = "stopped";
+          prev.activeTool = null;
+          prev.awaitingConfirmation = true;
+          prev.terminationReason = reason || null;
+          prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+            ...s,
+            status: "idle",
+          }));
         } else if (priorPhase === "in_invocation" || priorPhase === "in_tool" || payload.fullyIdle === false) {
           markCanceled(prev, nowMs, payload);
         } else if (isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId) === "unanswered") {
@@ -689,6 +804,8 @@ async function main() {
           }));
         }
       }
+
+      prev.isSwarm = Boolean(prev.isSwarmTurn);
 
       if (eventName) {
         prev.recentHooks.push({

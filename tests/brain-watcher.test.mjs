@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -1630,4 +1631,554 @@ test("Windows Normal Completion Path F: answered PLANNER_RESPONSE + PreInvocatio
     h.cleanup();
   }
 });
+
+async function loadServerTsModule(tsRelPath, tempDir, outName) {
+  const outFile = path.join(tempDir, outName);
+  await esbuild.build({
+    entryPoints: [path.join(rootDir, tsRelPath)],
+    outfile: outFile,
+    bundle: true,
+    platform: "node",
+    target: "node20",
+    format: "esm",
+    packages: "external",
+  });
+  return import(pathToFileURL(outFile).href);
+}
+
+test("v1.4.0: plugin.json and package.json both report version 1.4.0", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin.json"), "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  assert.equal(manifest.version, "1.4.0");
+  assert.equal(pkg.version, "1.4.0");
+});
+
+test("v1.4.0 EnvironmentService: seasonal BO/Camba dates, UTC-4 lunch hour, calendar-day explosion reset & dundie-survivor, offline weather fallback", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v140-env-"));
+  const dataDir = path.join(tempRoot, "data");
+  const prevDisableNet = process.env.AI_OFFICE_DISABLE_NET;
+  process.env.AI_OFFICE_DISABLE_NET = "1";
+
+  try {
+    const { EnvironmentService } = await loadServerTsModule(
+      "src/server/environment-service.ts",
+      tempRoot,
+      "env-service.mjs",
+    );
+    const envSvc = new EnvironmentService(dataDir);
+
+    // 1. Seasonal dates (evaluated in Bolivia UTC-4)
+    const sep17 = envSvc.getSeasonalState(undefined, new Date("2026-09-17T16:00:00Z"));
+    assert.equal(sep17.eventId, "santa_cruz_24sep");
+    assert.equal(sep17.phase, "decorating");
+
+    const sep24 = envSvc.getSeasonalState(undefined, new Date("2026-09-24T16:00:00Z"));
+    assert.equal(sep24.eventId, "santa_cruz_24sep");
+    assert.equal(sep24.phase, "decorated");
+
+    const aug06 = envSvc.getSeasonalState(undefined, new Date("2026-08-06T16:00:00Z"));
+    assert.equal(aug06.eventId, "patria_bo_6ago");
+    assert.equal(aug06.phase, "decorated");
+
+    const dec18 = envSvc.getSeasonalState(undefined, new Date("2026-12-18T16:00:00Z"));
+    assert.equal(dec18.eventId, "navidad");
+    assert.equal(dec18.phase, "decorating");
+    assert.equal(dec18.isCasualFriday, true);
+
+    // 2. Bolivia lunch hour (UTC-4): 16:45 UTC = 12:45 BO (true); 18:10 UTC = 14:10 BO (false)
+    const lunchOn = envSvc.getSeasonalState(undefined, new Date("2026-09-15T16:45:00Z"));
+    assert.equal(lunchOn.boliviaTimeHHMM, "12:45");
+    assert.equal(lunchOn.isBoliviaLunchHour, true);
+
+    const lunchOff = envSvc.getSeasonalState(undefined, new Date("2026-09-15T18:10:00Z"));
+    assert.equal(lunchOff.boliviaTimeHHMM, "14:10");
+    assert.equal(lunchOff.isBoliviaLunchHour, false);
+
+    // 3. Offline weather fallback
+    const weather = envSvc.getWeatherState(undefined, new Date("2026-09-15T16:45:00Z"));
+    assert.equal(weather.cityLabel, "Santa Cruz, BO");
+    assert.equal(weather.source, "fallback-bo");
+    assert.equal(weather.isDay, true);
+
+    // 4. Calendar-day explosion streak counter, reset to 0 on explosion, and dundie-survivor unlock at 3
+    const baseSnap = {
+      generatedAt: "2026-09-10T16:00:00Z",
+      dataMode: "live",
+      liveAvailable: true,
+      brainDirs: [],
+      preferences: {
+        viewMode: "expanded",
+        dataMode: "live",
+        watchAllApps: true,
+        customBrainDir: null,
+        activeZoneFilter: "all",
+        hidePausedAutomations: false,
+        soundAlerts: false,
+      },
+      counts: { total: 0, working: 0, idle: 0, error: 0, canceled: 0 },
+      zones: [],
+      agents: [],
+      automations: [],
+      recentEvents: [],
+    };
+
+    const statsDay0 = envSvc.syncSnapshotStats(baseSnap, new Date("2026-09-10T16:00:00Z"));
+    assert.equal(statsDay0.daysWithoutExplosion, 0);
+
+    const statsDay3 = envSvc.syncSnapshotStats(baseSnap, new Date("2026-09-13T16:00:00Z"));
+    assert.equal(statsDay3.daysWithoutExplosion, 3);
+    assert.equal(statsDay3.bestDaysWithoutExplosion, 3);
+
+    const afterExp1 = envSvc.recordExplosion(new Date("2026-09-13T17:00:00Z"));
+    assert.equal(afterExp1.daysWithoutExplosion, 0);
+    assert.equal(afterExp1.bestDaysWithoutExplosion, 3);
+    assert.equal(afterExp1.totalExplosions, 1);
+    assert.equal(afterExp1.lastExplosionDateBo, "2026-09-13");
+    const survivor1 = afterExp1.dundies.find((d) => d.id === "dundie-survivor");
+    assert.equal(survivor1?.progress, 1);
+    assert.equal(survivor1?.unlocked, false);
+
+    const statsDay5 = envSvc.syncSnapshotStats(baseSnap, new Date("2026-09-15T16:00:00Z"));
+    assert.equal(statsDay5.daysWithoutExplosion, 2);
+
+    envSvc.recordExplosion(new Date("2026-09-15T17:00:00Z"));
+    const afterExp3 = envSvc.recordExplosion(new Date("2026-09-15T18:00:00Z"));
+    assert.equal(afterExp3.daysWithoutExplosion, 0);
+    assert.equal(afterExp3.totalExplosions, 3);
+    const survivor3 = afterExp3.dundies.find((d) => d.id === "dundie-survivor");
+    assert.equal(survivor3?.target, 3);
+    assert.equal(survivor3?.progress, 3);
+    assert.equal(survivor3?.unlocked, true);
+    assert.ok(survivor3?.unlockedAt, "dundie-survivor must record unlockedAt timestamp");
+  } finally {
+    if (prevDisableNet === undefined) delete process.env.AI_OFFICE_DISABLE_NET;
+    else process.env.AI_OFFICE_DISABLE_NET = prevDisableNet;
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.4.0 BrainWatcher & MCP: turnTimeline, awaitingConfirmation, strict isSwarm, preference persistence, and app_record_explosion", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v140-mcp-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const sidecarsDir = path.join(tempRoot, "sidecars");
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(sidecarsDir, { recursive: true });
+
+  const nowMs = Date.now();
+  const isoAt = (offsetMs) => new Date(nowMs + offsetMs).toISOString();
+
+  const writeTranscript = (convId, lines) => {
+    const logsDir = path.join(brainDir, convId, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, "transcript.jsonl"),
+      lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+      "utf8",
+    );
+  };
+
+  // 1. Timeline & non-question completed turn -> desk-odoo-finanzas (idle, awaitingConfirmation=false, isSwarm=false)
+  const timelineConvId = "14000001-0000-0000-0000-000000000001";
+  writeTranscript(timelineConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: isoAt(-6000),
+      content: "<USER_REQUEST>Generar balance de contabilidad en Odoo</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: isoAt(-4000),
+      content: "",
+      tool_calls: [{ name: "run_command", args: { CommandLine: "python3 balance.py" } }],
+    },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: isoAt(-1000),
+      content: "Balance contable generado correctamente.",
+    },
+  ]);
+
+  // 2. Active ask_question tool -> desk-odoo-qa (working, awaitingConfirmation=true, isSwarm=false)
+  const askToolConvId = "14000002-0000-0000-0000-000000000002";
+  writeTranscript(askToolConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: isoAt(-3000),
+      content: "<USER_REQUEST>Auditar QA en Odoo ERP</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      created_at: isoAt(-1000),
+      tool_calls: [{ name: "ask_question", args: { questions: [{ question: "¿Aplicar parche QA?" }] } }],
+    },
+  ]);
+
+  // 3. Final response ending with '?' -> desk-cisco-revisor (idle, awaitingConfirmation=true, isSwarm=false)
+  const questionReplyConvId = "14000003-0000-0000-0000-000000000003";
+  writeTranscript(questionReplyConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: isoAt(-3500),
+      content: "<USER_REQUEST>Revisar ACL Cisco firewall</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: isoAt(-500),
+      content: "Revisé las reglas del firewall. ¿Confirmas aplicar esta ACL ahora?",
+    },
+  ]);
+
+  // 4. Swarm turn via /swarm + swarm tool + invoke_subagent -> isSwarm=true (both parent and invoked subagent)
+  const swarmSlashConvId = "14000004-0000-0000-0000-000000000004";
+  writeTranscript(swarmSlashConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: isoAt(-4000),
+      content: "<USER_REQUEST>/swarm coordinar diagnóstico BGP en Cisco</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      created_at: isoAt(-1000),
+      tool_calls: [
+        { name: "swarm", args: { action: "add", name: "net-worker", brief: "Verificar BGP" } },
+        {
+          name: "invoke_subagent",
+          args: {
+            Subagents: [
+              { TypeName: "ejecutor-sandbox", Role: "Sandbox Swarm", Prompt: "Probar VLAN 40" },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+
+  // 5. Swarm turn via post_message without /swarm -> isSwarm=true
+  const swarmPostConvId = "14000005-0000-0000-0000-000000000005";
+  writeTranscript(swarmPostConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: isoAt(-2500),
+      content: "<USER_REQUEST>Publicar resultado en el tablero compartido</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      created_at: isoAt(-800),
+      tool_calls: [{ name: "post_message", args: { text: "@coordinator [done] listo" } }],
+    },
+  ]);
+
+  // 6. Normal single-chat tool turn (generate_image) -> desk-creativo-gen (working, isSwarm=false, awaitingConfirmation=false)
+  const normalChatConvId = "14000006-0000-0000-0000-000000000006";
+  writeTranscript(normalChatConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: isoAt(-2000),
+      content: "<USER_REQUEST>Generar icono SVG minimalista</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      created_at: isoAt(-600),
+      tool_calls: [{ name: "generate_image", args: { ImageName: "office_badge" } }],
+    },
+  ]);
+
+  const spawnServer = () => {
+    const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+      env: {
+        ...process.env,
+        HOME: tempRoot,
+        BRAIN_DIR: brainDir,
+        SIDECARS_DIR: sidecarsDir,
+        AI_OFFICE_DISABLE_NET: "1",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const pending = new Map();
+    let buf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          pending.get(msg.id)(msg);
+          pending.delete(msg.id);
+        }
+      }
+    });
+    let nextId = 1;
+    const rpc = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+        pending.set(id, (res) => {
+          clearTimeout(t);
+          resolve(res);
+        });
+        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    return { proc, rpc };
+  };
+
+  let srv1 = null;
+  let srv2 = null;
+
+  try {
+    srv1 = spawnServer();
+    const initRes = await srv1.rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "v140-test", version: "1.4.0" },
+    });
+    assert.equal(initRes.result.serverInfo.version, "1.4.0");
+
+    const toolsRes = await srv1.rpc("tools/list");
+    const explosionTool = toolsRes.result.tools.find((t) => t.name === "app_record_explosion");
+    assert.ok(explosionTool, "app_record_explosion tool must be registered");
+    assert.deepEqual(explosionTool._meta.ui.visibility, ["app"]);
+
+    const snapRes = await srv1.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snap = snapRes.result.structuredContent;
+
+    // Fallback offline weather check
+    assert.equal(snap.weather?.cityLabel, "Santa Cruz, BO");
+    assert.equal(snap.weather?.source, "fallback-bo");
+
+    // awaitingConfirmation checks
+    const askAgent = snap.agents.find((a) => a.conversationId === askToolConvId);
+    assert.equal(askAgent?.awaitingConfirmation, true, "ask_question tool must set awaitingConfirmation=true");
+    assert.equal(askAgent?.isSwarm, false);
+
+    const questionAgent = snap.agents.find((a) => a.conversationId === questionReplyConvId);
+    assert.equal(
+      questionAgent?.awaitingConfirmation,
+      true,
+      "final response ending with '?' must set awaitingConfirmation=true",
+    );
+    assert.equal(questionAgent?.isSwarm, false);
+
+    const timelineAgent = snap.agents.find((a) => a.conversationId === timelineConvId);
+    assert.equal(timelineAgent?.awaitingConfirmation, false);
+    assert.equal(timelineAgent?.isSwarm, false);
+
+    // Strict isSwarm checks
+    const swarmSlashAgent = snap.agents.find((a) => a.conversationId === swarmSlashConvId);
+    assert.equal(swarmSlashAgent?.isSwarm, true, "/swarm turn must set isSwarm=true");
+
+    const swarmSubagent = snap.agents.find(
+      (a) => a.parentConversationId === swarmSlashConvId && a.isSubagent,
+    );
+    assert.equal(swarmSubagent?.isSwarm, true, "invoked subagent under swarm parent must inherit isSwarm=true");
+
+    const swarmPostAgent = snap.agents.find((a) => a.conversationId === swarmPostConvId);
+    assert.equal(swarmPostAgent?.isSwarm, true, "post_message tool turn must set isSwarm=true");
+
+    const normalChatAgent = snap.agents.find((a) => a.conversationId === normalChatConvId);
+    assert.equal(normalChatAgent?.isSwarm, false, "normal single-chat tool turn must stay isSwarm=false");
+    assert.equal(normalChatAgent?.awaitingConfirmation, false);
+
+    // turnTimeline & totalTurnDurationMs in app_get_conversation_detail
+    const detailRes = await srv1.rpc("tools/call", {
+      name: "app_get_conversation_detail",
+      arguments: { agentId: timelineConvId },
+    });
+    const detail = detailRes.result.structuredContent;
+    assert.equal(detail.found, true);
+    assert.ok(Array.isArray(detail.turnTimeline) && detail.turnTimeline.length === 3);
+    assert.equal(detail.turnTimeline[0].kind, "thinking");
+    assert.equal(detail.turnTimeline[1].kind, "tool");
+    assert.equal(detail.turnTimeline[2].kind, "reply");
+    assert.equal(detail.totalTurnDurationMs, 5000);
+
+    // Preference persistence via app_set_preferences
+    const prefsRes = await srv1.rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: {
+        zoomed: true,
+        officeSkin: "cyber_noc",
+        seasonalMode: "santa_cruz_24sep",
+        weatherLocationMode: "bo",
+      },
+    });
+    const prefsSnap = prefsRes.result.structuredContent;
+    assert.equal(prefsSnap.preferences.zoomed, true);
+    assert.equal(prefsSnap.preferences.officeSkin, "cyber_noc");
+    assert.equal(prefsSnap.preferences.seasonalMode, "santa_cruz_24sep");
+    assert.equal(prefsSnap.preferences.weatherLocationMode, "bo");
+    assert.equal(prefsSnap.seasonal?.eventId, "santa_cruz_24sep");
+    assert.equal(prefsSnap.seasonal?.phase, "decorated");
+    assert.equal(prefsSnap.weather?.cityLabel, "Santa Cruz, BO");
+
+    const savedPrefs = JSON.parse(fs.readFileSync(path.join(dataDir, "preferences.json"), "utf8"));
+    assert.equal(savedPrefs.zoomed, true);
+    assert.equal(savedPrefs.officeSkin, "cyber_noc");
+    assert.equal(savedPrefs.seasonalMode, "santa_cruz_24sep");
+    assert.equal(savedPrefs.weatherLocationMode, "bo");
+
+    // app_record_explosion resets streak to 0 and unlocks dundie-survivor at 3 explosions
+    await srv1.rpc("tools/call", { name: "app_record_explosion", arguments: {} });
+    await srv1.rpc("tools/call", { name: "app_record_explosion", arguments: {} });
+    const exp3Res = await srv1.rpc("tools/call", { name: "app_record_explosion", arguments: {} });
+    const exp3Snap = exp3Res.result.structuredContent;
+    assert.equal(exp3Snap.stats?.daysWithoutExplosion, 0);
+    assert.equal(exp3Snap.stats?.totalExplosions, 3);
+    const survivorTrophy = exp3Snap.stats?.dundies?.find((d) => d.id === "dundie-survivor");
+    assert.equal(survivorTrophy?.unlocked, true);
+    assert.equal(survivorTrophy?.progress, 3);
+    assert.equal(survivorTrophy?.target, 3);
+
+    srv1.proc.kill("SIGTERM");
+    srv1 = null;
+
+    // Verify persistence across server restart
+    srv2 = spawnServer();
+    await srv2.rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "v140-restart-check", version: "1.4.0" },
+    });
+    const reloadRes = await srv2.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const reloadSnap = reloadRes.result.structuredContent;
+    assert.equal(reloadSnap.preferences.zoomed, true);
+    assert.equal(reloadSnap.preferences.officeSkin, "cyber_noc");
+    assert.equal(reloadSnap.preferences.seasonalMode, "santa_cruz_24sep");
+    assert.equal(reloadSnap.preferences.weatherLocationMode, "bo");
+    assert.equal(reloadSnap.stats?.totalExplosions, 3);
+    assert.equal(reloadSnap.stats?.daysWithoutExplosion, 0);
+  } finally {
+    if (srv1) srv1.proc.kill("SIGTERM");
+    if (srv2) srv2.proc.kill("SIGTERM");
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.4.0 BrainWatcher resilience: readTextResilient recovers on locked fallback and buildTurnTimeline computes phase durations", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v140-bw-"));
+  const prevDisableNet = process.env.AI_OFFICE_DISABLE_NET;
+  process.env.AI_OFFICE_DISABLE_NET = "1";
+
+  try {
+    const { BrainWatcher, buildTurnTimeline, readTextResilient } = await loadServerTsModule(
+      "src/server/brain-watcher.ts",
+      tempRoot,
+      "brain-watcher.mjs",
+    );
+
+    const samplePath = path.join(tempRoot, "sample.txt");
+    fs.writeFileSync(samplePath, "contenido ok", "utf8");
+    assert.equal(readTextResilient(samplePath), "contenido ok");
+    assert.equal(readTextResilient(path.join(tempRoot, "missing.txt")), null);
+
+    // Simulate transient EBUSY error on readFileSync while openSync/fstatSync/readSync succeeds
+    const origReadFileSync = fs.readFileSync;
+    fs.readFileSync = (p, ...rest) => {
+      if (p === samplePath) {
+        const err = new Error("EBUSY: resource busy or locked");
+        err.code = "EBUSY";
+        throw err;
+      }
+      return origReadFileSync.call(fs, p, ...rest);
+    };
+    try {
+      assert.equal(readTextResilient(samplePath), "contenido ok");
+    } finally {
+      fs.readFileSync = origReadFileSync;
+    }
+
+    const baseMs = Date.parse("2026-09-24T16:00:00Z");
+    const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(
+      [
+        {
+          stepIndex: 0,
+          type: "USER_INPUT",
+          source: "USER_EXPLICIT",
+          status: "DONE",
+          createdAt: new Date(baseMs).toISOString(),
+          summary: "Auditar",
+          toolNames: [],
+          isError: false,
+        },
+        {
+          stepIndex: 1,
+          type: "PLANNER_RESPONSE",
+          source: "MODEL",
+          status: "DONE",
+          createdAt: new Date(baseMs + 1500).toISOString(),
+          summary: "Subagentes",
+          toolNames: ["invoke_subagent"],
+          isError: false,
+        },
+        {
+          stepIndex: 2,
+          type: "PLANNER_RESPONSE",
+          source: "MODEL",
+          status: "RUNNING",
+          createdAt: new Date(baseMs + 4000).toISOString(),
+          summary: "Ejecutando",
+          toolNames: ["browser"],
+          isError: false,
+        },
+      ],
+      baseMs + 7000,
+    );
+    assert.equal(turnTimeline.length, 3);
+    assert.equal(turnTimeline[0].kind, "thinking");
+    assert.equal(turnTimeline[1].kind, "subagent");
+    assert.equal(turnTimeline[2].kind, "tool");
+    assert.equal(totalTurnDurationMs, 7000);
+
+    const bw = new BrainWatcher();
+    assert.ok(bw);
+  } finally {
+    if (prevDisableNet === undefined) delete process.env.AI_OFFICE_DISABLE_NET;
+    else process.env.AI_OFFICE_DISABLE_NET = prevDisableNet;
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 

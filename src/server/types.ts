@@ -10,6 +10,74 @@ export type AutomationPropType = "mail" | "erp" | "network" | "code" | "calendar
 
 export type TurnState = "thinking" | "tool" | "waiting_subagents" | "idle" | "canceled" | "error";
 
+export type OfficeSkinId = "scranton" | "cyber_noc" | "warm_wood" | "gameboy";
+export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm" | "snow_fog";
+export type DayPeriod = "morning" | "afternoon" | "night";
+
+export type SeasonalEventId =
+  | "none"
+  | "carnaval_bo"
+  | "dia_trabajo"
+  | "ano_nuevo_andino"
+  | "patria_bo_6ago"
+  | "santa_cruz_24sep"
+  | "halloween"
+  | "navidad"
+  | "ano_nuevo";
+
+export type SeasonalPhase = "none" | "decorating" | "decorated";
+
+export interface OfficeWeatherState {
+  condition: WeatherCondition;
+  temperatureC: number;
+  cityLabel: string;
+  isDay: boolean;
+  updatedAt: string;
+  source: "open-meteo" | "fallback-bo";
+}
+
+export interface SeasonalState {
+  eventId: SeasonalEventId;
+  eventName: string;
+  phase: SeasonalPhase;
+  isCasualFriday: boolean;
+  isBoliviaLunchHour: boolean;
+  boliviaTimeHHMM: string;
+  dayPeriod: DayPeriod;
+}
+
+export interface DundieTrophy {
+  id: string;
+  title: string;
+  description: string;
+  unlocked: boolean;
+  unlockedAt: string | null;
+  progress: number;
+  target: number;
+}
+
+export interface OfficeStats {
+  daysWithoutExplosion: number;
+  bestDaysWithoutExplosion: number;
+  lastExplosionDateBo: string | null;
+  totalExplosions: number;
+  odooTasksCount: number;
+  ciscoTasksCount: number;
+  creativeTasksCount: number;
+  swarmsCompletedCount: number;
+  subagentsSummonedCount: number;
+  nightOwlCount: number;
+  dundies: DundieTrophy[];
+}
+
+export interface TurnPhaseItem {
+  id: string;
+  label: string;
+  kind: "thinking" | "tool" | "subagent" | "reply" | "error" | "canceled";
+  durationMs: number;
+  startedAt: string;
+}
+
 export interface CharacterStyle {
   shirt: string;
   hair: string;
@@ -70,6 +138,9 @@ export interface OfficeAgent {
   isSubagent: boolean;
   isTemporary?: boolean;
   cloneIndex?: number;
+  awaitingConfirmation?: boolean;
+  thinkingSinceMs?: number | null;
+  isSwarm?: boolean;
   automationMeta?: AutomationMeta;
   characterStyle: CharacterStyle;
 }
@@ -110,6 +181,12 @@ export interface OfficePreferences {
   activeZoneFilter: ZoneId | "all";
   hidePausedAutomations: boolean;
   soundAlerts: boolean;
+  zoomed?: boolean;
+  themeMode?: "auto" | "light" | "dark";
+  officeSkin?: OfficeSkinId;
+  weatherLocationMode?: "auto" | "bo" | "custom";
+  weatherCustomCity?: string | null;
+  seasonalMode?: "auto" | SeasonalEventId | "preview_decorators";
 }
 
 export interface OfficeSnapshot {
@@ -129,6 +206,9 @@ export interface OfficeSnapshot {
   agents: OfficeAgent[];
   automations: OfficeAgent[];
   recentEvents: OfficeEvent[];
+  weather?: OfficeWeatherState;
+  seasonal?: SeasonalState;
+  stats?: OfficeStats;
 }
 
 export interface ConversationDetail {
@@ -137,4 +217,6 @@ export interface ConversationDetail {
   steps: AgentStepSummary[];
   definedSubagents: string[];
   invokedSubagents: SubagentRef[];
+  turnTimeline?: TurnPhaseItem[];
+  totalTurnDurationMs?: number;
 }

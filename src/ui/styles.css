@@ -837,3 +837,449 @@ body {
   flex-wrap: wrap;
   font-size: 12px;
 }
+
+/* ==================== v1.4.0 ENVIRONMENT, SKIN & SOUND CONTROLS ==================== */
+
+.env-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  background: var(--ao-surface-alt);
+  border: 1px solid var(--ao-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--ao-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.env-season-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.env-season-tag.decorating {
+  background: var(--ao-idle-bg);
+  color: var(--ao-idle);
+}
+
+.env-season-tag.decorated {
+  background: var(--ao-working-bg);
+  color: var(--ao-working);
+}
+
+.env-season-tag.lunch {
+  background: var(--ao-canceled-bg);
+  color: var(--ao-canceled);
+}
+
+.select-control {
+  appearance: auto;
+  border: 1px solid var(--ao-border);
+  background: var(--ao-surface-alt);
+  color: var(--ao-text);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 7px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.select-control:hover,
+.select-control:focus {
+  border-color: var(--ao-accent);
+  outline: none;
+}
+
+.btn.active-sound {
+  background: var(--ao-working-bg);
+  border-color: var(--ao-working);
+  color: var(--ao-working);
+}
+
+.btn.dundie-btn.has-unlocked {
+  background: rgba(234, 179, 8, 0.15);
+  border-color: #eab308;
+  color: #a16207;
+}
+
+[data-theme="dark"] .btn.dundie-btn.has-unlocked,
+.dark .btn.dundie-btn.has-unlocked {
+  color: #facc15;
+}
+
+.stat-chip.lunch {
+  background: var(--ao-canceled-bg);
+  color: var(--ao-canceled);
+}
+
+.stat-chip.confirm-badge {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+[data-theme="dark"] .stat-chip.confirm-badge,
+.dark .stat-chip.confirm-badge {
+  color: #fbbf24;
+}
+
+.stat-chip.swarm-badge {
+  background: rgba(234, 88, 12, 0.16);
+  color: #c2410c;
+  border: 1px solid rgba(234, 88, 12, 0.42);
+}
+
+[data-theme="dark"] .stat-chip.swarm-badge,
+.dark .stat-chip.swarm-badge {
+  color: #fb923c;
+}
+
+.settings-divider {
+  border-top: 1px solid var(--ao-border);
+  margin-top: 3px;
+  padding-top: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-select {
+  background: var(--ao-bg);
+  color: var(--ao-text);
+  border: 1px solid var(--ao-border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  min-width: 190px;
+}
+
+/* ==================== TURN PHASE TIMELINE ==================== */
+
+.timeline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timeline-total {
+  font-family: var(--ao-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ao-muted);
+}
+
+.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timeline-row {
+  background: var(--ao-surface-alt);
+  border: 1px solid var(--ao-border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.timeline-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.timeline-label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.timeline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.timeline-label {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-duration {
+  font-family: var(--ao-mono);
+  font-size: 10.5px;
+  color: var(--ao-muted);
+  flex-shrink: 0;
+}
+
+.timeline-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ao-bg);
+  overflow: hidden;
+}
+
+.timeline-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.timeline-dot.kind-thinking,
+.timeline-bar-fill.kind-thinking {
+  background: #8b5cf6;
+}
+
+.timeline-dot.kind-tool,
+.timeline-bar-fill.kind-tool {
+  background: #0ea5e9;
+}
+
+.timeline-dot.kind-subagent,
+.timeline-bar-fill.kind-subagent {
+  background: #f59e0b;
+}
+
+.timeline-dot.kind-reply,
+.timeline-bar-fill.kind-reply {
+  background: #22c55e;
+}
+
+.timeline-dot.kind-error,
+.timeline-bar-fill.kind-error {
+  background: #ef4444;
+}
+
+.timeline-dot.kind-canceled,
+.timeline-bar-fill.kind-canceled {
+  background: #f97316;
+}
+
+/* ==================== CONTEXT MENU ==================== */
+
+.context-menu {
+  position: fixed;
+  z-index: 55;
+  min-width: 214px;
+  max-width: 264px;
+  background: var(--ao-surface);
+  border: 1px solid var(--ao-border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.context-menu-header {
+  padding: 4px 8px 5px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ao-muted);
+  border-bottom: 1px solid var(--ao-border);
+  margin-bottom: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-menu-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ao-text);
+  text-align: left;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+}
+
+.context-menu-item:hover {
+  background: var(--ao-accent-soft);
+  color: var(--ao-accent);
+}
+
+/* ==================== DUNDIE TROPHIES & STREAK MODAL ==================== */
+
+.dundies-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 14px;
+  z-index: 45;
+}
+
+.dundies-modal {
+  width: min(560px, 100%);
+  max-height: min(86vh, 660px);
+  background: var(--ao-surface);
+  border: 1px solid var(--ao-border);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.34);
+}
+
+.streak-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 460px) {
+  .streak-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.streak-stat-card {
+  background: var(--ao-surface-alt);
+  border: 1px solid var(--ao-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.streak-value {
+  font-family: var(--ao-mono);
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.streak-label {
+  font-size: 10.5px;
+  color: var(--ao-muted);
+  font-weight: 700;
+}
+
+.dundies-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 8px;
+}
+
+.dundie-card {
+  background: var(--ao-surface-alt);
+  border: 1px solid var(--ao-border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 0.86;
+}
+
+.dundie-card.unlocked {
+  opacity: 1;
+  border-color: #eab308;
+  background: linear-gradient(180deg, rgba(250, 204, 21, 0.16) 0%, var(--ao-surface-alt) 68%);
+  box-shadow: 0 3px 12px rgba(234, 179, 8, 0.14);
+}
+
+.dundie-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dundie-title {
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.dundie-desc {
+  font-size: 11px;
+  color: var(--ao-muted);
+}
+
+.dundie-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dundie-badge.unlocked {
+  background: #eab308;
+  color: #1f1602;
+}
+
+.dundie-badge.locked {
+  background: var(--ao-bg);
+  color: var(--ao-muted);
+  border: 1px solid var(--ao-border);
+}
+
+.dundie-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+}
+
+.dundie-progress-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ao-bg);
+  overflow: hidden;
+}
+
+.dundie-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ao-accent);
+  transition: width 0.25s ease;
+}
+
+.dundie-card.unlocked .dundie-progress-fill {
+  background: #eab308;
+}
+
+.dundie-progress-text {
+  font-family: var(--ao-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ao-muted);
+}
+

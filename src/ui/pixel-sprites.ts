@@ -1,8 +1,17 @@
 import type { CharacterStyle } from "../server/types.js";
 import type { Facing } from "./pixel-map.js";
 
-export type SpritePose = "walk" | "idle" | "sit_type" | "sit_idle" | "panic" | "interact";
-export type HeldItem = "none" | "coffee" | "folder" | "brush";
+export type SpritePose =
+  | "walk"
+  | "idle"
+  | "sit_type"
+  | "sit_idle"
+  | "panic"
+  | "interact"
+  | "camera_look"
+  | "celebrate";
+
+export type HeldItem = "none" | "coffee" | "folder" | "brush" | "extinguisher" | "wrench" | "box";
 
 export interface PixelAppearance {
   skin: string;
@@ -15,12 +24,20 @@ export interface PixelAppearance {
   glasses: boolean;
   headset: boolean;
   beret: boolean;
+  cap?: string;
+  casual?: boolean;
 }
 
-export function getPixelAppearance(deskId: string, fallback: CharacterStyle): PixelAppearance {
+export function getPixelAppearance(
+  deskId: string,
+  fallback: CharacterStyle,
+  casualFriday = false,
+): PixelAppearance {
+  let base: PixelAppearance;
+
   if (deskId.startsWith("desk-principal-boss")) {
     // Michael Scott style executive suit
-    return {
+    base = {
       skin: "#f3c6a0",
       hair: "#262322",
       hairStyle: "parted",
@@ -32,10 +49,9 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: false,
       beret: false,
     };
-  }
-  if (deskId.startsWith("desk-cisco-sandbox")) {
+  } else if (deskId.startsWith("desk-cisco-sandbox")) {
     // Dwight Schrute style mustard shirt + brown tie + glasses!
-    return {
+    base = {
       skin: "#f1c39c",
       hair: "#4b3621",
       hairStyle: "center_part",
@@ -47,10 +63,9 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: false,
       beret: false,
     };
-  }
-  if (deskId.startsWith("desk-cisco-analista")) {
+  } else if (deskId.startsWith("desk-cisco-analista")) {
     // Jim Halpert style white dress shirt + dark tie + Cisco headset
-    return {
+    base = {
       skin: "#f2c59f",
       hair: "#5b3e2b",
       hairStyle: "tousled",
@@ -62,10 +77,9 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: true,
       beret: false,
     };
-  }
-  if (deskId.startsWith("desk-cisco-revisor")) {
+  } else if (deskId.startsWith("desk-cisco-revisor")) {
     // Veteran Technical Reviewer blazer
-    return {
+    base = {
       skin: "#9c6343",
       hair: "#1f1d1d",
       hairStyle: "short",
@@ -77,10 +91,9 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: false,
       beret: false,
     };
-  }
-  if (deskId.startsWith("desk-odoo-qa")) {
+  } else if (deskId.startsWith("desk-odoo-qa")) {
     // Angela Accounting QA style cardigan + blonde hair + glasses
-    return {
+    base = {
       skin: "#f7d1b0",
       hair: "#e5c158",
       hairStyle: "bun",
@@ -92,10 +105,9 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: false,
       beret: false,
     };
-  }
-  if (deskId.startsWith("desk-odoo-finanzas")) {
+  } else if (deskId.startsWith("desk-odoo-finanzas")) {
     // Oscar/Kevin Accounting Finance style
-    return {
+    base = {
       skin: "#dfab83",
       hair: "#1e1b18",
       hairStyle: "parted",
@@ -107,10 +119,9 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: false,
       beret: false,
     };
-  }
-  if (deskId.startsWith("desk-creativo-gen")) {
+  } else if (deskId.startsWith("desk-creativo-gen")) {
     // Pam Beesly creative cardigan + warm auburn hair
-    return {
+    base = {
       skin: "#f5caa6",
       hair: "#9e5834",
       hairStyle: "long",
@@ -122,19 +133,80 @@ export function getPixelAppearance(deskId: string, fallback: CharacterStyle): Pi
       headset: false,
       beret: true,
     };
+  } else {
+    base = {
+      skin: fallback.skin || "#f2c6a0",
+      hair: fallback.hair || "#27272a",
+      hairStyle: "parted",
+      jacket: null,
+      shirt: fallback.shirt || "#e2e8f0",
+      tie: fallback.tie ?? null,
+      pants: "#27272a",
+      glasses: fallback.accessory === "glasses",
+      headset: fallback.accessory === "headset",
+      beret: fallback.accessory === "beret",
+    };
   }
 
+  if (!casualFriday) return base;
+
+  const fridayShirt = deskId.startsWith("desk-principal-boss")
+    ? "#2563eb"
+    : deskId.startsWith("desk-cisco-sandbox")
+      ? "#ca8a04"
+      : deskId.startsWith("desk-cisco-analista")
+        ? "#60a5fa"
+        : deskId.startsWith("desk-cisco-revisor")
+          ? "#b91c1c"
+          : deskId.startsWith("desk-odoo-qa")
+            ? "#a855f7"
+            : deskId.startsWith("desk-odoo-finanzas")
+              ? "#0ea5e9"
+              : deskId.startsWith("desk-creativo-gen")
+                ? "#f43f5e"
+                : base.shirt;
+
   return {
-    skin: fallback.skin || "#f2c6a0",
-    hair: fallback.hair || "#27272a",
-    hairStyle: "parted",
+    ...base,
     jacket: null,
-    shirt: fallback.shirt || "#e2e8f0",
-    tie: fallback.tie ?? null,
-    pants: "#27272a",
-    glasses: fallback.accessory === "glasses",
-    headset: fallback.accessory === "headset",
-    beret: fallback.accessory === "beret",
+    tie: null,
+    shirt: fridayShirt,
+    pants: "#1e3a5f",
+    casual: true,
+  };
+}
+
+/**
+ * Returns distinct pixel appearances for the 2 seasonal maintenance/decorator NPCs.
+ */
+export function getDecoratorNpcAppearance(index: 0 | 1): PixelAppearance {
+  if (index === 0) {
+    return {
+      skin: "#e6b38a",
+      hair: "#3f2a1d",
+      hairStyle: "short",
+      jacket: "#f97316",
+      shirt: "#fef3c7",
+      tie: null,
+      pants: "#1e293b",
+      glasses: false,
+      headset: false,
+      beret: false,
+      cap: "#1e3a8a",
+    };
+  }
+  return {
+    skin: "#c68b63",
+    hair: "#18181b",
+    hairStyle: "short",
+    jacket: "#0284c7",
+    shirt: "#f1f5f9",
+    tie: null,
+    pants: "#334155",
+    glasses: false,
+    headset: false,
+    beret: false,
+    cap: "#0f766e",
   };
 }
 
@@ -158,7 +230,8 @@ export interface DrawCharacterParams {
 
 /**
  * Draws an expressive 16x24 pixel-art character sprite with 4-way walking,
- * chair sitting, keyboard typing, panic waving, and held props (coffee mug, folder, brush).
+ * chair sitting, keyboard typing, panic waving, camera look, celebrate bounce,
+ * and held props (coffee mug, folder, brush, extinguisher, wrench, box).
  */
 export function drawPixelCharacter(params: DrawCharacterParams): void {
   const { ctx, x, y, facing, pose, animTime, appearance, heldItem, selected, dimmed } = params;
@@ -172,10 +245,23 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
   const isSitting = pose === "sit_type" || pose === "sit_idle";
   const isTyping = pose === "sit_type";
   const isPanic = pose === "panic";
+  const isCameraLook = pose === "camera_look";
+  const isCelebrate = pose === "celebrate";
+  const effectiveFacing: Facing = isCameraLook ? "down" : facing;
 
   // Walk cycle 0..3
   const walkStep = isWalking ? Math.floor(animTime * 9) % 4 : 0;
-  const bobY = isWalking ? (walkStep % 2 === 1 ? -1 : 0) : isPanic ? (Math.floor(animTime * 14) % 2 === 0 ? -2 : 0) : 0;
+  const bobY = isWalking
+    ? walkStep % 2 === 1
+      ? -1
+      : 0
+    : isPanic
+      ? Math.floor(animTime * 14) % 2 === 0
+        ? -2
+        : 0
+      : isCelebrate
+        ? Math.round(-Math.abs(Math.sin(animTime * 10)) * 2.4)
+        : 0;
   const panicShakeX = isPanic ? (Math.floor(animTime * 18) % 2 === 0 ? -1 : 1) : 0;
 
   const cx = Math.round(x + panicShakeX);
@@ -192,7 +278,7 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
   px(ctx, cx - 6, cy - 1, 12, 3, "rgba(0, 0, 0, 0.28)");
 
   // Rolling office chair backrest when seated
-  if (isSitting && facing === "down") {
+  if (isSitting && effectiveFacing === "down") {
     px(ctx, cx - 6, cy - 15, 12, 10, "#1e293b");
     px(ctx, cx - 5, cy - 14, 10, 8, "#334155");
   }
@@ -201,8 +287,8 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
 
   // 1. LEGS & SHOES
   if (!isSitting) {
-    const leftLegOffset = walkStep === 1 ? -2 : walkStep === 3 ? 1 : 0;
-    const rightLegOffset = walkStep === 3 ? -2 : walkStep === 1 ? 1 : 0;
+    const leftLegOffset = isCelebrate ? (bobY < -1 ? -1 : 0) : walkStep === 1 ? -2 : walkStep === 3 ? 1 : 0;
+    const rightLegOffset = isCelebrate ? (bobY < -1 ? -1 : 0) : walkStep === 3 ? -2 : walkStep === 1 ? 1 : 0;
 
     // Left leg
     px(ctx, cx - 4, bodyBaseY - 6 + leftLegOffset, 3, 5, appearance.pants);
@@ -223,12 +309,18 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
   px(ctx, cx - 6, torsoTop, 12, 8, "#18181b");
   px(ctx, cx - 5, torsoTop + 1, 10, 6, appearance.shirt);
 
+  if (appearance.casual && !appearance.jacket && !appearance.tie && effectiveFacing !== "up") {
+    // Relaxed Casual Friday polo V-collar
+    px(ctx, cx - 2, torsoTop + 1, 4, 1, "rgba(0,0,0,0.2)");
+    px(ctx, cx - 1, torsoTop + 1, 2, 2, appearance.skin);
+  }
+
   if (appearance.jacket) {
-    if (facing === "up") {
+    if (effectiveFacing === "up") {
       px(ctx, cx - 5, torsoTop + 1, 10, 6, appearance.jacket);
-    } else if (facing === "left") {
+    } else if (effectiveFacing === "left") {
       px(ctx, cx - 3, torsoTop + 1, 8, 6, appearance.jacket);
-    } else if (facing === "right") {
+    } else if (effectiveFacing === "right") {
       px(ctx, cx - 5, torsoTop + 1, 8, 6, appearance.jacket);
     } else {
       // Open front jacket showing shirt/tie down the center
@@ -237,19 +329,20 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     }
   }
 
-  if (appearance.tie && facing !== "up") {
-    const tieX = facing === "left" ? cx - 4 : facing === "right" ? cx + 2 : cx - 1;
+  if (appearance.tie && effectiveFacing !== "up") {
+    const tieX = effectiveFacing === "left" ? cx - 4 : effectiveFacing === "right" ? cx + 2 : cx - 1;
     px(ctx, tieX, torsoTop + 1, 2, 5, appearance.tie);
   }
 
-  // 3. ARMS & HANDS (Typing / Walking / Panic / Holding Mug!)
+  // 3. ARMS & HANDS (Typing / Walking / Panic / Celebrate / Holding Mug!)
   const typeBeat = isTyping ? Math.floor(animTime * 16) % 2 : 0;
-  if (isPanic) {
-    // Arms raised in panic!
-    px(ctx, cx - 8, torsoTop - 4, 2, 6, appearance.jacket ?? appearance.shirt);
-    px(ctx, cx - 8, torsoTop - 5, 2, 2, appearance.skin);
-    px(ctx, cx + 6, torsoTop - 4, 2, 6, appearance.jacket ?? appearance.shirt);
-    px(ctx, cx + 6, torsoTop - 5, 2, 2, appearance.skin);
+  if (isPanic || isCelebrate) {
+    // Arms raised in panic or victory celebration!
+    const celebrateWave = isCelebrate && Math.floor(animTime * 10) % 2 === 1 ? 1 : 0;
+    px(ctx, cx - 8, torsoTop - 4 + celebrateWave, 2, 6, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx - 8, torsoTop - 5 + celebrateWave, 2, 2, appearance.skin);
+    px(ctx, cx + 6, torsoTop - 4 - celebrateWave, 2, 6, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx + 6, torsoTop - 5 - celebrateWave, 2, 2, appearance.skin);
   } else if (isTyping) {
     // Rapid alternating keyboard hands
     const lY = torsoTop + 3 + (typeBeat === 0 ? -1 : 1);
@@ -273,7 +366,7 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
   px(ctx, cx - 4, headTop + 1, 8, 7, appearance.skin);
 
   // Hair back/top
-  if (facing === "up") {
+  if (effectiveFacing === "up") {
     px(ctx, cx - 4, headTop + 1, 8, 7, appearance.hair);
   } else {
     px(ctx, cx - 4, headTop, 8, 3, appearance.hair);
@@ -293,30 +386,41 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     }
 
     // Eyes
-    const blink = Math.floor(animTime * 2.3 + cx) % 19 === 0;
-    if (!blink) {
-      if (facing === "down") {
+    const blink = !isCameraLook && Math.floor(animTime * 2.3 + cx) % 19 === 0;
+    if (isCameraLook) {
+      // Jim Halpert camera look: subtle raised eyebrow + sideways glance!
+      px(ctx, cx - 3, headTop + 4, 2, 2, "#f8fafc");
+      px(ctx, cx + 1, headTop + 4, 2, 2, "#f8fafc");
+      px(ctx, cx - 2, headTop + 4, 1, 2, "#111827");
+      px(ctx, cx + 2, headTop + 4, 1, 2, "#111827");
+      px(ctx, cx - 3, headTop + 3, 2, 1, appearance.hair);
+      px(ctx, cx + 1, headTop + 2, 2, 1, appearance.hair);
+      px(ctx, cx - 1, headTop + 6, 3, 1, "#7c4a3a");
+    } else if (!blink) {
+      if (effectiveFacing === "down") {
         px(ctx, cx - 3, headTop + 4, 1, 2, "#111827");
         px(ctx, cx + 2, headTop + 4, 1, 2, "#111827");
-      } else if (facing === "left") {
+      } else if (effectiveFacing === "left") {
         px(ctx, cx - 3, headTop + 4, 1, 2, "#111827");
-      } else if (facing === "right") {
+      } else if (effectiveFacing === "right") {
         px(ctx, cx + 2, headTop + 4, 1, 2, "#111827");
       }
     }
 
-    // Panic open mouth!
-    if (isPanic && facing === "down") {
+    // Panic open mouth or victory smile!
+    if (isPanic && effectiveFacing === "down") {
       px(ctx, cx - 1, headTop + 6, 2, 2, "#7f1d1d");
+    } else if (isCelebrate && effectiveFacing === "down") {
+      px(ctx, cx - 1, headTop + 6, 3, 1, "#7f1d1d");
     }
 
     // Glasses
     if (appearance.glasses) {
-      if (facing === "down") {
+      if (effectiveFacing === "down") {
         px(ctx, cx - 4, headTop + 3, 3, 3, "rgba(255,255,255,0.35)");
         px(ctx, cx + 1, headTop + 3, 3, 3, "rgba(255,255,255,0.35)");
         px(ctx, cx - 1, headTop + 4, 2, 1, "#334155");
-      } else if (facing === "left") {
+      } else if (effectiveFacing === "left") {
         px(ctx, cx - 4, headTop + 3, 3, 3, "rgba(255,255,255,0.4)");
       } else {
         px(ctx, cx + 1, headTop + 3, 3, 3, "rgba(255,255,255,0.4)");
@@ -336,15 +440,27 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, cx - 3, headTop - 2, 6, 1, "#be123c");
   }
 
+  // Maintenance / Decorator Cap
+  if (appearance.cap) {
+    px(ctx, cx - 5, headTop - 1, 10, 3, appearance.cap);
+    if (effectiveFacing === "left") {
+      px(ctx, cx - 7, headTop + 1, 3, 1, appearance.cap);
+    } else if (effectiveFacing === "right") {
+      px(ctx, cx + 4, headTop + 1, 3, 1, appearance.cap);
+    } else if (effectiveFacing === "down") {
+      px(ctx, cx - 4, headTop + 1, 8, 1, "#0f172a");
+    }
+  }
+
   // Front chair backrest if seated facing UP (e.g. Dwight's facing-up desk!)
-  if (isSitting && facing === "up") {
+  if (isSitting && effectiveFacing === "up") {
     px(ctx, cx - 5, cy - 9, 10, 7, "#1e293b");
     px(ctx, cx - 4, cy - 8, 8, 5, "#334155");
   }
 
-  // 5. HELD ITEMS IN HAND (Steaming Coffee Mug, Manila Folder, Paintbrush!)
+  // 5. HELD ITEMS IN HAND (Coffee Mug, Manila Folder, Paintbrush, Extinguisher, Wrench, Box!)
   if (heldItem === "coffee") {
-    const mx = facing === "left" ? cx - 9 : cx + 6;
+    const mx = effectiveFacing === "left" ? cx - 9 : cx + 6;
     const my = torsoTop + 2;
     px(ctx, mx, my, 4, 5, "#ffffff");
     px(ctx, mx + 1, my + 1, 2, 1, "#6b3e26");
@@ -354,7 +470,7 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, mx + 1 + steamShift, my - 3, 1, 2, "rgba(255,255,255,0.75)");
     px(ctx, mx + 2 - steamShift, my - 5, 1, 1, "rgba(255,255,255,0.5)");
   } else if (heldItem === "folder") {
-    const fx = facing === "left" ? cx - 10 : cx + 5;
+    const fx = effectiveFacing === "left" ? cx - 10 : cx + 5;
     const fy = torsoTop + 2;
     px(ctx, fx, fy, 5, 6, "#f59e0b");
     px(ctx, fx + 1, fy + 1, 3, 4, "#fef3c7");
@@ -363,6 +479,100 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     const by = torsoTop;
     px(ctx, bx, by, 1, 6, "#78350f");
     px(ctx, bx, by - 2, 2, 2, "#ec4899");
+  } else if (heldItem === "extinguisher") {
+    const dir = effectiveFacing === "left" ? -1 : 1;
+    const ex = dir < 0 ? cx - 10 : cx + 6;
+    const ey = torsoTop;
+    px(ctx, ex, ey + 1, 4, 7, "#dc2626");
+    px(ctx, ex + 1, ey + 1, 1, 6, "#ef4444");
+    px(ctx, ex + 1, ey - 1, 2, 2, "#cbd5e1");
+    px(ctx, dir < 0 ? ex - 3 : ex + 4, ey, 3, 1, "#0f172a");
+    px(ctx, dir < 0 ? ex - 4 : ex + 6, ey + 1, 2, 2, "#1e293b");
+  } else if (heldItem === "wrench") {
+    const wx = effectiveFacing === "left" ? cx - 9 : cx + 6;
+    const wy = torsoTop - 1;
+    px(ctx, wx + 1, wy + 2, 2, 6, "#cbd5e1");
+    px(ctx, wx + 2, wy + 3, 1, 5, "#94a3b8");
+    px(ctx, wx, wy, 4, 2, "#e2e8f0");
+    px(ctx, wx + 1, wy, 2, 1, "#64748b");
+  } else if (heldItem === "box") {
+    if (effectiveFacing === "up") {
+      px(ctx, cx - 6, torsoTop + 1, 2, 5, "#b45309");
+      px(ctx, cx + 4, torsoTop + 1, 2, 5, "#b45309");
+    } else {
+      const bx = effectiveFacing === "left" ? cx - 10 : effectiveFacing === "right" ? cx + 2 : cx - 4;
+      const by = torsoTop + 1;
+      px(ctx, bx - 1, by - 1, 10, 8, "#451a03");
+      px(ctx, bx, by, 8, 6, "#b45309");
+      px(ctx, bx, by, 8, 2, "#d97706");
+      px(ctx, bx + 3, by, 2, 4, "#fde68a");
+      px(ctx, bx - 1, by + 2, 2, 2, appearance.skin);
+      px(ctx, bx + 7, by + 2, 2, 2, appearance.skin);
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws spinning thinking gears (>15s), a flashing lightbulb on insight, or a Swarm energy aura.
+ */
+export function drawThinkingGearsOrBulb(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  mode: "gears" | "bulb" | "on_fire",
+  animTime: number,
+): void {
+  const cx = Math.round(x);
+  const cy = Math.round(y);
+  ctx.save();
+
+  if (mode === "gears") {
+    const gx = cx - 5;
+    const gy = cy - 31 + Math.round(Math.sin(animTime * 4));
+    const phase = Math.floor(animTime * 6) % 2;
+
+    const drawGear5x5 = (ox: number, oy: number, color: string, alt: boolean) => {
+      px(ctx, ox + 1, oy + 1, 3, 3, color);
+      px(ctx, ox + 2, oy + 2, 1, 1, "#0f172a");
+      if (alt) {
+        px(ctx, ox + 2, oy, 1, 1, color);
+        px(ctx, ox + 2, oy + 4, 1, 1, color);
+        px(ctx, ox, oy + 2, 1, 1, color);
+        px(ctx, ox + 4, oy + 2, 1, 1, color);
+      } else {
+        px(ctx, ox, oy, 1, 1, color);
+        px(ctx, ox + 4, oy, 1, 1, color);
+        px(ctx, ox, oy + 4, 1, 1, color);
+        px(ctx, ox + 4, oy + 4, 1, 1, color);
+      }
+    };
+
+    drawGear5x5(gx, gy, "#38bdf8", phase === 0);
+    drawGear5x5(gx + 6, gy - 2, "#94a3b8", phase === 1);
+  } else if (mode === "bulb") {
+    const bx = cx;
+    const by = cy - 34 - Math.round(Math.abs(Math.sin(animTime * 6)));
+    px(ctx, bx - 4, by - 2, 9, 9, "rgba(250, 204, 21, 0.28)");
+    px(ctx, bx - 2, by, 5, 5, "#78350f");
+    px(ctx, bx - 1, by, 3, 4, "#fef08a");
+    px(ctx, bx, by + 1, 1, 2, "#f59e0b");
+    px(ctx, bx - 1, by + 4, 3, 2, "#94a3b8");
+    if (Math.floor(animTime * 8) % 2 === 0) {
+      px(ctx, bx - 4, by + 1, 1, 1, "#fef08a");
+      px(ctx, bx + 4, by + 1, 1, 1, "#fef08a");
+      px(ctx, bx, by - 3, 1, 2, "#fef08a");
+    }
+  } else {
+    // Subtle shimmering Swarm gold/orange energy sparks around character
+    for (let i = 0; i < 6; i++) {
+      const angle = animTime * 4.2 + (i * Math.PI * 2) / 6;
+      const sx = Math.round(cx + Math.cos(angle) * 8);
+      const sy = Math.round(cy - 10 - ((animTime * 14 + i * 4) % 14));
+      const color = i % 3 === 0 ? "#fef08a" : i % 3 === 1 ? "#facc15" : "#fb923c";
+      px(ctx, sx, sy, 1, i % 2 === 0 ? 2 : 1, color);
+    }
   }
 
   ctx.restore();
@@ -382,28 +592,51 @@ export function drawPixelReactionAndTag(params: {
   isWorking: boolean;
   selected: boolean;
   animTime: number;
+  labelOffsetY?: number;
+  hideIdleStatusTag?: boolean;
 }): void {
-  const { ctx, x, y, name, reaction, statusTag, isError, isWorking, selected, animTime } = params;
+  const {
+    ctx,
+    x,
+    y,
+    name,
+    reaction,
+    statusTag,
+    isError,
+    isWorking,
+    selected,
+    animTime,
+    labelOffsetY = 0,
+    hideIdleStatusTag = false,
+  } = params;
   const cx = Math.round(x);
   const floatY = Math.round(Math.sin(animTime * 5) * 1.5);
+  const offsetY = Math.round(labelOffsetY);
+  const suppressIdleNoise = Boolean(hideIdleStatusTag) && !isWorking && !isError && !selected;
 
   ctx.save();
 
   // 1. Compact name badge under feet when selected or hovered
   const dotColor = isError ? "#ef4444" : isWorking ? "#22c55e" : "#f59e0b";
-  ctx.font = "bold 7px monospace";
-  const shortName = name.length > 14 ? `${name.slice(0, 13)}…` : name;
-  const nameW = Math.ceil(ctx.measureText(shortName).width) + 11;
-  const nameX = Math.round(cx - nameW / 2);
-  const nameY = Math.round(y + 3);
+  if (!suppressIdleNoise) {
+    ctx.font = "bold 7px monospace";
+    const shortName = name.length > 14 ? `${name.slice(0, 13)}…` : name;
+    const nameW = Math.ceil(ctx.measureText(shortName).width) + 11;
+    const nameX = Math.round(cx - nameW / 2);
+    const nameY = Math.round(y + 3 + offsetY);
 
-  px(ctx, nameX, nameY, nameW, 9, selected ? "#1d4ed8" : "rgba(15, 23, 42, 0.82)");
-  px(ctx, nameX + 2, nameY + 3, 3, 3, dotColor);
-  ctx.fillStyle = "#f8fafc";
-  ctx.fillText(shortName, nameX + 7, nameY + 7);
+    px(ctx, nameX, nameY, nameW, 9, selected ? "#1d4ed8" : "rgba(15, 23, 42, 0.82)");
+    px(ctx, nameX + 2, nameY + 3, 3, 3, dotColor);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(shortName, nameX + 7, nameY + 7);
+  } else if (offsetY === 0) {
+    // Minimal 2x2 status indicator under unclustered idle character
+    px(ctx, cx - 2, Math.round(y + 3), 4, 4, "rgba(15, 23, 42, 0.7)");
+    px(ctx, cx - 1, Math.round(y + 4), 2, 2, dotColor);
+  }
 
   // 2. Overhead Reaction Emote OR Active Action Bubble
-  const bubbleTopY = Math.round(y - 36 + floatY);
+  const bubbleTopY = Math.round(y - 36 + floatY + offsetY);
 
   if (reaction) {
     // Crisp pixel speech bubble with reaction icon/text
@@ -423,7 +656,7 @@ export function drawPixelReactionAndTag(params: {
     ctx.textAlign = "center";
     ctx.fillText(reaction, cx, bubbleTopY + 8.5);
     ctx.textAlign = "left";
-  } else if (statusTag && (isWorking || isError || selected)) {
+  } else if (!suppressIdleNoise && statusTag && (isWorking || isError || selected)) {
     ctx.font = "bold 7px monospace";
     const clipped = statusTag.length > 21 ? `${statusTag.slice(0, 20)}…` : statusTag;
     const tw = Math.ceil(ctx.measureText(clipped).width) + 8;
@@ -448,8 +681,8 @@ export function drawPixelReactionAndTag(params: {
  */
 const portraitCache = new Map<string, string>();
 
-export function getAgentPixelPortraitUrl(deskId: string, style: CharacterStyle): string {
-  const key = `${deskId}-${style.shirt}`;
+export function getAgentPixelPortraitUrl(deskId: string, style: CharacterStyle, casualFriday = false): string {
+  const key = `${deskId}-${style.shirt}-${casualFriday ? "fri" : "std"}`;
   const cached = portraitCache.get(key);
   if (cached) return cached;
 
@@ -458,7 +691,7 @@ export function getAgentPixelPortraitUrl(deskId: string, style: CharacterStyle):
   c.height = 22;
   const ctx = c.getContext("2d")!;
   ctx.imageSmoothingEnabled = false;
-  const app = getPixelAppearance(deskId, style);
+  const app = getPixelAppearance(deskId, style, casualFriday);
 
   drawPixelCharacter({
     ctx,
@@ -477,3 +710,4 @@ export function getAgentPixelPortraitUrl(deskId: string, style: CharacterStyle):
   portraitCache.set(key, url);
   return url;
 }
+

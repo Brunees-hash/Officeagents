@@ -17,14 +17,28 @@ Al instalar este plugin en Antigravity, se registran automáticamente tanto la *
 | `generador-imagenes` | **Rincón Creativo** | Diseño visual, generación de imágenes, mockups UI y banners |
 | *(dinámico)* | **Anexo · Automatizaciones** | Aparece debajo de Ala Odoo ERP **solo cuando existen automatizaciones activas** (`mail`, `erp`, `network`, `code`, `calendar`) |
 
-## Vida en vivo en la oficina (v1.3.0 · 60 FPS + Pathfinding)
+## Novedades v1.4.0 & Vida en vivo en la oficina (60 FPS + Pathfinding)
 
-- **Lectura en vivo de `transcript.jsonl` + Hooks por turno**: vigila `C:\Users\<USUARIO>\.gemini\antigravity\brain\<conversation-id>\.system_generated\logs\transcript.jsonl` (y opcionalmente `antigravity-ide` y `antigravity-cli`). Los agentes permanecen atentos en su escritorio mientras el turno siga ejecutándose (con histéresis anti-parpadeo de 7s), sin irse a tomar café entre micro-pasos intermedios.
-- **Caminatas y salidas completas**:
-  - **Ida por café (`idle`)**: los agentes se levantan de su silla al terminar de verdad el turno, caminan por los pasillos hasta la cafetera, llevan su taza humeante al dispensador de agua o charlan entre ellos.
-  - **Subagentes temporales y refuerzos multi-chat**: trabajan en su ala o en la Sala de Juntas, y al terminar caminan hasta la **puerta principal** antes de retirarse de la oficina (sin desaparecer a mitad del pasillo).
-  - **Anexo Dinámico de Automatizaciones**: espacio completamente limpio y vacío debajo de Ala Odoo ERP mientras no haya rutinas configuradas; por cada automatización en `~/.gemini/config/sidecars/*/sidecar.json` nace su escritorio temático (buzón pixelado para correos, impresora para reportes Odoo, consola ping para red).
-  - **Explosión por Cancelación (`USER_CANCELED`)**: si cancelas una solicitud en marcha (o presionas `💥 Cancelar`), la computadora explota con flamas/humo pixelado y el agente reacciona asustado (`😱`).
+- **Lectura en vivo de `transcript.jsonl` + Hooks resilientes en Windows**: vigila `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (y opcionalmente `antigravity-ide`, `antigravity-cli` y `jetski`), con lectura tolerante a bloqueos transitorios NTFS (`EBUSY`/`EPERM`/`EACCES`) e histéresis de turno para no parpadear entre micro-pasos.
+- **4 Skins Visuales de Oficina (`officeSkin`)**: cambia al instante entre **Scranton Clásico**, **Cyber NOC Dark**, **Madera Cálida** y **Retro Game Boy** desde el selector de la cabecera (con persistencia de skin, tema claro/oscuro y zoom `1x`/`1.5x`).
+- **Menú contextual con clic derecho**: haz **clic derecho** sobre cualquier personaje del mapa 2D o tarjeta del panel inferior para abrir un menú flotante con 4 acciones rápidas:
+  - `📋 Abrir expediente`
+  - `📝 Copiar último resumen`
+  - `💬 Adjuntar al chat actual`
+  - `⚡ Asignar tarea rápida`
+- **Línea de Tiempo del Turno & Badges**: el expediente lateral incluye **`⏱ Línea de Tiempo del Turno`** con barra proporcional y duración de cada fase (`pensando`, `herramienta`, `subagentes`, `respuesta final`, `error`, `cancelado`), además de badges para `👀 Esperando tu confirmación` y `🔥 Swarm Activo`.
+- **3 Alertas Sonoras Retro 8-bit (Web Audio API)**: apagadas por defecto (`🔇 Silencio`), activables con `🔊 Sonido` en la cabecera para reproducir únicamente 3 efectos sintetizados 100% sin archivos externos: **explosión**, **alerta/error** y **tarea completada / Swarm finalizado**.
+- **Clima en Vivo & Ciclo Día/Tarde/Noche Bolivia (`UTC-4`)**: consulta no bloqueante a Open-Meteo (Auto IP, fijo `Santa Cruz, BO` o ciudad personalizada en `⚙ Carpetas`, con fallback offline inmediato a `Santa Cruz, BO`). Anima cielo, nubes, lluvia, relámpagos o neblina en la ventana y ajusta la iluminación ambiental (mañana, atardecer dorado y noche con brillo de monitores).
+- **Decoradores Progresivos por Épocas (BO & Estilo Camba 24 de Sep)**:
+  - Durante los días previos al evento (`decorating`), **2 ayudantes decoradores** entran con cajas por la puerta principal colocando guirnaldas antes de la decoración completa (`decorated`). También puedes probarlos en cualquier momento con `🎬 Previsualizar Decoradores` en `⚙ Carpetas`.
+  - Calendario boliviano completo: **24 de Septiembre · Efemérides de Santa Cruz (Estilo Camba)** con banderines verde-blanco-verde, **Sombrero de Saó** y flores de **Tajibo/Toborochi**, **6 de Agosto · Fiestas Patrias Bolivia**, **Carnaval Cruceño**, **Día del Trabajo**, **Año Nuevo Andino Amazónico Chaqueño**, **Halloween**, **Navidad** y **Año Nuevo**, más **Casual Friday** cada viernes.
+- **Horario de Almuerzo Bolivia (`12:30–14:00 BO`)**: hasta 3 agentes en espera salen a almorzar por la puerta principal (`🍽️ Almorzando (14:00)`), manteniendo personal activo dentro de la oficina; si reciben una tarea, alerta o interacción, regresan corriendo a su escritorio (`🏃`).
+- **Trofeos Dundie, Racha `SIN EXPLOSIONES` y Rescate con Extintor**:
+  - Cartel de seguridad en pared contando días calendario en hora Bolivia sin cancelaciones explosivas (reinicia a `00` con `USER_CANCELED` o `💥 Cancelar`) + modal **`🏆 Trofeos Dundie & Racha`** (accesible desde la cabecera, la repisa de Gerencia o el cartel) con **6 trofeos** desbloqueables.
+  - **Rescate con extintor**: tras una explosión (~4.5s), un compañero disponible o técnico auxiliar acude con un extintor rojo, rocía espuma blanca sobre el monitor humeante y restaura la estación.
+- **Animaciones expresivas, Props interactivos y Cola de Café**:
+  - Mirada a cámara estilo *Jim Halpert* (`👀 ¿Aprobamos?`) cuando `ask_question`, `exit_plan_mode` o la respuesta final termina con `?`; engranajes giratorios tras >15s pensando y destello de bombilla `💡` al actuar; aura *On Fire* y celebración con confeti **exclusivamente** en chats `/swarm` o con herramientas swarm.
+  - Cola ordenada de 4 lugares en la cafetera, asientos sin apilamiento para clones/subagentes, anexo dinámico limpio para automatizaciones y props interactivos en el mapa (TV DVD, fotocopiadora Xerox, dispensador de agua, plantas que florecen, repisa Dundie, cartel de explosiones y broma ocasional de engrapadora en gelatina).
 - **Modo Mini-Widget y Vista Expandida**: barra compacta con retratos pixel-art cuando estás programando y oficina completa en 1 clic.
 
 ## Instalación directa en Antigravity (Windows / macOS / Linux)
