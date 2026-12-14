@@ -2,16 +2,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
+  AgentSkillTag,
   AgentStatus,
   AgentStepSummary,
   AutomationMeta,
   BrainDirStatus,
   CharacterStyle,
+  ContextHealthInfo,
+  ContextHealthLevel,
   ConversationDetail,
+  DailyTaskLogItem,
   OfficeAgent,
   OfficeEvent,
   OfficePreferences,
   OfficeSnapshot,
+  PluginHealthStatus,
   SubagentRef,
   TurnPhaseItem,
   TurnState,
@@ -23,9 +28,12 @@ import {
   classifyAgentZone,
   classifyAutomationProp,
   cleanMarkdownForHumans,
+  computeNextCronRun,
   DEFAULT_OFFICE_ROSTER,
+  extractSkillTagsFromMarkdown,
   formatCronSchedule,
   formatToolActionSpanish,
+  getDefaultSkillsForAgent,
   ZONE_METADATA,
 } from "./zone-classifier.js";
 
@@ -80,6 +88,9 @@ export interface ParsedTranscript {
   awaitingConfirmation: boolean;
   thinkingSinceMs?: number | null;
   isSwarm: boolean;
+  workspaceLabel?: string | null;
+  isStalled?: boolean;
+  stalledSeconds?: number;
 }
 
 interface TelemetrySubagent {
@@ -151,6 +162,34 @@ const SIDECARS_SCAN_CACHE_TTL_MS = 6_000;
 const CUSTOM_AGENTS_CACHE_TTL_MS = 15_000;
 const WSL_HOMES_CACHE_TTL_MS = 30_000;
 const SWARM_TOOL_NAMES = new Set(["swarm", "post_message", "read_board", "swarm_wait"]);
+const GENERIC_WORKSPACE_NAMES = new Set([
+  "users",
+  "home",
+  "hp",
+  "antigravity",
+  ".gemini",
+  "brain",
+  "logs",
+  ".system_generated",
+  "tmp",
+  "temp",
+  "upload",
+  "uploads",
+  "scratch",
+  "desktop",
+  "documents",
+  "downloads",
+  "appdata",
+  "local",
+  "roaming",
+  "mnt",
+  "c",
+  "d",
+  "src",
+  "dist",
+  "config",
+  "plugins",
+]);
 const SKIP_SCAN_DIRS = new Set([
   "browser_sandbox",
   "scratch",
@@ -209,6 +248,61 @@ function parseIsoMs(iso: string | undefined): number | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
+}
+
+function shortConvKey(rawId: string): string {
+  const clean = String(rawId || "conv").replace(/[^a-zA-Z0-9_-]/g, "");
+  let hash = 2166136261;
+  for (let i = 0; i < rawId.length; i++) {
+    hash ^= rawId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(36).slice(0, 4);
+  const tail = clean.slice(-6) || "id";
+  return `${tail}-${hex}`;
+}
+
+function mergeSubagentLists(transcriptSubs: SubagentRef[], hookSubs: SubagentRef[]): SubagentRef[] {
+  if (hookSubs.length === 0) return transcriptSubs;
+  if (transcriptSubs.length === 0) return [...hookSubs];
+  const merged = transcriptSubs.map((s) => ({ ...s }));
+  const matchedIdx = new Set<number>();
+
+  for (const hsSub of hookSubs) {
+    let foundIdx = -1;
+    if (hsSub.conversationId) {
+      foundIdx = merged.findIndex(
+        (m, i) => !matchedIdx.has(i) && m.conversationId?.toLowerCase() === hsSub.conversationId?.toLowerCase(),
+      );
+    }
+    if (foundIdx < 0) {
+      const hsType = hsSub.typeName.toLowerCase();
+      const hsRole = hsSub.role.toLowerCase();
+      const hsSnippet = (hsSub.promptSnippet || "").slice(0, 32).toLowerCase();
+      foundIdx = merged.findIndex((m, i) => {
+        if (matchedIdx.has(i)) return false;
+        if (m.typeName.toLowerCase() !== hsType || m.role.toLowerCase() !== hsRole) return false;
+        if (hsType === "swarm-worker") return true;
+        if (hsSnippet && m.promptSnippet) {
+          return m.promptSnippet.slice(0, 32).toLowerCase() === hsSnippet;
+        }
+        return true;
+      });
+    }
+    if (foundIdx >= 0) {
+      matchedIdx.add(foundIdx);
+      const existing = merged[foundIdx];
+      merged[foundIdx] = {
+        ...existing,
+        status: hsSub.status,
+        promptSnippet: existing.promptSnippet || hsSub.promptSnippet,
+        zone: existing.zone || hsSub.zone,
+      };
+    } else {
+      merged.push({ ...hsSub });
+    }
+  }
+  return merged;
 }
 
 export function buildTurnTimeline(
@@ -431,6 +525,61 @@ function humanizeStepSummary(
   return humanized ? truncateText(humanized, 140) : type;
 }
 
+export function extractWorkspaceLabel(pathOrText: string | undefined | null): string | null {
+  if (!pathOrText) return null;
+  const raw = String(pathOrText).trim();
+  if (!raw) return null;
+
+  const winOrPosix = raw.match(/(?:file:\/\/\/|[A-Za-z]:[\\/]|\/(?:home|Users|mnt|workspace|repos?|projects?|opt)\/)[^\s"'`<>|\r\n]+/i);
+  const candidate = (winOrPosix ? winOrPosix[0] : raw).replace(/^file:\/\//i, "").replace(/\\/g, "/");
+  const segments = candidate.split("/").filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (!seg || seg.length < 2) continue;
+    if (/^[A-Za-z]:$/.test(seg)) continue;
+    if (/^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(seg)) continue;
+    if (seg.includes(".") && i === segments.length - 1) continue; // skip filenames like invoice.py
+    if (GENERIC_WORKSPACE_NAMES.has(seg.toLowerCase())) continue;
+    return truncateText(seg, 24);
+  }
+  return null;
+}
+
+export function computeContextHealth(
+  stepsCount: number,
+  fileSizeBytes: number,
+  turnTimeline?: TurnPhaseItem[],
+  totalTurnDurationMs?: number,
+): ContextHealthInfo {
+  const fileSizeKb = Math.max(1, Math.round(fileSizeBytes / 1024));
+  const phasesCount = turnTimeline && turnTimeline.length > 0 ? turnTimeline.length : 1;
+  const avgStepMs =
+    totalTurnDurationMs && totalTurnDurationMs > 0 ? Math.round(totalTurnDurationMs / phasesCount) : 1200;
+
+  let level: ContextHealthLevel = "green";
+  let label = "Conversación liviana y ágil";
+  let recommendation = "Buen margen de memoria. Puedes seguir trabajando con rapidez en este chat.";
+
+  if (stepsCount > 75 || fileSizeKb > 450) {
+    level = "orange";
+    label = "Conversación extensa";
+    recommendation = "Ya acumuló bastantes pasos; conviene abrir un chat nuevo pronto para mantener respuestas rápidas.";
+  } else if (stepsCount >= 35 || fileSizeKb >= 180) {
+    level = "yellow";
+    label = "Conversación intermedia";
+    recommendation = "Ritmo estable. Aún hay espacio cómodo antes de cambiar a una conversación nueva.";
+  }
+
+  return {
+    level,
+    stepsCount,
+    fileSizeKb,
+    avgStepMs,
+    label,
+    recommendation,
+  };
+}
+
 /**
  * Pure parser for Antigravity's transcript.jsonl / transcript_full.jsonl / chunked JSONL files.
  * Evaluates turn-level completion rather than flipping idle between individual mini-steps.
@@ -467,14 +616,42 @@ export function parseTranscriptContent(
   let currentTurnSubagentStart = 0;
   let turnStartStepIndex = 0;
   let isSwarmTurn = false;
+  let workspaceLabel: string | null = null;
 
   const recentTools: string[] = [];
   const definedSubagents = new Set<string>();
   const invokedSubagents: SubagentRef[] = [];
   const completedSubagentIds = new Set<string>();
+  const activeSwarmWorkers = new Map<string, { name: string; brief: string; zone: ZoneId }>();
+  let swarmRosterMaterializedInTurn = false;
   const scheduledTasks: Array<{ prompt: string; cron: string; createdAt: string }> = [];
   const steps: AgentStepSummary[] = [];
   const contentParts: string[] = [];
+
+  const upsertSwarmSubagentInCurrentTurn = (workerName: string, briefText: string, zone: ZoneId) => {
+    const swarmConvId = `swarm-${shortConvKey(meta.conversationId)}-${workerName.toLowerCase()}`;
+    completedSubagentIds.delete(swarmConvId.toLowerCase());
+    const promptSnippet = truncateText(
+      cleanMarkdownForHumans(briefText) || `Misión Swarm (${workerName})`,
+      110,
+    );
+    for (let k = currentTurnSubagentStart; k < invokedSubagents.length; k++) {
+      if (invokedSubagents[k].conversationId?.toLowerCase() === swarmConvId.toLowerCase()) {
+        invokedSubagents[k].promptSnippet = promptSnippet;
+        invokedSubagents[k].zone = zone;
+        invokedSubagents[k].status = "working";
+        return;
+      }
+    }
+    invokedSubagents.push({
+      conversationId: swarmConvId,
+      typeName: "swarm-worker",
+      role: workerName,
+      promptSnippet,
+      zone,
+      status: "working",
+    });
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -548,7 +725,14 @@ export function parseTranscriptContent(
       activeTool = null;
       lastToolActionHuman = null;
       currentTurnSubagentStart = invokedSubagents.length;
+      swarmRosterMaterializedInTurn = false;
       isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
+      if (isSwarmTurn && activeSwarmWorkers.size > 0) {
+        for (const worker of activeSwarmWorkers.values()) {
+          upsertSwarmSubagentInCurrentTurn(worker.name, worker.brief, worker.zone);
+        }
+        swarmRosterMaterializedInTurn = true;
+      }
       if (cleaned) {
         hasHumanTurn = true;
         const cleanHumanPrompt = cleanMarkdownForHumans(cleaned);
@@ -583,19 +767,108 @@ export function parseTranscriptContent(
 
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
+      const tcLower = tc.name.toLowerCase();
       if (!recordCanceled) {
         wasCanceled = false;
       }
       if (!firstToolArgs && tc.args) {
         firstToolArgs = tc.args;
       }
+      if (!workspaceLabel && tc.args) {
+        const pathCandidate =
+          (typeof tc.args.Cwd === "string" && tc.args.Cwd) ||
+          (typeof tc.args.TargetFile === "string" && tc.args.TargetFile) ||
+          (typeof tc.args.AbsolutePath === "string" && tc.args.AbsolutePath) ||
+          (typeof tc.args.SearchPath === "string" && tc.args.SearchPath) ||
+          "";
+        if (pathCandidate) {
+          workspaceLabel = extractWorkspaceLabel(pathCandidate);
+        }
+      }
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args, lastUserPromptClean);
       lastToolActionHuman = currentAction;
-      if (SWARM_TOOL_NAMES.has(tc.name.toLowerCase())) {
+      if (SWARM_TOOL_NAMES.has(tcLower)) {
         isSwarmTurn = true;
+        if (!swarmRosterMaterializedInTurn && activeSwarmWorkers.size > 0) {
+          for (const worker of activeSwarmWorkers.values()) {
+            upsertSwarmSubagentInCurrentTurn(worker.name, worker.brief, worker.zone);
+          }
+          swarmRosterMaterializedInTurn = true;
+        }
+      }
+      if (tcLower === "swarm_wait") {
+        waitingOnSubagents = true;
+      }
+
+      if (tcLower === "swarm" && tc.args) {
+        const action = String(tc.args.action ?? "").toLowerCase();
+        if (action === "add") {
+          waitingOnSubagents = true;
+          swarmRosterMaterializedInTurn = true;
+          const rawName = String(tc.args.name ?? "swarm").trim() || "swarm";
+          const brief = String(tc.args.brief ?? "").trim();
+          const tasks = Array.isArray(tc.args.tasks)
+            ? tc.args.tasks.map((x) => String(x ?? "").trim()).filter(Boolean)
+            : [];
+          const n =
+            typeof tc.args.n === "number" && Number.isFinite(tc.args.n) && tc.args.n > 1
+              ? Math.min(20, Math.floor(tc.args.n))
+              : 1;
+
+          const entries: Array<{ wName: string; wBrief: string }> = [];
+          if (tasks.length > 0) {
+            for (let idx = 0; idx < tasks.length; idx++) {
+              const wName = tasks.length > 1 || n > 1 ? `${rawName}-${idx + 1}` : rawName;
+              const wBrief = brief ? `${tasks[idx]} · ${brief}` : tasks[idx];
+              entries.push({ wName, wBrief });
+            }
+          } else if (n > 1) {
+            for (let k = 1; k <= n; k++) {
+              entries.push({ wName: `${rawName}-${k}`, wBrief: brief });
+            }
+          } else {
+            entries.push({ wName: rawName, wBrief: brief });
+          }
+
+          for (const { wName, wBrief } of entries) {
+            const classified = classifyAgentZone({
+              typeName: wName,
+              role: wName,
+              contentSample: `${wName} ${wBrief}`.slice(0, 280),
+            });
+            activeSwarmWorkers.set(wName.toLowerCase(), {
+              name: wName,
+              brief: wBrief,
+              zone: classified.zone,
+            });
+            upsertSwarmSubagentInCurrentTurn(wName, wBrief, classified.zone);
+          }
+        } else if (action === "kill") {
+          const killName = String(tc.args.name ?? "").trim().toLowerCase();
+          if (killName) {
+            activeSwarmWorkers.delete(killName);
+            completedSubagentIds.add(`swarm-${shortConvKey(meta.conversationId)}-${killName}`.toLowerCase());
+          }
+        }
+      }
+
+      if (tcLower === "manage_subagents" && tc.args) {
+        const subAct = String(tc.args.Action ?? "").toLowerCase();
+        if (subAct === "kill_all") {
+          for (let k = currentTurnSubagentStart; k < invokedSubagents.length; k++) {
+            const cid = invokedSubagents[k].conversationId;
+            if (cid) completedSubagentIds.add(cid.toLowerCase());
+          }
+        } else if (subAct === "kill" && Array.isArray(tc.args.ConversationIds)) {
+          for (const cid of tc.args.ConversationIds) {
+            if (typeof cid === "string" && cid.trim()) {
+              completedSubagentIds.add(cid.trim().toLowerCase());
+            }
+          }
+        }
       }
 
       if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
@@ -638,12 +911,17 @@ export function parseTranscriptContent(
     if (cleaned && invokedSubagents.length > 0 && /conversationId/i.test(cleaned)) {
       const idMatches = cleaned.match(/"conversationId"\s*:\s*"([^"]+)"/gi);
       if (idMatches) {
-        let uIdx = Math.max(0, invokedSubagents.length - idMatches.length);
-        for (const rawMatch of idMatches) {
-          const val = rawMatch.replace(/"conversationId"\s*:\s*"/i, "").replace(/"$/, "");
-          if (val && uIdx < invokedSubagents.length) {
-            invokedSubagents[uIdx].conversationId = val;
-            uIdx++;
+        const unassignedIndices: number[] = [];
+        for (let k = 0; k < invokedSubagents.length; k++) {
+          if (invokedSubagents[k].typeName !== "swarm-worker" && !invokedSubagents[k].conversationId) {
+            unassignedIndices.push(k);
+          }
+        }
+        const sliceStart = Math.max(0, unassignedIndices.length - idMatches.length);
+        for (let mIdx = 0; mIdx < idMatches.length && sliceStart + mIdx < unassignedIndices.length; mIdx++) {
+          const val = idMatches[mIdx].replace(/"conversationId"\s*:\s*"/i, "").replace(/"$/, "");
+          if (val) {
+            invokedSubagents[unassignedIndices[sliceStart + mIdx]].conversationId = val;
           }
         }
       }
@@ -683,7 +961,9 @@ export function parseTranscriptContent(
         latestSummary = truncateText(cleanMarkdownForHumans(text.trim()), 190);
         const currentTurnSubs = invokedSubagents.slice(currentTurnSubagentStart);
         const allCurrentSubsDone = currentTurnSubs.every(
-          (s) => s.conversationId && completedSubagentIds.has(s.conversationId.toLowerCase()),
+          (s) =>
+            (s.conversationId && completedSubagentIds.has(s.conversationId.toLowerCase())) ||
+            s.typeName === "swarm-worker",
         );
         if (toolCalls.length === 0 && allCurrentSubsDone) {
           waitingOnSubagents = false;
@@ -806,6 +1086,9 @@ export function parseTranscriptContent(
     ((isConfirmationTool && !turnDeliveredFinalReply) || isWaitingStatus || finalReplyEndsWithQuestion);
   const lastTurnSteps = steps.slice(turnStartStepIndex);
 
+  const fallbackWorkspace =
+    workspaceLabel || extractWorkspaceLabel(contentParts.join(" ")) || extractWorkspaceLabel(meta.transcriptPath);
+
   return {
     conversationId: meta.conversationId,
     sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
@@ -833,10 +1116,12 @@ export function parseTranscriptContent(
     awaitingConfirmation,
     thinkingSinceMs: null,
     isSwarm: isSwarmTurn,
+    workspaceLabel: fallbackWorkspace,
   };
 }
 
 export class BrainWatcher {
+  private readonly dataDir?: string;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly dirScanCache = new Map<
     string,
@@ -853,7 +1138,7 @@ export class BrainWatcher {
   private customAgentDefsCache: {
     key: string;
     scannedAtMs: number;
-    defs: Array<{ name: string; description: string; filePath: string }>;
+    defs: Array<{ name: string; description: string; filePath: string; skills: AgentSkillTag[] }>;
   } | null = null;
   private sidecarAutomationsCache: {
     key: string;
@@ -870,6 +1155,10 @@ export class BrainWatcher {
   private watchers: fs.FSWatcher[] = [];
   private watchedPaths = new Set<string>();
   private lastParsed: ParsedTranscript[] = [];
+
+  constructor(dataDir?: string) {
+    this.dataDir = dataDir;
+  }
 
   private getWslWindowsHomes(): string[] {
     if (process.platform !== "linux") return [];
@@ -1052,6 +1341,136 @@ export class BrainWatcher {
     return resolved;
   }
 
+  private getCandidateSidecarDirs(preferences: OfficePreferences, overrideDataDir?: string): string[] {
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
+    const effectiveDataDir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    return [
+      customSidecarsDir,
+      effectiveDataDir ? path.join(effectiveDataDir, "sidecars") : "",
+      ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
+      ...(preferences.customBrainDir
+        ? [path.resolve(preferences.customBrainDir, "..", "sidecars")]
+        : []),
+    ].filter(Boolean);
+  }
+
+  private loadAutomationOverrides(overrideDataDir?: string): Record<string, boolean> {
+    const dir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
+    if (!dir) return {};
+    const filePath = path.join(dir, "automation-overrides.json");
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+        const out: Record<string, boolean> = {};
+        if (raw && typeof raw === "object") {
+          for (const [k, v] of Object.entries(raw)) {
+            if (typeof v === "boolean") out[k] = v;
+          }
+        }
+        return out;
+      }
+    } catch {
+      // ignore corrupted override file
+    }
+    return {};
+  }
+
+  public createAutomation(
+    input: { name: string; cron: string; prompt: string },
+    dataDir: string,
+    preferences: OfficePreferences,
+  ): DiscoveredAutomation {
+    const rawName = input.name.trim() || "Automatización";
+    const cron = input.cron.trim() || "0 8 * * *";
+    const prompt = input.prompt.trim() || rawName;
+    const slugBase = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 28) || "auto";
+    const id = `${slugBase}-${Date.now().toString(36).slice(-4)}`;
+
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim() || "";
+    const preferredRoot =
+      customSidecarsDir || path.join(os.homedir(), ".gemini", "config", "sidecars");
+    const fallbackRoot = path.join(dataDir, "sidecars");
+
+    const sidecarPayload = {
+      id,
+      displayName: rawName,
+      name: rawName,
+      schedule: cron,
+      cron,
+      prompt,
+      enabled: true,
+      paused: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    try {
+      const targetDir = path.join(preferredRoot, id);
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "sidecar.json"), JSON.stringify(sidecarPayload, null, 2), "utf8");
+    } catch {
+      const targetDir = path.join(fallbackRoot, id);
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "sidecar.json"), JSON.stringify(sidecarPayload, null, 2), "utf8");
+    }
+
+    this.sidecarAutomationsCache = null;
+    return {
+      id,
+      name: rawName,
+      prompt,
+      cron,
+      scheduleLabel: formatCronSchedule(cron),
+      paused: false,
+      source: "sidecar",
+      lastRunAt: null,
+    };
+  }
+
+  public toggleAutomation(
+    id: string,
+    paused: boolean,
+    dataDir: string,
+    preferences: OfficePreferences,
+  ): boolean {
+    let updatedFile = false;
+    const dirs = this.getCandidateSidecarDirs(preferences, dataDir);
+    for (const root of dirs) {
+      const jsonPath = path.join(root, id, "sidecar.json");
+      if (!fs.existsSync(jsonPath)) continue;
+      try {
+        const raw = readTextResilient(jsonPath);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        parsed.enabled = !paused;
+        parsed.paused = paused;
+        fs.writeFileSync(jsonPath, JSON.stringify(parsed, null, 2), "utf8");
+        updatedFile = true;
+      } catch {
+        // fallback to override persistence below
+      }
+    }
+
+    const effectiveDir = dataDir || this.dataDir || "";
+    if (effectiveDir) {
+      try {
+        const overrides = this.loadAutomationOverrides(effectiveDir);
+        overrides[id] = paused;
+        fs.mkdirSync(effectiveDir, { recursive: true });
+        fs.writeFileSync(path.join(effectiveDir, "automation-overrides.json"), JSON.stringify(overrides, null, 2), "utf8");
+      } catch {
+        // non-fatal
+      }
+    }
+
+    this.sidecarAutomationsCache = null;
+    return updatedFile || Boolean(effectiveDir);
+  }
+
   /**
    * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
    * plus any active /schedule cron jobs from recent conversations.
@@ -1064,7 +1483,8 @@ export class BrainWatcher {
   ): DiscoveredAutomation[] {
     const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
     const customBrainKey = preferences.customBrainDir?.trim() ?? "";
-    const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}`;
+    const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}::${this.dataDir ?? ""}`;
+    const overrides = this.loadAutomationOverrides();
 
     let sidecarItems: DiscoveredAutomation[];
     if (
@@ -1074,15 +1494,7 @@ export class BrainWatcher {
     ) {
       sidecarItems = this.sidecarAutomationsCache.items;
     } else {
-      const homes = [os.homedir(), ...this.getWslWindowsHomes()];
-      const candidateDirs = [
-        customSidecarsDir,
-        ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
-        ...(preferences.customBrainDir
-          ? [path.resolve(preferences.customBrainDir, "..", "sidecars")]
-          : []),
-      ].filter(Boolean);
-
+      const candidateDirs = this.getCandidateSidecarDirs(preferences);
       const seenSidecarIds = new Set<string>();
       sidecarItems = [];
 
@@ -1118,7 +1530,7 @@ export class BrainWatcher {
             ).trim();
             const name = String(data.displayName ?? data.name ?? entry.name).trim();
             const enabled = data.enabled !== undefined ? Boolean(data.enabled) : data.paused !== undefined ? !data.paused : true;
-            const paused = !enabled;
+            const paused = overrides[id] !== undefined ? overrides[id] : !enabled;
             const lastRunAt = typeof data.lastRunAt === "string" ? data.lastRunAt : null;
 
             // Require non-empty cron schedule and reject internal monitor/poll sidecars
@@ -1150,7 +1562,9 @@ export class BrainWatcher {
     }
 
     const seen = new Set<string>(sidecarItems.map((item) => item.id));
-    const results: DiscoveredAutomation[] = [...sidecarItems];
+    const results: DiscoveredAutomation[] = sidecarItems.map((item) =>
+      overrides[item.id] !== undefined ? { ...item, paused: overrides[item.id] } : item,
+    );
 
     // Also detect active/recent in-chat /schedule cron jobs from non-internal conversations
     for (const t of transcripts) {
@@ -1169,7 +1583,7 @@ export class BrainWatcher {
           prompt: st.prompt,
           cron: st.cron,
           scheduleLabel: formatCronSchedule(st.cron),
-          paused: false,
+          paused: overrides[schedId] ?? false,
           source: "schedule",
           lastRunAt: st.createdAt,
         });
@@ -1179,10 +1593,55 @@ export class BrainWatcher {
     return results;
   }
 
+  public getHookTelemetryHealth(hookSessions: TelemetrySession[], nowMs = Date.now()): {
+    hooksFileExists: boolean;
+    lastHookEventAt: string | null;
+    lastHookAgeSec: number | null;
+    activeHookSessions: number;
+  } {
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    const hooksCandidates = [
+      process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "hooks.json") : "",
+      path.resolve(process.cwd(), "hooks.json"),
+      ...homes.map((h) => path.join(h, ".gemini", "config", "plugins", "ai-office", "hooks.json")),
+    ].filter(Boolean);
+    const hooksFileExists = hooksCandidates.some((p) => fs.existsSync(p));
+
+    let maxUpdatedMs = 0;
+    let activeHookSessions = 0;
+    for (const sess of hookSessions) {
+      if (sess.updatedAtMs && sess.updatedAtMs > maxUpdatedMs) {
+        maxUpdatedMs = sess.updatedAtMs;
+      }
+      if (sess.status === "working" && sess.turnActive) {
+        activeHookSessions++;
+      }
+    }
+    for (const home of homes) {
+      const telemetryFile = path.join(home, ".gemini", "ai-office-telemetry", "live-sessions.json");
+      try {
+        if (fs.existsSync(telemetryFile)) {
+          const st = fs.statSync(telemetryFile);
+          if (st.mtimeMs > maxUpdatedMs) maxUpdatedMs = st.mtimeMs;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return {
+      hooksFileExists,
+      lastHookEventAt: maxUpdatedMs > 0 ? new Date(maxUpdatedMs).toISOString() : null,
+      lastHookAgeSec: maxUpdatedMs > 0 ? Math.max(0, Math.round((nowMs - maxUpdatedMs) / 1000)) : null,
+      activeHookSessions,
+    };
+  }
+
   public discoverCustomAgentDefinitions(): Array<{
     name: string;
     description: string;
     filePath: string;
+    skills: AgentSkillTag[];
   }> {
     const nowMs = Date.now();
     const cacheKey = `${process.env.PLUGIN_ROOT ?? ""}::${process.cwd()}`;
@@ -1206,8 +1665,31 @@ export class BrainWatcher {
       ]),
     ].filter(Boolean);
 
+    // Discover custom SKILL.md folders (e.g. creador-videos, ai-office)
+    const installedSkillIds = new Set<string>();
+    const skillDirs = [
+      process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "skills") : "",
+      path.resolve(process.cwd(), "skills"),
+      ...homes.flatMap((h) => [
+        path.join(h, ".gemini", "skills"),
+        path.join(h, ".gemini", "config", "skills"),
+      ]),
+    ].filter(Boolean);
+    for (const sDir of skillDirs) {
+      if (!fs.existsSync(sDir)) continue;
+      try {
+        for (const entry of fs.readdirSync(sDir, { withFileTypes: true })) {
+          if (entry.isDirectory() && fs.existsSync(path.join(sDir, entry.name, "SKILL.md"))) {
+            installedSkillIds.add(entry.name.toLowerCase());
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     const seenNames = new Set<string>();
-    const discovered: Array<{ name: string; description: string; filePath: string }> = [];
+    const discovered: Array<{ name: string; description: string; filePath: string; skills: AgentSkillTag[] }> = [];
 
     for (const dir of candidateDirs) {
       if (!fs.existsSync(dir)) continue;
@@ -1254,7 +1736,12 @@ export class BrainWatcher {
           const normKey = name.toLowerCase().replace(/_/g, "-");
           if (!seenNames.has(normKey)) {
             seenNames.add(normKey);
-            discovered.push({ name, description, filePath: mdPath });
+            const cl = classifyAgentZone({ typeName: name, role: name, contentSample: description });
+            const skills = extractSkillTagsFromMarkdown(raw, cl.zone);
+            if (normKey.includes("generador") && installedSkillIds.has("creador-videos") && !skills.some((s) => s.id === "creador-videos")) {
+              skills.unshift({ id: "creador-videos", label: "Videos (creador-videos)", icon: "🎬" });
+            }
+            discovered.push({ name, description, filePath: mdPath, skills: skills.slice(0, 5) });
           }
         } catch {
           // Ignore unreadable files
@@ -1354,7 +1841,7 @@ export class BrainWatcher {
 
   private findTranscriptFiles(
     rootDir: string,
-    maxDepth = 4,
+    maxDepth = 7,
   ): Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }> {
     if (!fs.existsSync(rootDir)) {
       this.dirScanCache.delete(rootDir);
@@ -1380,6 +1867,8 @@ export class BrainWatcher {
     }
 
     const results: Array<{ conversationId: string; transcriptPath: string; chunkPaths?: string[] }> = [];
+    const seenPaths = new Set<string>();
+    const seenConvIds = new Set<string>();
 
     const visit = (dir: string, depth: number) => {
       if (depth > maxDepth) return;
@@ -1393,16 +1882,21 @@ export class BrainWatcher {
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         if (SKIP_SCAN_DIRS.has(entry.name) || SKIP_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
-        if (entry.name.startsWith(".") && entry.name !== ".system_generated") continue;
+        if (entry.name.startsWith(".")) continue;
         const fullDir = path.join(dir, entry.name);
         const logSource = this.resolveConversationLogSource(fullDir);
-        if (logSource) {
+        if (logSource && !seenPaths.has(logSource.primaryPath)) {
+          seenPaths.add(logSource.primaryPath);
+          let convId = entry.name;
+          if (seenConvIds.has(convId)) {
+            convId = path.relative(rootDir, fullDir).replace(/\\/g, "/");
+          }
+          seenConvIds.add(convId);
           results.push({
-            conversationId: entry.name,
+            conversationId: convId,
             transcriptPath: logSource.primaryPath,
             chunkPaths: logSource.chunkPaths,
           });
-          continue;
         }
         if (depth < maxDepth) {
           visit(fullDir, depth + 1);
@@ -1830,8 +2324,8 @@ export class BrainWatcher {
           for (const sub of existing.invokedSubagents) {
             if (sub.status === "working") sub.status = "canceled";
           }
-          if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
-            existing.invokedSubagents = hookSubs;
+          if (hookSubs.length > 0) {
+            existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
           }
         } else if (existing.status === "canceled") {
           if (hookResumedAfterCancel) {
@@ -1844,7 +2338,7 @@ export class BrainWatcher {
             existing.currentAction = hookAction;
             existing.errorMessage = hs.error;
             if (hookSubs.length > 0) {
-              existing.invokedSubagents = hookSubs;
+              existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
             }
           }
         } else if (transcriptAlreadyFinished) {
@@ -1886,9 +2380,12 @@ export class BrainWatcher {
           } else if (hs.isSwarm) {
             existing.isSwarm = true;
           }
+          if (!existing.workspaceLabel && hs.cwd) {
+            existing.workspaceLabel = extractWorkspaceLabel(hs.cwd);
+          }
           if (hs.error) existing.errorMessage = hs.error;
-          if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
-            existing.invokedSubagents = hookSubs;
+          if (hookSubs.length > 0) {
+            existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
           }
         }
       } else {
@@ -1922,16 +2419,29 @@ export class BrainWatcher {
           awaitingConfirmation: Boolean(hs.awaitingConfirmation) && hs.status !== "canceled" && hs.status !== "error",
           thinkingSinceMs: null,
           isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn),
+          workspaceLabel: extractWorkspaceLabel(hs.cwd || hs.transcriptPath),
         });
       }
     }
 
     const mergedTranscripts = Array.from(transcriptById.values());
+    const envStallMs = Number(process.env.AI_OFFICE_STALL_MS);
+    const stallThresholdMs = Number.isFinite(envStallMs) && envStallMs > 0 ? envStallMs : 135_000;
 
-    // Update long-thinking start timer per conversation
+    // Update long-thinking start timer, workspace labels, and soft stall watchdog per conversation
     for (const t of mergedTranscripts) {
+      const hs = hookById.get(t.conversationId);
+      if (!t.workspaceLabel && hs?.cwd) {
+        t.workspaceLabel = extractWorkspaceLabel(hs.cwd);
+      }
+      if (t.status === "working") {
+        const lastActMs = Math.max(t.mtimeMs || 0, hs?.updatedAtMs || 0);
+        if (lastActMs > 0 && nowMs - lastActMs >= stallThresholdMs) {
+          t.isStalled = true;
+          t.stalledSeconds = Math.round((nowMs - lastActMs) / 1000);
+        }
+      }
       if (t.turnState === "thinking") {
-        const hs = hookById.get(t.conversationId);
         const hookSince =
           typeof hs?.thinkingStartedAtMs === "number" && hs.thinkingStartedAtMs > 0
             ? hs.thinkingStartedAtMs
@@ -2002,6 +2512,7 @@ export class BrainWatcher {
         awaitingConfirmation: false,
         thinkingSinceMs: null,
         isSwarm: false,
+        skills: getDefaultSkillsForAgent(desk.deskId, desk.zone),
         characterStyle: desk.characterStyle,
       });
     }
@@ -2009,6 +2520,7 @@ export class BrainWatcher {
     const dynamicAgents: OfficeAgent[] = [];
     const automationAgents: OfficeAgent[] = [];
     const claimedCustomDesks = new Set<string>();
+    const customSkillsByDesk = new Map<string, AgentSkillTag[]>();
 
     // Materialize dynamic Automation Annex stations ONLY for existing automations (zero clutter if none exist!)
     let autoSeed = 0;
@@ -2035,6 +2547,7 @@ export class BrainWatcher {
       }
 
       const propType = classifyAutomationProp(`${auto.name} ${auto.prompt}`);
+      const nextCron = computeNextCronRun(auto.cron, auto.paused, new Date(nowMs));
       const autoMeta: AutomationMeta = {
         id: auto.id,
         cron: auto.cron,
@@ -2042,6 +2555,10 @@ export class BrainWatcher {
         paused: auto.paused,
         propType,
         lastRunAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt,
+        nextRunAt: nextCron.nextRunAt,
+        nextRunInLabel: nextCron.nextRunInLabel,
+        source: auto.source,
+        prompt: auto.prompt,
       };
 
       const status: AgentStatus = auto.paused
@@ -2081,6 +2598,10 @@ export class BrainWatcher {
         awaitingConfirmation: Boolean(matchingRun?.awaitingConfirmation),
         thinkingSinceMs: matchingRun?.thinkingSinceMs ?? null,
         isSwarm: Boolean(matchingRun?.isSwarm),
+        workspaceLabel: matchingRun?.workspaceLabel ?? null,
+        isStalled: matchingRun?.isStalled,
+        stalledSeconds: matchingRun?.stalledSeconds,
+        skills: getDefaultSkillsForAgent(auto.name, "automatizaciones"),
         automationMeta: autoMeta,
         characterStyle: tempCharacterStyle(autoSeed + 2, DEFAULT_OFFICE_ROSTER[0].characterStyle),
       });
@@ -2094,11 +2615,15 @@ export class BrainWatcher {
         role: def.name,
         contentSample: def.description,
       });
+      if (def.skills.length > 0) {
+        customSkillsByDesk.set(classified.preferredDeskId, def.skills);
+      }
       const existing = deskAssignments.get(classified.preferredDeskId);
       if (existing && !claimedCustomDesks.has(classified.preferredDeskId) && classified.preferredDeskId !== "desk-principal-boss") {
         claimedCustomDesks.add(classified.preferredDeskId);
         existing.summary = def.description;
         existing.conversationTitle = `Agente instalado: ${def.name}`;
+        existing.skills = def.skills;
       } else if (!claimedCustomDesks.has(`custom-${def.name}`)) {
         claimedCustomDesks.add(`custom-${def.name}`);
         const baseDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
@@ -2126,6 +2651,7 @@ export class BrainWatcher {
           awaitingConfirmation: false,
           thinkingSinceMs: null,
           isSwarm: false,
+          skills: def.skills,
           characterStyle: baseDesk.characterStyle,
         });
       }
@@ -2133,6 +2659,7 @@ export class BrainWatcher {
 
     // 5. Bind real conversations + spawn CLONES when multiple chats use the same agent
     const boundDesks = new Set<string>();
+    const busyDesks = new Set<string>();
     const deskCloneCount = new Map<string, number>();
     const representedChildIds = new Set<string>();
 
@@ -2164,6 +2691,8 @@ export class BrainWatcher {
       const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
       const parentTranscript = hint ? transcriptById.get(hint.parentId) : undefined;
 
+      const agentSkills =
+        customSkillsByDesk.get(targetDesk.deskId) ?? getDefaultSkillsForAgent(targetDesk.deskId, classified.zone);
       const baseAgent: OfficeAgent = {
         id: t.conversationId,
         deskId: targetDesk.deskId,
@@ -2189,29 +2718,41 @@ export class BrainWatcher {
         awaitingConfirmation: Boolean(t.awaitingConfirmation),
         thinkingSinceMs: t.thinkingSinceMs ?? null,
         isSwarm: Boolean(t.isSwarm || parentTranscript?.isSwarm),
+        workspaceLabel: t.workspaceLabel ?? parentTranscript?.workspaceLabel ?? null,
+        isStalled: t.isStalled,
+        stalledSeconds: t.stalledSeconds,
+        contextLevel: computeContextHealth(t.stepsCount, t.fileSize).level,
+        skills: agentSkills,
         characterStyle: targetDesk.characterStyle,
       };
 
+      const isActiveConv = t.status === "working" || t.status === "error" || t.status === "canceled";
       if (!boundDesks.has(targetDesk.deskId)) {
         boundDesks.add(targetDesk.deskId);
+        if (isActiveConv) busyDesks.add(targetDesk.deskId);
         deskCloneCount.set(targetDesk.deskId, 1);
         deskAssignments.set(targetDesk.deskId, baseAgent);
-      } else if (t.status === "working" || t.status === "error" || t.status === "canceled") {
-        const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
-        deskCloneCount.set(targetDesk.deskId, nextNum);
-        dynamicAgents.push({
-          ...baseAgent,
-          deskId: `${targetDesk.deskId}-clone-${nextNum}-${t.conversationId.slice(0, 6)}`,
-          name: `${baseName} #${nextNum}`,
-          role: `Refuerzo Chat #${nextNum} · ${baseAgent.role}`,
-          isTemporary: true,
-          cloneIndex: nextNum,
-          characterStyle: tempCharacterStyle(nextNum, targetDesk.characterStyle),
-        });
+      } else if (isActiveConv) {
+        if (!busyDesks.has(targetDesk.deskId)) {
+          busyDesks.add(targetDesk.deskId);
+          deskAssignments.set(targetDesk.deskId, baseAgent);
+        } else {
+          const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
+          deskCloneCount.set(targetDesk.deskId, nextNum);
+          dynamicAgents.push({
+            ...baseAgent,
+            deskId: `${targetDesk.deskId}-clone-${nextNum}-${shortConvKey(t.conversationId)}`,
+            name: `${baseName} #${nextNum}`,
+            role: `Refuerzo Chat #${nextNum} · ${baseAgent.role}`,
+            isTemporary: true,
+            cloneIndex: nextNum,
+            characterStyle: tempCharacterStyle(nextNum, targetDesk.characterStyle),
+          });
+        }
       }
     }
 
-    // 6. Materialize invoked/temporary subagents cleanly with stable keys
+    // 6. Materialize invoked/temporary subagents & Swarm workers cleanly with stable keys
     let tempVisitorSeed = 0;
     for (const parent of prioritized) {
       if (parent.invokedSubagents.length === 0) continue;
@@ -2233,6 +2774,8 @@ export class BrainWatcher {
           contentSample: sub.promptSnippet,
         });
         const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === subClassified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+        const isSwarmWorker = sub.typeName === "swarm-worker";
+        const subIsActive = sub.status === "working" || sub.status === "canceled";
         const isKnownPermanentType = [
           "analista-en-vivo",
           "analista_en_vivo",
@@ -2248,15 +2791,27 @@ export class BrainWatcher {
           "generador_imagenes",
         ].includes(sub.typeName.toLowerCase());
 
-        const subId = sub.conversationId || `temp-${parent.conversationId.slice(0, 8)}-${idx}`;
+        const subId = sub.conversationId || `temp-${shortConvKey(parent.conversationId)}-${idx}`;
+        const subSkills =
+          customSkillsByDesk.get(targetDesk.deskId) ?? getDefaultSkillsForAgent(targetDesk.deskId, subClassified.zone);
 
-        if (!boundDesks.has(targetDesk.deskId) && targetDesk.deskId !== "desk-principal-boss" && (isKnownPermanentType || sub.typeName === "browser")) {
+        if (
+          targetDesk.deskId !== "desk-principal-boss" &&
+          !busyDesks.has(targetDesk.deskId) &&
+          (subIsActive || !boundDesks.has(targetDesk.deskId)) &&
+          (isKnownPermanentType || sub.typeName === "browser" || isSwarmWorker)
+        ) {
           boundDesks.add(targetDesk.deskId);
+          if (subIsActive) busyDesks.add(targetDesk.deskId);
           deskCloneCount.set(targetDesk.deskId, 1);
           deskAssignments.set(targetDesk.deskId, {
             id: subId,
             deskId: targetDesk.deskId,
-            name: sub.role && sub.role !== sub.typeName ? `${targetDesk.name} (${truncateText(sub.role, 18)})` : targetDesk.name,
+            name: isSwarmWorker
+              ? `${targetDesk.name} (🐝 ${truncateText(sub.role, 16)})`
+              : sub.role && sub.role !== sub.typeName
+                ? `${targetDesk.name} (${truncateText(sub.role, 18)})`
+                : targetDesk.name,
             role: subClassified.displayRole || targetDesk.role,
             zone: subClassified.zone,
             status: sub.status,
@@ -2279,28 +2834,39 @@ export class BrainWatcher {
             isSubagent: true,
             awaitingConfirmation: false,
             thinkingSinceMs: null,
-            isSwarm: Boolean(parent.isSwarm),
+            isSwarm: Boolean(parent.isSwarm || isSwarmWorker),
+            workspaceLabel: parent.workspaceLabel ?? null,
+            isStalled: parent.isStalled,
+            stalledSeconds: parent.stalledSeconds,
+            skills: subSkills,
             characterStyle: targetDesk.characterStyle,
           });
-        } else if (sub.status === "working" || sub.status === "canceled") {
+        } else if (subIsActive) {
           tempVisitorSeed++;
           const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
           deskCloneCount.set(targetDesk.deskId, nextNum);
 
-          const cleanLabel =
-            isKnownPermanentType
+          const cleanLabel = isSwarmWorker
+            ? `🐝 ${truncateText(sub.role, 20)}`
+            : isKnownPermanentType
               ? `${subClassified.displayName || sub.typeName} #${nextNum}`
               : sub.role && sub.role.toLowerCase() !== sub.typeName.toLowerCase()
                 ? `${truncateText(sub.role, 18)} [Temp]`
                 : `${sub.typeName} [Temp #${tempVisitorSeed}]`;
 
+          const roleLabel = isSwarmWorker
+            ? `Agente Swarm · ${subClassified.displayRole || targetDesk.role}`
+            : isKnownPermanentType
+              ? `Refuerzo Paralelo #${nextNum}`
+              : `Auxiliar Temporal (${sub.typeName})`;
+
+          const safeTypeSlug = sub.typeName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "sub";
+
           dynamicAgents.push({
             id: subId,
-            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${sub.typeName}-${idx}`,
+            deskId: `desk-temp-${shortConvKey(parent.conversationId)}-${safeTypeSlug}-${idx}`,
             name: cleanLabel,
-            role: isKnownPermanentType
-              ? `Refuerzo Paralelo #${nextNum}`
-              : `Auxiliar Temporal (${sub.typeName})`,
+            role: roleLabel,
             zone: subClassified.zone,
             status: sub.status,
             turnState: sub.status === "canceled" ? "canceled" : "tool",
@@ -2311,8 +2877,8 @@ export class BrainWatcher {
             activeTool: sub.typeName,
             conversationId: sub.conversationId ?? parent.conversationId,
             parentConversationId: parent.conversationId,
-            conversationTitle: `Subagente temporal de: ${parent.title}`,
-            summary: sub.promptSnippet || `Subagente temporal invocado con TypeName="${sub.typeName}".`,
+            conversationTitle: `${isSwarmWorker ? "Equipo Swarm" : "Subagente"} de: ${parent.title}`,
+            summary: sub.promptSnippet || `Agente paralelo invocado con TypeName="${sub.typeName}".`,
             subagentsCount: 0,
             subagents: [],
             lastUpdatedAt: parent.lastUpdatedAt,
@@ -2324,7 +2890,9 @@ export class BrainWatcher {
             cloneIndex: nextNum,
             awaitingConfirmation: false,
             thinkingSinceMs: null,
-            isSwarm: Boolean(parent.isSwarm),
+            isSwarm: Boolean(parent.isSwarm || isSwarmWorker),
+            workspaceLabel: parent.workspaceLabel ?? null,
+            skills: subSkills,
             characterStyle: tempCharacterStyle(tempVisitorSeed, targetDesk.characterStyle),
           });
         }
@@ -2379,6 +2947,53 @@ export class BrainWatcher {
       };
     });
 
+    const dailyLog: DailyTaskLogItem[] = [...mergedTranscripts]
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .filter((t) => t.hasHumanTurn || t.status !== "idle")
+      .slice(0, 15)
+      .map((t) => {
+        const classified = classifyAgentZone({
+          title: t.title,
+          activeTool: t.activeTool,
+          recentTools: t.recentTools,
+          contentSample: t.contentSample,
+        });
+        const timeline = buildTurnTimeline(t.lastTurnSteps ?? t.steps, nowMs);
+        const outcome: DailyTaskLogItem["outcome"] =
+          t.status === "canceled"
+            ? "canceled"
+            : t.status === "error"
+              ? "error"
+              : t.status === "working"
+                ? "working"
+                : "done";
+        return {
+          id: `day-${t.conversationId}`,
+          timestamp: t.lastUpdatedAt,
+          agentName: classified.displayName || ZONE_METADATA[classified.zone].name,
+          zone: classified.zone,
+          title: t.title,
+          actionSummary: t.currentAction,
+          durationMs: timeline.totalTurnDurationMs,
+          outcome,
+          workspaceLabel: t.workspaceLabel ?? null,
+        };
+      });
+
+    const hookHealth = this.getHookTelemetryHealth(hookSessions, nowMs);
+    const pluginHealth: PluginHealthStatus = {
+      version: "1.5.0",
+      hooksFileExists: hookHealth.hooksFileExists,
+      lastHookEventAt: hookHealth.lastHookEventAt,
+      lastHookAgeSec: hookHealth.lastHookAgeSec,
+      activeHookSessions: hookHealth.activeHookSessions,
+      brainDirsConnected: brainDirs.filter((d) => d.exists).length,
+      transcriptsCount: mergedTranscripts.length,
+      sidecarsCount: automations.length,
+      customAgentsCount: customDefs.length,
+      sseSupported: false,
+    };
+
     return {
       generatedAt: nowIso,
       dataMode: "live",
@@ -2394,6 +3009,8 @@ export class BrainWatcher {
       agents,
       automations: automationAgents,
       recentEvents,
+      dailyLog,
+      pluginHealth,
     };
   }
 
@@ -2411,6 +3028,13 @@ export class BrainWatcher {
     const mergedDefined = Array.from(new Set([...(parsed?.definedSubagents ?? []), ...customNames]));
     const timelineSteps = parsed?.lastTurnSteps ?? parsed?.steps ?? [];
     const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(timelineSteps);
+    const contextHealth = computeContextHealth(
+      parsed?.stepsCount ?? agent.stepsCount,
+      parsed?.fileSize ?? 0,
+      turnTimeline,
+      totalTurnDurationMs,
+    );
+    const skills = agent.skills ?? getDefaultSkillsForAgent(agent.deskId, agent.zone);
 
     return {
       agent,
@@ -2418,6 +3042,8 @@ export class BrainWatcher {
       steps: parsed?.steps ?? [],
       turnTimeline,
       totalTurnDurationMs,
+      contextHealth,
+      skills,
       definedSubagents: mergedDefined,
       invokedSubagents: parsed?.invokedSubagents ?? agent.subagents,
     };

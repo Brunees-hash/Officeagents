@@ -165,8 +165,9 @@ export function renderInspectorDrawer(options: {
   detail: ConversationDetail | null;
   loading: boolean;
   canAttachContext: boolean;
+  coffeeNeed?: number;
 }): string {
-  const { detail, loading, canAttachContext } = options;
+  const { detail, loading, canAttachContext, coffeeNeed = 0 } = options;
 
   if (loading && !detail) {
     return `
@@ -186,8 +187,19 @@ export function renderInspectorDrawer(options: {
 
   if (!detail) return "";
 
-  const { agent, steps, definedSubagents, invokedSubagents, transcriptPath, turnTimeline, totalTurnDurationMs } = detail;
+  const {
+    agent,
+    steps,
+    definedSubagents,
+    invokedSubagents,
+    transcriptPath,
+    turnTimeline,
+    totalTurnDurationMs,
+    contextHealth,
+    skills,
+  } = detail;
   const zone = ZONE_METADATA[agent.zone];
+  const resolvedSkills = skills ?? agent.skills ?? [];
 
   return `
     <div class="inspector-backdrop" data-action="close-inspector">
@@ -196,6 +208,11 @@ export function renderInspectorDrawer(options: {
           <div>
             <div class="brand-title">${escapeHtml(agent.name)}</div>
             <div class="brand-sub">${escapeHtml(agent.automationMeta ? "Automatización Programada" : agent.role)} · ${escapeHtml(zone.name)}</div>
+            ${
+              agent.workspaceLabel
+                ? `<div style="margin-top:4px;"><span class="workspace-pill">📁 ${escapeHtml(agent.workspaceLabel)}</span></div>`
+                : ""
+            }
           </div>
           <button class="btn" data-action="close-inspector" aria-label="Cerrar inspector">✕</button>
         </div>
@@ -208,6 +225,16 @@ export function renderInspectorDrawer(options: {
           <span class="stat-chip" style="background: var(--ao-surface-alt); color: var(--ao-muted);">
             ${agent.stepsCount} acciones
           </span>
+          ${
+            agent.isStalled && agent.status === "working"
+              ? `<span class="stat-chip stalled-badge">⏳ Demorado (${agent.stalledSeconds ?? 135}s)</span>`
+              : ""
+          }
+          ${
+            !agent.automationMeta && coffeeNeed > 0
+              ? `<span class="stat-chip" style="background: var(--ao-surface-alt); color: var(--ao-text);">☕ Carga café: ${Math.min(4, coffeeNeed)}/4</span>`
+              : ""
+          }
           ${
             agent.awaitingConfirmation
               ? `<span class="stat-chip confirm-badge">👀 Esperando tu confirmación</span>`
@@ -246,14 +273,20 @@ export function renderInspectorDrawer(options: {
             ? `<div class="inspector-section">
                  <div class="section-label">Automatización Programada</div>
                  <div class="info-box">
-                   <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                   <div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:4px; align-items:center;">
                      <strong>${escapeHtml(agent.automationMeta.scheduleLabel)}</strong>
                      <span style="font-family:var(--ao-mono); font-size:11px; color:${agent.automationMeta.paused ? "var(--ao-idle)" : "var(--ao-working)"};">
                        ${agent.automationMeta.paused ? "⏸ Pausada" : "⏱ Activa"}
                      </span>
                    </div>
                    <div class="brand-sub">
-                     Estación: ${escapeHtml(agent.automationMeta.propType)} · Horario: <code>${escapeHtml(agent.automationMeta.scheduleLabel)}</code>
+                     Estación: ${escapeHtml(agent.automationMeta.propType)} · Cron: <code>${escapeHtml(agent.automationMeta.cron)}</code>
+                   </div>
+                   <div class="auto-card-footer" style="margin-top:8px;">
+                     <span class="brand-sub">⏳ Próxima corrida: <strong>${escapeHtml(agent.automationMeta.nextRunInLabel ?? (agent.automationMeta.paused ? "En pausa" : "Programada"))}</strong></span>
+                     <button class="btn" data-action="toggle-automation" data-auto-id="${escapeHtml(agent.automationMeta.id)}" data-paused="${agent.automationMeta.paused ? "true" : "false"}">
+                       ${agent.automationMeta.paused ? "▶ Reactivar" : "⏸ Pausar"}
+                     </button>
                    </div>
                  </div>
                </div>`
@@ -274,6 +307,34 @@ export function renderInspectorDrawer(options: {
             }
           </div>
         </div>
+
+        ${
+          contextHealth
+            ? `<div class="inspector-section">
+                 <div class="section-label">🚦 Salud de la conversación y velocidad</div>
+                 <div class="context-health-card">
+                   <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                     <span class="context-pill ${contextHealth.level}">${escapeHtml(contextHealth.label)}</span>
+                     <span class="timeline-total">${contextHealth.stepsCount} pasos · ${contextHealth.fileSizeKb} KB · ${formatDurationMs(contextHealth.avgStepMs)}/paso</span>
+                   </div>
+                   <div class="brand-sub">${escapeHtml(contextHealth.recommendation)}</div>
+                 </div>
+               </div>`
+            : ""
+        }
+
+        ${
+          resolvedSkills.length > 0
+            ? `<div class="inspector-section">
+                 <div class="section-label">🧰 Habilidades integradas (${resolvedSkills.length})</div>
+                 <div class="skill-chip-list">
+                   ${resolvedSkills
+                     .map((s) => `<span class="skill-chip">${escapeHtml(s.icon)} ${escapeHtml(s.label)}</span>`)
+                     .join("")}
+                 </div>
+               </div>`
+            : ""
+        }
 
         ${
           canAttachContext

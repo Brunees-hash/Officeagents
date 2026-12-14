@@ -11,7 +11,17 @@ export type SpritePose =
   | "camera_look"
   | "celebrate";
 
-export type HeldItem = "none" | "coffee" | "folder" | "brush" | "extinguisher" | "wrench" | "box" | "garland";
+export type HeldItem =
+  | "none"
+  | "coffee"
+  | "folder"
+  | "brush"
+  | "extinguisher"
+  | "wrench"
+  | "box"
+  | "garland"
+  | "umbrella"
+  | "delivery_box";
 
 export interface PixelAppearance {
   skin: string;
@@ -534,19 +544,38 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
       px(ctx, bx - 1, by + 2, 2, 2, appearance.skin);
       px(ctx, bx + 7, by + 2, 2, 2, appearance.skin);
     }
+  } else if (heldItem === "umbrella") {
+    const ux = cx - 7;
+    const uy = headTop - 6;
+    px(ctx, cx, uy + 5, 1, 7, "#475569");
+    px(ctx, cx - 1, uy + 11, 2, 1, "#92400e");
+    px(ctx, ux + 2, uy, 10, 2, "#0284c7");
+    px(ctx, ux, uy + 2, 14, 3, "#38bdf8");
+    px(ctx, ux + 4, uy + 2, 4, 3, "#0ea5e9");
+    px(ctx, cx, uy - 1, 1, 1, "#cbd5e1");
+  } else if (heldItem === "delivery_box") {
+    const dx = effectiveFacing === "left" ? cx - 11 : effectiveFacing === "right" ? cx + 3 : cx - 5;
+    const dy = torsoTop + 2;
+    px(ctx, dx - 1, dy - 1, 12, 6, "#78350f");
+    px(ctx, dx, dy, 10, 4, "#fde68a");
+    px(ctx, dx + 1, dy + 1, 8, 2, "#f59e0b");
+    px(ctx, dx + 3, dy + 1, 4, 2, "#dc2626");
+    const steam = Math.floor(animTime * 4) % 2;
+    px(ctx, dx + 3 + steam, dy - 3, 1, 2, "rgba(255,255,255,0.75)");
+    px(ctx, dx + 7 - steam, dy - 4, 1, 2, "rgba(255,255,255,0.6)");
   }
 
   ctx.restore();
 }
 
 /**
- * Draws spinning thinking gears (>15s), a flashing lightbulb on insight, or a Swarm energy aura.
+ * Draws spinning thinking gears (>15s), a flashing lightbulb on insight, Swarm energy aura, or stalled watchdog hourglass.
  */
 export function drawThinkingGearsOrBulb(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
-  mode: "gears" | "bulb" | "on_fire",
+  mode: "gears" | "bulb" | "on_fire" | "hourglass",
   animTime: number,
 ): void {
   const cx = Math.round(x);
@@ -589,6 +618,16 @@ export function drawThinkingGearsOrBulb(
       px(ctx, bx + 4, by + 1, 1, 1, "#fef08a");
       px(ctx, bx, by - 3, 1, 2, "#fef08a");
     }
+  } else if (mode === "hourglass") {
+    const hx = cx + 8;
+    const hy = cy - 28 + Math.round(Math.sin(animTime * 4));
+    const sandTick = Math.floor(animTime * 3) % 2;
+    px(ctx, hx - 3, hy, 7, 1, "#92400e");
+    px(ctx, hx - 3, hy + 8, 7, 1, "#92400e");
+    px(ctx, hx - 2, hy + 1, 5, 3, "#fde68a");
+    px(ctx, hx - 1, hy + 4, 3, 1, "#f59e0b");
+    px(ctx, hx - 2, hy + 5, 5, 3, "#fef3c7");
+    px(ctx, hx - 1, hy + 6 + sandTick, 3, 2 - sandTick, "#f59e0b");
   } else {
     // Subtle shimmering Swarm gold/orange energy sparks around character
     for (let i = 0; i < 6; i++) {
@@ -597,6 +636,90 @@ export function drawThinkingGearsOrBulb(
       const sy = Math.round(cy - 10 - ((animTime * 14 + i * 4) % 14));
       const color = i % 3 === 0 ? "#fef08a" : i % 3 === 1 ? "#facc15" : "#fb923c";
       px(ctx, sx, sy, 1, i % 2 === 0 ? 2 : 1, color);
+    }
+  }
+
+  ctx.restore();
+}
+
+export function drawPixelOfficePet(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    x: number;
+    y: number;
+    kind: "dog" | "cat";
+    sleeping: boolean;
+    startled: boolean;
+    facing: Facing;
+    animTime: number;
+  },
+): void {
+  const cx = Math.round(opts.x);
+  const jump = opts.startled ? -Math.abs(Math.round(Math.sin(opts.animTime * 16) * 4)) : 0;
+  const step = !opts.sleeping && !opts.startled ? Math.round(Math.sin(opts.animTime * 10)) : 0;
+  const cy = Math.round(opts.y) + jump;
+  const dir = opts.facing === "left" ? -1 : 1;
+
+  ctx.save();
+  px(ctx, cx - 5, Math.round(opts.y) + 1, 10, 3, "rgba(0,0,0,0.22)");
+
+  if (opts.kind === "dog") {
+    const fur = "#d97706";
+    const lightFur = "#fde68a";
+    const ear = "#78350f";
+    if (opts.sleeping) {
+      px(ctx, cx - 5, cy - 4, 10, 5, "#18181b");
+      px(ctx, cx - 4, cy - 3, 8, 3, fur);
+      px(ctx, cx - 4, cy - 4, 4, 3, lightFur);
+      px(ctx, cx - 2, cy - 3, 1, 1, "#18181b");
+      if (Math.floor(opts.animTime * 2) % 2 === 0) {
+        ctx.font = "bold 6px monospace";
+        ctx.fillStyle = "#e0f2fe";
+        ctx.fillText("z", cx + 4, cy - 6);
+      }
+    } else {
+      // Wagging tail
+      const tailWag = Math.floor(opts.animTime * 10) % 2 === 0 ? -1 : 1;
+      px(ctx, cx - dir * 5, cy - 6 + tailWag, 2, 2, fur);
+      // Body + legs
+      px(ctx, cx - 4, cy - 6, 8, 5, fur);
+      px(ctx, cx - 3, cy - 2, 2, 2 + (step > 0 ? 1 : 0), lightFur);
+      px(ctx, cx + 1, cy - 2, 2, 2 - (step > 0 ? 1 : 0), lightFur);
+      // Red collar
+      px(ctx, cx + dir * 2, cy - 6, 2, 1, "#ef4444");
+      // Head & floppy ears
+      const hx = cx + (dir > 0 ? 1 : -6);
+      px(ctx, hx, cy - 10, 6, 5, fur);
+      px(ctx, hx + (dir > 0 ? 0 : 4), cy - 10, 2, 4, ear);
+      px(ctx, hx + (dir > 0 ? 3 : 1), cy - 9, 1, 1, "#18181b");
+      px(ctx, hx + (dir > 0 ? 5 : 0), cy - 8, 1, 1, "#18181b");
+    }
+  } else {
+    // Sleek Scranton Tuxedo/Bandit Cat!
+    const fur = "#1e293b";
+    const chest = "#f8fafc";
+    if (opts.sleeping) {
+      px(ctx, cx - 5, cy - 4, 9, 4, fur);
+      px(ctx, cx - 2, cy - 3, 3, 2, chest);
+      px(ctx, cx - 4, cy - 5, 1, 1, fur);
+      px(ctx, cx - 2, cy - 5, 1, 1, fur);
+      if (Math.floor(opts.animTime * 2) % 2 === 0) {
+        ctx.font = "bold 6px monospace";
+        ctx.fillStyle = "#e0f2fe";
+        ctx.fillText("z", cx + 4, cy - 6);
+      }
+    } else {
+      const tailSway = Math.floor(opts.animTime * 6) % 2 === 0 ? -1 : 0;
+      px(ctx, cx - dir * 5, cy - 8 + tailSway, 2, 4, fur);
+      px(ctx, cx - 4, cy - 5, 8, 4, fur);
+      px(ctx, cx + dir * 2, cy - 4, 2, 3, chest);
+      px(ctx, cx - 3, cy - 1, 1, 2, chest);
+      px(ctx, cx + 2, cy - 1, 1, 2, chest);
+      const hx = cx + (dir > 0 ? 1 : -5);
+      px(ctx, hx, cy - 9, 5, 4, fur);
+      px(ctx, hx, cy - 11, 1, 2, fur);
+      px(ctx, hx + 4, cy - 11, 1, 2, fur);
+      px(ctx, hx + (dir > 0 ? 3 : 1), cy - 8, 1, 1, "#4ade80");
     }
   }
 

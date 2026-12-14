@@ -9,6 +9,7 @@ import type {
   ConversationDetail,
   DundieTrophy,
   OfficeAgent,
+  OfficePetKind,
   OfficePreferences,
   OfficeSkinId,
   OfficeSnapshot,
@@ -16,15 +17,21 @@ import type {
   SeasonalEventId,
   ZoneId,
 } from "../server/types.js";
-import { buildDemoConversationDetail, buildDemoSnapshot } from "../server/demo-simulator.js";
-import { ZONE_METADATA } from "../server/zone-classifier.js";
+import {
+  buildDemoConversationDetail,
+  buildDemoSnapshot,
+  createDemoAutomation,
+  toggleDemoAutomation,
+} from "../server/demo-simulator.js";
+import { QUICK_SUMMON_TEMPLATES, ZONE_METADATA } from "../server/zone-classifier.js";
 import { PixelOfficeSimulation } from "./office-sim.js";
 import type { ClickablePropId } from "./pixel-map.js";
 import { getAgentPixelPortraitUrl } from "./pixel-sprites.js";
 import { renderInspectorDrawer } from "./inspector.js";
-import { playOfficeSound } from "./sound-fx.js";
+import { playOfficeSound, syncAmbientOfficeAudio } from "./sound-fx.js";
 
 const POLL_INTERVAL_MS = 1500;
+const SSE_FALLBACK_POLL_MS = 12_000;
 
 interface ContextMenuState {
   agentId: string;
@@ -44,10 +51,14 @@ interface UiState {
   inspectorLoading: boolean;
   settingsOpen: boolean;
   summonOpen: boolean;
+  automationOpen: boolean;
   dundiesOpen: boolean;
   contextMenu: ContextMenuState | null;
   summonAgentType: string;
   summonNewChat: boolean;
+  activityTab: "live" | "daily";
+  searchQuery: string;
+  sseConnected: boolean;
   toast: string | null;
 }
 
@@ -65,6 +76,11 @@ const localFallbackPrefs: OfficePreferences = {
   weatherLocationMode: "auto",
   weatherCustomCity: null,
   seasonalMode: "auto",
+  autoFollowCamera: true,
+  ecoMode: true,
+  desktopNotifications: false,
+  ambientSound: false,
+  officePet: "dog",
 };
 
 const FALLBACK_DUNDIES: DundieTrophy[] = [
@@ -136,14 +152,18 @@ const state: UiState = {
   inspectorLoading: false,
   settingsOpen: false,
   summonOpen: false,
+  automationOpen: false,
   dundiesOpen: false,
   contextMenu: null,
   summonAgentType: "odoo-qa-auditor",
   summonNewChat: false,
+  activityTab: "live",
+  searchQuery: "",
+  sseConnected: false,
   toast: null,
 };
 
-const app = new App({ name: "Antigravity AI Office", version: "1.4.0" }, {});
+const app = new App({ name: "Antigravity AI Office", version: "1.5.0" }, {});
 const root = document.getElementById("app") as HTMLDivElement;
 
 // Persistent DOM layout slots so the 60 FPS <canvas> never unmounts during snapshot polls!
@@ -164,6 +184,26 @@ const canvasMount = document.getElementById("canvas-mount") as HTMLDivElement;
 const bottomSlot = document.getElementById("bottom-slot") as HTMLDivElement;
 const overlaySlot = document.getElementById("overlay-slot") as HTMLDivElement;
 
+function focusCameraOnWorldPoint(worldX: number, worldY: number): void {
+  const autoFollow = state.snapshot?.preferences.autoFollowCamera !== false;
+  if (!autoFollow || state.snapshot?.preferences.viewMode === "mini") return;
+  const cw = sim.canvas.clientWidth || sim.canvas.width;
+  const ch = sim.canvas.clientHeight || sim.canvas.height;
+  const vw = canvasMount.clientWidth;
+  const vh = canvasMount.clientHeight;
+  if (cw <= vw && ch <= vh) return;
+  const pxX = (worldX / sim.canvas.width) * cw;
+  const pxY = (worldY / sim.canvas.height) * ch;
+  const targetLeft = Math.max(0, Math.min(cw - vw, pxX - vw / 2));
+  const targetTop = Math.max(0, Math.min(ch - vh, pxY - vh / 2));
+  try {
+    canvasMount.scrollTo({ left: targetLeft, top: targetTop, behavior: "smooth" });
+  } catch {
+    canvasMount.scrollLeft = targetLeft;
+    canvasMount.scrollTop = targetTop;
+  }
+}
+
 const sim = new PixelOfficeSimulation({
   isDark: state.isDark,
   skin: localFallbackPrefs.officeSkin ?? "scranton",
@@ -179,14 +219,19 @@ const sim = new PixelOfficeSimulation({
   onSoundEvent: (kind) => {
     playOfficeSound(kind, Boolean(state.snapshot?.preferences.soundAlerts));
   },
+  onCameraFocus: (worldX, worldY) => {
+    focusCameraOnWorldPoint(worldX, worldY);
+  },
 });
 canvasMount.appendChild(sim.canvas);
 
 let pollInFlight = false;
 let pollTimer: number | null = null;
+let eventSource: EventSource | null = null;
 let hostContext: ReturnType<App["getHostContext"]> | undefined;
 let prefsMutationSeq = 0;
 let localOfflineExplosions = 0;
+const prevAgentStates = new Map<string, { status: string; awaiting: boolean }>();
 
 function escapeHtml(value: string): string {
   return value
@@ -262,6 +307,8 @@ function renderAutomationsPanel(automations: OfficeAgent[]): string {
           .map((auto) => {
             const icon = automationPropIcon(auto.automationMeta?.propType);
             const scheduleLabel = auto.automationMeta?.scheduleLabel ?? "Programada";
+            const nextRunLabel = auto.automationMeta?.nextRunInLabel;
+            const autoId = auto.automationMeta?.id ?? auto.id;
             const status = automationStatusChip(auto);
             const isPaused = Boolean(auto.automationMeta?.paused);
             return `
@@ -271,7 +318,7 @@ function renderAutomationsPanel(automations: OfficeAgent[]): string {
                   <div class="automation-icon" aria-hidden="true">${icon}</div>
                   <div style="min-width:0;">
                     <div class="agent-name">${escapeHtml(auto.name)}</div>
-                    <span class="automation-cron-pill">⏰ ${escapeHtml(scheduleLabel)}</span>
+                    <span class="automation-cron-pill">⏰ ${escapeHtml(scheduleLabel)}${nextRunLabel ? ` · ${escapeHtml(nextRunLabel)}` : ""}</span>
                   </div>
                 </div>
                 <span class="stat-chip ${status.chipClass}" style="padding:2px 7px; font-size:10.5px;">
@@ -283,9 +330,14 @@ function renderAutomationsPanel(automations: OfficeAgent[]): string {
                 <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(auto.id)}" title="Ver resumen de automatización">
                   ${escapeHtml(auto.currentAction)}
                 </div>
-                <button class="mini-task-btn annex-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(auto.id)}" title="Probar ejecución en el Anexo">
-                  ▶ Probar
-                </button>
+                <div class="controls-row" style="gap:4px;">
+                  <button class="mini-task-btn" data-action="toggle-automation" data-auto-id="${escapeHtml(autoId)}" data-paused="${isPaused ? "true" : "false"}" title="${isPaused ? "Reactivar automatización" : "Pausar automatización"}">
+                    ${isPaused ? "▶" : "⏸"}
+                  </button>
+                  <button class="mini-task-btn annex-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(auto.id)}" title="Probar ejecución en el Anexo">
+                    ▶ Probar
+                  </button>
+                </div>
               </div>
             </div>`;
           })
@@ -317,6 +369,9 @@ function syncPreferencesFromSnapshot(snapshot: OfficeSnapshot): void {
 
   const skin: OfficeSkinId = prefs.officeSkin ?? "scranton";
   sim.setSkin(skin);
+  sim.setEcoModeEnabled(prefs.ecoMode !== false);
+  sim.setOfficePet(prefs.officePet ?? "dog");
+  syncAmbientOfficeAudio(Boolean(prefs.ambientSound && prefs.soundAlerts), snapshot.counts.working > 0);
 
   if (prefs.themeMode === "dark" || prefs.themeMode === "light") {
     const wantDark = prefs.themeMode === "dark";
@@ -395,12 +450,26 @@ function applyOfflineStatsFallback(snapshot: OfficeSnapshot): void {
         bestDaysWithoutExplosion: 1,
         lastExplosionDateBo: null,
         totalExplosions: localOfflineExplosions,
-        odooTasksCount: 0,
-        ciscoTasksCount: 0,
-        creativeTasksCount: 0,
-        swarmsCompletedCount: 0,
-        subagentsSummonedCount: 0,
+        odooTasksCount: 4,
+        ciscoTasksCount: 3,
+        creativeTasksCount: 2,
+        swarmsCompletedCount: 1,
+        subagentsSummonedCount: 2,
         nightOwlCount: 0,
+        weeklyByZone: {
+          principal: 5,
+          odoo: 4,
+          cisco: 3,
+          creativo: 2,
+          automatizaciones: snapshot.automations?.length ?? 2,
+        },
+        employeeOfTheMonth: {
+          deskId: "desk-odoo-qa",
+          name: "Browser QA Odoo",
+          role: "Browser QA & Auditoría ERP",
+          zone: "odoo",
+          tasksCompleted: 4,
+        },
         dundies: FALLBACK_DUNDIES.map((d) =>
           d.id === "dundie-survivor"
             ? {
@@ -500,13 +569,22 @@ function openContextMenu(agentId: string, clientX: number, clientY: number): voi
 }
 
 function handlePropClick(propId: ClickablePropId): void {
-  if (propId === "dundie_shelf" || propId === "explosion_sign") {
+  if (
+    propId === "dundie_shelf" ||
+    propId === "explosion_sign" ||
+    propId === "dundie_showcase" ||
+    propId === "employee_plaque"
+  ) {
     state.contextMenu = null;
     state.dundiesOpen = true;
     renderOverlay();
     return;
   }
-  if (propId === "plant_boss" || propId === "plant_cisco" || propId === "plant_annex") {
+  if (propId === "whiteboard") {
+    showToast("📌 Pizarra viva: post-its sincronizados con alas activas");
+  } else if (propId === "wall_extinguisher") {
+    showToast("🧯 Extintor: haz 3 clics seguidos para simulacro de evacuación");
+  } else if (propId === "plant_boss" || propId === "plant_cisco" || propId === "plant_annex") {
     showToast("🌱 ¡Planta regada! Floreció en la oficina");
   } else if (propId === "copier") {
     showToast("📄 PC LOAD LETTER · Xerox lanzando papel");
@@ -515,6 +593,238 @@ function handlePropClick(propId: ClickablePropId): void {
   } else if (propId === "water_cooler") {
     showToast("💧 Charla junto al dispensador de agua");
   }
+}
+
+function syncSearchSpotlight(focusCamera = false): void {
+  const q = state.searchQuery.trim().toLowerCase();
+  if (!q || !state.snapshot) {
+    sim.setSearchSpotlight([]);
+    return;
+  }
+  const all = [...state.snapshot.agents, ...(state.snapshot.automations ?? [])];
+  const matchedIds: string[] = [];
+  for (const a of all) {
+    const haystack = [
+      a.name,
+      a.role,
+      a.currentAction,
+      a.conversationTitle,
+      a.workspaceLabel ?? "",
+      a.zone,
+    ]
+      .join(" ")
+      .toLowerCase();
+    if (haystack.includes(q)) {
+      matchedIds.push(a.id);
+    }
+  }
+  sim.setSearchSpotlight(matchedIds);
+  if (focusCamera && matchedIds.length > 0) {
+    const pos = sim.getActorWorldPosition(matchedIds[0]);
+    if (pos) focusCameraOnWorldPoint(pos.x, pos.y);
+  }
+}
+
+function evaluateDesktopNotifications(snapshot: OfficeSnapshot): void {
+  const isFirstSeed = prevAgentStates.size === 0;
+  const enabled = Boolean(snapshot.preferences.desktopNotifications);
+  const canNotify =
+    !isFirstSeed &&
+    enabled &&
+    typeof Notification !== "undefined" &&
+    Notification.permission === "granted";
+
+  for (const agent of [...snapshot.agents, ...(snapshot.automations ?? [])]) {
+    const prev = prevAgentStates.get(agent.id);
+    const curAwaiting = Boolean(agent.awaitingConfirmation);
+    if (canNotify && prev) {
+      if (agent.status === "error" && prev.status !== "error") {
+        try {
+          new Notification(`⚠️ Alerta en ${agent.name}`, {
+            body: agent.errorMessage ?? agent.currentAction,
+          });
+        } catch {
+          // Ignore Notification errors inside restricted webviews
+        }
+      } else if (curAwaiting && !prev.awaiting && agent.status !== "error" && agent.status !== "canceled") {
+        try {
+          new Notification(`👀 ${agent.name} espera tu confirmación`, {
+            body: agent.currentAction,
+          });
+        } catch {
+          // Ignore
+        }
+      } else if (prev.status === "working" && agent.status === "idle") {
+        try {
+          new Notification(`✅ ${agent.name} completó su tarea`, {
+            body: agent.conversationTitle || agent.currentAction,
+          });
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    prevAgentStates.set(agent.id, { status: agent.status, awaiting: curAwaiting });
+  }
+}
+
+function applyIncomingSnapshot(nextSnap: OfficeSnapshot, forceTop = false): void {
+  applyOfflineStatsFallback(nextSnap);
+  evaluateDesktopNotifications(nextSnap);
+  state.snapshot = nextSnap;
+  syncPreferencesFromSnapshot(nextSnap);
+  sim.syncSnapshot(nextSnap);
+  syncSearchSpotlight(false);
+  renderChrome(forceTop);
+}
+
+async function copyDailyStandupReport(): Promise<void> {
+  const snap = state.snapshot;
+  if (!snap) return;
+  const boNow = new Date(Date.now() - 4 * 3600_000).toISOString().slice(0, 10);
+  const log = snap.dailyLog ?? [];
+  const lines: string[] = [
+    `# 📋 Resumen Diario — Antigravity AI Office (${boNow} BO)`,
+    `- Racha sin explosiones: **${snap.stats?.daysWithoutExplosion ?? 0} días** (Total explosiones: ${snap.stats?.totalExplosions ?? 0})`,
+  ];
+  if (snap.stats?.weeklyByZone) {
+    const wb = snap.stats.weeklyByZone;
+    lines.push(
+      `- Carga semanal por ala: Principal ${wb.principal} · Odoo ${wb.odoo} · Cisco ${wb.cisco} · Creativo ${wb.creativo} · Anexo ${wb.automatizaciones}`,
+    );
+  }
+  lines.push("");
+  lines.push("## Tareas e instancias recientes");
+  if (log.length > 0) {
+    for (const item of log.slice(0, 10)) {
+      const ws = item.workspaceLabel ? ` [${item.workspaceLabel}]` : "";
+      const icon =
+        item.outcome === "done"
+          ? "✅"
+          : item.outcome === "working"
+            ? "⚡"
+            : item.outcome === "canceled"
+              ? "💥"
+              : "🚨";
+      lines.push(`- ${icon} **${item.agentName}**${ws}: ${item.title || item.actionSummary} — _${item.actionSummary}_`);
+    }
+  } else {
+    for (const ag of snap.agents) {
+      const ws = ag.workspaceLabel ? ` [${ag.workspaceLabel}]` : "";
+      lines.push(`- **${ag.name}**${ws} (${ag.status}): ${ag.currentAction}`);
+    }
+  }
+  const md = lines.join("\n");
+  const copied = await copyTextWithFallback(md);
+  showToast(
+    copied
+      ? "📋 Resumen diario Markdown copiado al portapapeles"
+      : "⚠️ No se pudo acceder al portapapeles en este panel",
+  );
+}
+
+async function submitCreateAutomation(name: string, cron: string, prompt: string): Promise<void> {
+  const cleanName = name.trim();
+  const cleanCron = cron.trim() || "0 8 * * *";
+  const cleanPrompt = prompt.trim() || cleanName;
+  if (!cleanName) {
+    showToast("Escribe un nombre para la automatización");
+    return;
+  }
+
+  let nextSnap: OfficeSnapshot | null = null;
+  if (state.connectedToHost) {
+    try {
+      const res = await app.callServerTool({
+        name: "app_create_automation",
+        arguments: { name: cleanName, cron: cleanCron, prompt: cleanPrompt },
+      });
+      if (res.structuredContent) {
+        nextSnap = res.structuredContent as unknown as OfficeSnapshot;
+      }
+    } catch {
+      showToast("No se pudo crear la automatización en el servidor");
+      return;
+    }
+  } else if (hasLocalHttpBridge()) {
+    try {
+      if (state.snapshot?.dataMode === "demo") {
+        createDemoAutomation({ name: cleanName, cron: cleanCron, prompt: cleanPrompt });
+      }
+      const res = await fetch("/api/automations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: cleanName, cron: cleanCron, prompt: cleanPrompt }),
+      });
+      if (res.ok) {
+        nextSnap = (await res.json()) as OfficeSnapshot;
+      }
+    } catch {
+      createDemoAutomation({ name: cleanName, cron: cleanCron, prompt: cleanPrompt });
+      nextSnap = buildDemoSnapshot(localFallbackPrefs);
+    }
+  } else {
+    createDemoAutomation({ name: cleanName, cron: cleanCron, prompt: cleanPrompt });
+    nextSnap = buildDemoSnapshot(localFallbackPrefs);
+  }
+
+  state.automationOpen = false;
+  if (nextSnap) {
+    applyIncomingSnapshot(nextSnap, true);
+  } else {
+    renderChrome(true);
+  }
+  showToast(`⏱ Automatización "${cleanName}" creada en el Anexo`);
+}
+
+async function submitToggleAutomation(autoId: string, nextPaused: boolean): Promise<void> {
+  let nextSnap: OfficeSnapshot | null = null;
+  if (state.connectedToHost) {
+    try {
+      const res = await app.callServerTool({
+        name: "app_toggle_automation",
+        arguments: { id: autoId, paused: nextPaused },
+      });
+      if (res.structuredContent) {
+        nextSnap = res.structuredContent as unknown as OfficeSnapshot;
+      }
+    } catch {
+      showToast("No se pudo actualizar el estado de la automatización");
+      return;
+    }
+  } else if (hasLocalHttpBridge()) {
+    try {
+      toggleDemoAutomation(autoId, nextPaused);
+      const res = await fetch("/api/automations/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: autoId, paused: nextPaused }),
+      });
+      if (res.ok) {
+        nextSnap = (await res.json()) as OfficeSnapshot;
+      }
+    } catch {
+      toggleDemoAutomation(autoId, nextPaused);
+      nextSnap = buildDemoSnapshot(localFallbackPrefs);
+    }
+  } else {
+    toggleDemoAutomation(autoId, nextPaused);
+    nextSnap = buildDemoSnapshot(localFallbackPrefs);
+  }
+
+  if (nextSnap) {
+    applyIncomingSnapshot(nextSnap, true);
+    if (state.selectedAgentId) {
+      const updated = [...nextSnap.agents, ...(nextSnap.automations ?? [])].find(
+        (a) => a.id === state.selectedAgentId || a.automationMeta?.id === autoId,
+      );
+      if (updated && state.inspectorDetail) {
+        state.inspectorDetail = { ...state.inspectorDetail, agent: updated };
+        renderOverlay();
+      }
+    }
+  }
+  showToast(nextPaused ? "⏸ Automatización pausada" : "▶ Automatización reactivada");
 }
 
 async function copyTextWithFallback(text: string): Promise<boolean> {
@@ -584,19 +894,13 @@ async function fetchSnapshot(): Promise<void> {
     }
 
     if (nextSnap && seqBefore === prefsMutationSeq) {
-      applyOfflineStatsFallback(nextSnap);
-      state.snapshot = nextSnap;
-      syncPreferencesFromSnapshot(nextSnap);
-      sim.syncSnapshot(nextSnap);
+      applyIncomingSnapshot(nextSnap, false);
+    } else {
+      renderChrome(false);
     }
-    renderChrome(false);
   } catch {
     if (!state.snapshot) {
-      state.snapshot = buildDemoSnapshot(localFallbackPrefs);
-      applyOfflineStatsFallback(state.snapshot);
-      syncPreferencesFromSnapshot(state.snapshot);
-      sim.syncSnapshot(state.snapshot);
-      renderChrome(false);
+      applyIncomingSnapshot(buildDemoSnapshot(localFallbackPrefs), false);
     }
   } finally {
     pollInFlight = false;
@@ -641,11 +945,8 @@ async function updatePreferences(patch: Partial<OfficePreferences>): Promise<voi
   }
 
   if (state.snapshot) {
-    applyOfflineStatsFallback(state.snapshot);
-    syncPreferencesFromSnapshot(state.snapshot);
-    sim.syncSnapshot(state.snapshot);
+    applyIncomingSnapshot(state.snapshot, true);
   }
-  renderChrome(true);
 }
 
 async function openInspector(agentId: string): Promise<void> {
@@ -772,6 +1073,30 @@ function miniStatusLabel(agent: OfficeAgent): string {
   return "☕ Pausa";
 }
 
+function renderApprovalsBanner(snapshot: OfficeSnapshot): string {
+  const waiting = [...snapshot.agents, ...(snapshot.automations ?? [])].filter(
+    (a) => a.awaitingConfirmation && a.status !== "error" && a.status !== "canceled",
+  );
+  if (waiting.length === 0) return "";
+  return `
+    <div class="approvals-banner" role="region" aria-label="Aprobaciones pendientes">
+      <div class="approvals-banner-title">
+        <span>✋ ${waiting.length === 1 ? "1 agente espera tu aprobación" : `${waiting.length} agentes esperan tu aprobación`}</span>
+      </div>
+      <div class="approvals-pill-row">
+        ${waiting
+          .map(
+            (a) => `
+            <button class="approval-pill" data-action="focus-approval" data-agent-id="${escapeHtml(a.id)}">
+              👀 ${escapeHtml(a.name)} · ${escapeHtml(a.currentAction.slice(0, 32))}
+            </button>`,
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
 function renderMiniWidget(snapshot: OfficeSnapshot): string {
   const { counts, agents, dataMode, recentEvents } = snapshot;
   const highlighted = [
@@ -812,6 +1137,8 @@ function renderMiniWidget(snapshot: OfficeSnapshot): string {
         </div>
       </div>
 
+      ${renderApprovalsBanner(snapshot)}
+
       <div class="mini-helper-note">
         💡 Barra compacta para programar en panel angosto sin gastar GPU: mira qué está haciendo cada agente o haz clic en cualquiera para ver el detalle.
       </div>
@@ -831,6 +1158,7 @@ function renderMiniWidget(snapshot: OfficeSnapshot): string {
                     <span class="zone-dot" style="background:${zoneMeta.accent};"></span>
                     ${escapeHtml(zoneMeta.name)}
                   </span>
+                  ${a.workspaceLabel ? `<span class="workspace-pill">📁 ${escapeHtml(a.workspaceLabel)}</span>` : ""}
                 </div>
                 <div class="mini-agent-action">${escapeHtml(a.currentAction)}</div>
               </div>
@@ -969,6 +1297,10 @@ function renderDundiesModalHtml(): string {
   const daysWithout = stats?.daysWithoutExplosion ?? 0;
   const bestDays = stats?.bestDaysWithoutExplosion ?? 0;
   const totalExplosions = stats?.totalExplosions ?? 0;
+  const emp = stats?.employeeOfTheMonth;
+  const weekly = stats?.weeklyByZone;
+  const wingOrder: ZoneId[] = ["principal", "odoo", "cisco", "creativo", "automatizaciones"];
+  const maxWeekly = weekly ? Math.max(1, ...wingOrder.map((z) => weekly[z] ?? 0)) : 1;
 
   return `
     <div class="dundies-backdrop" data-action="close-dundies">
@@ -980,6 +1312,19 @@ function renderDundiesModalHtml(): string {
           </div>
           <button class="btn" data-action="close-dundies" aria-label="Cerrar Trofeos Dundie">✕</button>
         </div>
+
+        ${
+          emp
+            ? `<div class="employee-month-banner">
+                 <div>
+                   <div class="section-label">🌟 Empleado del Mes</div>
+                   <div style="font-weight:800; font-size:13px;">${escapeHtml(emp.name)}</div>
+                   <div class="brand-sub">${escapeHtml(emp.role)} · ${escapeHtml(ZONE_METADATA[emp.zone]?.name ?? emp.zone)}</div>
+                 </div>
+                 <div class="streak-value" style="font-size:15px;">🏅 ${emp.tasksCompleted} tareas</div>
+               </div>`
+            : ""
+        }
 
         <div class="streak-grid">
           <div class="streak-stat-card">
@@ -995,6 +1340,29 @@ function renderDundiesModalHtml(): string {
             <div class="streak-label">Explosiones totales</div>
           </div>
         </div>
+
+        ${
+          weekly
+            ? `<div class="info-box">
+                 <div class="section-label" style="margin-bottom:6px;">📊 Carga Semanal por Ala (últimos 7 días)</div>
+                 <div class="weekly-bars">
+                   ${wingOrder
+                     .map((z) => {
+                       const count = weekly[z] ?? 0;
+                       const pct = Math.round((count / maxWeekly) * 100);
+                       const meta = ZONE_METADATA[z];
+                       return `
+                       <div class="weekly-bar-row">
+                         <span>${escapeHtml(meta.name)}</span>
+                         <div class="weekly-bar-track"><div class="weekly-bar-fill" style="width:${pct}%; background:${meta.accent};"></div></div>
+                         <span class="dundie-progress-text" style="text-align:right;">${count}</span>
+                       </div>`;
+                     })
+                     .join("")}
+                 </div>
+               </div>`
+            : ""
+        }
 
         <div class="dundies-grid">
           ${dundies
@@ -1033,6 +1401,7 @@ function renderOverlay(): void {
           detail: state.inspectorDetail,
           loading: state.inspectorLoading,
           canAttachContext: state.canAttachContext,
+          coffeeNeed: sim.getActorCoffeeNeed(state.selectedAgentId),
         })
       : "";
 
@@ -1092,8 +1461,14 @@ function renderChrome(forceTopRender = true): void {
   const editingTopControl = Boolean(
     activeEl &&
       topSlot.contains(activeEl) &&
-      (activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT"),
+      (activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT" || activeEl.tagName === "TEXTAREA"),
   );
+  const petKind: OfficePetKind = preferences.officePet ?? "dog";
+  const autoFollow = preferences.autoFollowCamera !== false;
+  const ecoEnabled = preferences.ecoMode !== false;
+  const ambientEnabled = Boolean(preferences.ambientSound);
+  const notifEnabled = Boolean(preferences.desktopNotifications);
+  const pluginHealth = snapshot.pluginHealth;
 
   if (forceTopRender || !editingTopControl || topSlot.children.length === 0) {
     topSlot.innerHTML = `
@@ -1133,13 +1508,13 @@ function renderChrome(forceTopRender = true): void {
           <button class="btn ${soundEnabled ? "active-sound" : ""}" data-action="toggle-sound" title="Activar o silenciar alertas sonoras 8-bit">
             ${soundEnabled ? "🔊 Sonido" : "🔇 Silencio"}
           </button>
-          <button class="btn dundie-btn ${unlockedCount > 0 ? "has-unlocked" : ""}" data-action="toggle-dundies" title="Ver Trofeos Dundie y racha sin explosiones">
+          <button class="btn dundie-btn ${unlockedCount > 0 ? "has-unlocked" : ""}" data-action="toggle-dundies" title="Ver Trofeos Dundie, Empleado del Mes y Carga Semanal">
             🏆 ${unlockedCount}/${totalDundies}
           </button>
           <button class="btn" data-action="toggle-theme" title="Alternar tema claro/oscuro">
             ${state.isDark ? "☀ Claro" : "☾ Oscuro"}
           </button>
-          <button class="btn" data-action="toggle-settings" title="Carpetas transcript.jsonl, clima y épocas">
+          <button class="btn" data-action="toggle-settings" title="Carpetas, Eco Mode, Mascota, Salud y Clima">
             ⚙ Carpetas
           </button>
           <button class="btn" data-action="set-view" data-view="mini" title="Cambiar a barra compacta (pausa el mapa 2D para ahorrar GPU y espacio al programar)">
@@ -1147,6 +1522,8 @@ function renderChrome(forceTopRender = true): void {
           </button>
         </div>
       </header>
+
+      ${renderApprovalsBanner(snapshot)}
 
       ${
         showEmptyLiveHint
@@ -1233,6 +1610,54 @@ function renderChrome(forceTopRender = true): void {
                    </select>
                  </div>
                </div>
+
+               <div class="settings-divider">
+                 <div class="section-label">Rendimiento, Sonido Ambiente, Alertas &amp; Mascota</div>
+                 <div class="settings-row">
+                   <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                     <input type="checkbox" id="eco-mode-toggle" ${ecoEnabled ? "checked" : ""} />
+                     🌱 Modo Eco inteligente (baja a 15 FPS tras 90s de calma sin actividad)
+                   </label>
+                 </div>
+                 <div class="settings-row">
+                   <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                     <input type="checkbox" id="ambient-sound-toggle" ${ambientEnabled ? "checked" : ""} />
+                     🎵 Audio ambiente lo-fi suave mientras hay agentes trabajando (requiere 🔊 Sonido)
+                   </label>
+                 </div>
+                 <div class="settings-row">
+                   <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                     <input type="checkbox" id="desktop-notif-toggle" ${notifEnabled ? "checked" : ""} />
+                     🔔 Notificaciones de escritorio al finalizar tareas, alertas o aprobaciones
+                   </label>
+                 </div>
+                 <div class="settings-row">
+                   <span class="brand-sub" style="font-weight:700;">🐾 Mascota de la oficina:</span>
+                   <select id="office-pet-select" class="settings-select" aria-label="Mascota de oficina">
+                     <option value="dog" ${petKind === "dog" ? "selected" : ""}>🐶 Perrito guardián</option>
+                     <option value="cat" ${petKind === "cat" ? "selected" : ""}>🐱 Gatito de oficina</option>
+                     <option value="none" ${petKind === "none" ? "selected" : ""}>🚫 Sin mascota</option>
+                   </select>
+                 </div>
+               </div>
+
+               ${
+                 pluginHealth
+                   ? `<div class="settings-divider">
+                        <div class="section-label">🩺 Salud del Plugin (v${escapeHtml(pluginHealth.version)})</div>
+                        <div class="plugin-health-card">
+                          <div class="plugin-health-grid">
+                            <span>Hooks: <strong>${pluginHealth.hooksFileExists ? "✓ Instalados" : "○ No detectados"}</strong></span>
+                            <span>Transporte: <strong>${state.sseConnected ? "⚡ Push SSE" : pluginHealth.sseSupported ? "🔄 Polling / SSE" : "🔄 Polling local"}</strong></span>
+                            <span>Sesiones Hook: <strong>${pluginHealth.activeHookSessions}</strong></span>
+                            <span>Transcripts: <strong>${pluginHealth.transcriptsCount}</strong></span>
+                            <span>Agentes .md: <strong>${pluginHealth.customAgentsCount}</strong></span>
+                            <span>Canvas FPS: <strong>${sim.isEcoThrottled() ? "🌱 15 FPS (Eco)" : "⚡ 60 FPS"}</strong></span>
+                          </div>
+                        </div>
+                      </div>`
+                   : ""
+               }
              </section>`
           : ""
       }
@@ -1245,12 +1670,20 @@ function renderChrome(forceTopRender = true): void {
                  <button class="btn" data-action="toggle-summon">✕</button>
                </div>
                <div class="brand-sub">
-                 Envía una orden directa a Antigravity para invocar un subagente (permanente o temporal) y haz que entre caminando por la puerta principal a trabajar.
+                 Elige una plantilla rápida o personaliza la orden para hacer entrar a tu agente caminando por la puerta principal.
+               </div>
+               <div class="template-chips-row">
+                 ${QUICK_SUMMON_TEMPLATES.map(
+                   (tpl) => `
+                   <button class="template-chip" data-action="apply-summon-template" data-tpl-id="${escapeHtml(tpl.id)}">
+                     ${escapeHtml(tpl.icon)} ${escapeHtml(tpl.label)}
+                   </button>`,
+                 ).join("")}
                </div>
                <div class="settings-row">
                  <select id="summon-agent-select" class="text-input" style="flex:0 1 240px;">
-                   <option value="odoo-qa-auditor" ${state.summonAgentType === "odoo-qa-auditor" ? "selected" : ""}>Ala Odoo · odoo-qa-auditor (QA & Auditoría)</option>
-                   <option value="odoo-finanzas" ${state.summonAgentType === "odoo-finanzas" ? "selected" : ""}>Ala Odoo · odoo-finanzas (Finanzas & Contabilidad)</option>
+                   <option value="odoo-qa-auditor" ${state.summonAgentType === "odoo-qa-auditor" ? "selected" : ""}>Ala Odoo · odoo-qa-auditor (QA &amp; Auditoría)</option>
+                   <option value="odoo-finanzas" ${state.summonAgentType === "odoo-finanzas" ? "selected" : ""}>Ala Odoo · odoo-finanzas (Finanzas &amp; Contabilidad)</option>
                    <option value="browser" ${state.summonAgentType === "browser" ? "selected" : ""}>Ala Odoo · browser (Navegador Web en vivo)</option>
                    <option value="analista-en-vivo" ${state.summonAgentType === "analista-en-vivo" ? "selected" : ""}>Ala Cisco · analista-en-vivo (Telemetría Red)</option>
                    <option value="ejecutor-sandbox" ${state.summonAgentType === "ejecutor-sandbox" ? "selected" : ""}>Ala Cisco · ejecutor-sandbox (Mega-Desk Lab)</option>
@@ -1280,10 +1713,42 @@ function renderChrome(forceTopRender = true): void {
           : ""
       }
 
+      ${
+        state.automationOpen
+          ? `<section class="settings-panel" aria-label="Crear automatización programada en el Anexo">
+               <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                 <div class="section-label">⏱ Nueva Automatización en el Anexo</div>
+                 <button class="btn" data-action="toggle-automation-form">✕</button>
+               </div>
+               <div class="automation-form-grid">
+                 <input type="text" id="auto-name-input" class="text-input" placeholder="Nombre (ej: Resumen Diario Correos)" />
+                 <div class="controls-row">
+                   <select id="auto-cron-preset" class="settings-select" style="min-width:130px;" aria-label="Horario rápido">
+                     <option value="0 8 * * *">Diario 08:00 AM</option>
+                     <option value="*/30 * * * *">Cada 30 minutos</option>
+                     <option value="0 9 * * 1-5">Lun-Vie 09:00 AM</option>
+                     <option value="0 18 * * 5">Viernes 18:00 PM</option>
+                   </select>
+                   <input type="text" id="auto-cron-input" class="text-input" value="0 8 * * *" style="max-width:120px; font-family:var(--ao-mono);" aria-label="Expresión cron" />
+                 </div>
+               </div>
+               <input type="text" id="auto-prompt-input" class="text-input" placeholder="Qué debe hacer (ej: Resumir correos importantes y pendientes de Odoo cada mañana)" />
+               <div class="settings-row" style="justify-content:flex-end;">
+                 <button class="btn primary" data-action="submit-create-automation">
+                   ✅ Crear en Anexo
+                 </button>
+               </div>
+             </section>`
+          : ""
+      }
+
       <div class="director-bar">
         <div class="controls-row">
           <button class="btn primary" data-action="toggle-summon" title="Convocar un subagente real o temporal a la oficina">
-            ➕ Convocar Agente
+            ➕ Convocar
+          </button>
+          <button class="btn" data-action="toggle-automation-form" title="Crear automatización programada en el Anexo">
+            ⏱ + Autom.
           </button>
           <button class="btn" data-action="sim-task-all" title="Asigna tarea y míralos caminar desde la cafetería a sus escritorios">
             ⚡ Tarea
@@ -1294,15 +1759,26 @@ function renderChrome(forceTopRender = true): void {
           <button class="btn" data-action="sim-meeting" title="¡Sala de juntas en 5 minutos! Todos caminan a la sala de conferencias">
             📣 Junta
           </button>
+          <button class="btn" data-action="trigger-delivery" title="Pedir Salteñas al Break Room (o automáticamente a las 10:00 AM BO)">
+            🥟 Salteñas
+          </button>
           <button class="btn" data-action="sim-alert" title="Simular error crítico con reacción de alerta">
             🚨 Alerta
           </button>
           <button class="btn" data-action="sim-cancel" title="Simular cancelación de solicitud (¡computadora explota!)">
             💥 Cancelar
           </button>
+          <button class="btn ${autoFollow ? "active-sound" : ""}" data-action="toggle-follow" title="Auto-enfocar la cámara cuando un agente trabaja, falla o pide aprobación">
+            🎯 ${autoFollow ? "Seguir ON" : "Seguir OFF"}
+          </button>
           <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
             🔍 ${state.zoomed ? "1x" : "1.5x"}
           </button>
+          <label class="office-search-wrap" title="Buscar agente, carpeta o tarea (Ctrl+K)">
+            <span>🔎</span>
+            <input id="office-search-input" class="office-search-input" type="search"
+              placeholder="Buscar agente/chat (Ctrl+K)" value="${escapeHtml(state.searchQuery)}" />
+          </label>
         </div>
 
         <nav class="zone-strip" aria-label="Filtrar por sector">
@@ -1345,6 +1821,9 @@ function renderChrome(forceTopRender = true): void {
         : agents.filter((a) => a.zone === effectiveFilter);
   const showAutomations = automations.length > 0 && (effectiveFilter === "all" || effectiveFilter === "automatizaciones");
 
+  const dailyLog = snapshot.dailyLog ?? [];
+  const qLower = state.searchQuery.trim().toLowerCase();
+
   bottomSlot.innerHTML = `
     ${
       showRoster
@@ -1353,29 +1832,43 @@ function renderChrome(forceTopRender = true): void {
               .map((a: OfficeAgent) => {
                 const avatarUrl = getAgentPixelPortraitUrl(a.deskId, a.characterStyle);
                 const onLunch = sim.isAgentOnLunch(a.id);
+                const isSearchMatch =
+                  Boolean(qLower) &&
+                  [a.name, a.role, a.currentAction, a.conversationTitle, a.workspaceLabel ?? "", a.zone]
+                    .join(" ")
+                    .toLowerCase()
+                    .includes(qLower);
                 return `
-                <div class="agent-card ${a.status} ${state.selectedAgentId === a.id ? "selected" : ""}" data-agent-id="${escapeHtml(a.id)}">
+                <div class="agent-card ${a.status} ${state.selectedAgentId === a.id || isSearchMatch ? "selected" : ""}" data-agent-id="${escapeHtml(a.id)}">
                   <div class="agent-card-head">
                     <div class="agent-identity" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}">
                       <img src="${avatarUrl}" alt="${escapeHtml(a.name)}" class="pixel-portrait" />
                       <div style="min-width:0;">
                         <div class="agent-name">${escapeHtml(a.name)}</div>
                         <div class="agent-role">${escapeHtml(a.role)}</div>
+                        ${a.workspaceLabel ? `<span class="workspace-pill" style="margin-top:2px;">📁 ${escapeHtml(a.workspaceLabel)}</span>` : ""}
                       </div>
                     </div>
-                    <span class="stat-chip ${onLunch ? "lunch" : a.status}" style="padding:2px 7px; font-size:10.5px;">
+                    <div style="display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
+                      <span class="stat-chip ${onLunch ? "lunch" : a.status}" style="padding:2px 7px; font-size:10.5px;">
+                        ${
+                          onLunch
+                            ? "🍽️ Almorzando (14:00)"
+                            : a.status === "working"
+                              ? "Activo"
+                              : a.status === "canceled"
+                                ? "💥 Cancelado"
+                                : a.status === "error"
+                                  ? "Alerta"
+                                  : "Café"
+                        }
+                      </span>
                       ${
-                        onLunch
-                          ? "🍽️ Almorzando (14:00)"
-                          : a.status === "working"
-                            ? "Activo"
-                            : a.status === "canceled"
-                              ? "💥 Cancelado"
-                              : a.status === "error"
-                                ? "Alerta"
-                                : "Café"
+                        a.isStalled && a.status === "working"
+                          ? `<span class="stat-chip stalled-badge" style="padding:1px 6px; font-size:10px;">⏳ ${a.stalledSeconds ?? 135}s</span>`
+                          : ""
                       }
-                    </span>
+                    </div>
                   </div>
                   <div class="agent-card-footer">
                     <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}" title="Ver resumen de conversación">
@@ -1394,34 +1887,78 @@ function renderChrome(forceTopRender = true): void {
 
     ${showAutomations ? renderAutomationsPanel(automations) : ""}
 
-    ${
-      recentEvents.length > 0
-        ? `<section class="ticker-card" aria-label="Actividad reciente">
-             <div class="ticker-title">Bitácora de actividad en Scranton</div>
-             <div class="ticker-list">
-               ${recentEvents
-                 .slice(0, 4)
-                 .map(
-                   (ev) => `
-                   <div class="ticker-item">
-                     <span class="ticker-time">${formatClock(ev.timestamp)}</span>
-                     <span class="ticker-agent" style="color:${
-                       ev.level === "error"
-                         ? "var(--ao-error)"
-                         : ev.level === "canceled"
-                           ? "var(--ao-canceled)"
-                           : ev.level === "work"
-                             ? "var(--ao-working)"
-                             : "var(--ao-muted)"
-                     };">${escapeHtml(ev.agentName)}</span>
-                     <span class="ticker-msg">${escapeHtml(ev.message)}</span>
-                   </div>`,
-                 )
-                 .join("")}
-             </div>
-           </section>`
-        : ""
-    }
+    <section class="ticker-card" aria-label="Bitácora de actividad en Scranton">
+      <div class="activity-header-row" style="margin-bottom:6px;">
+        <div class="activity-tabs" role="tablist" aria-label="Vista de bitácora">
+          <button class="activity-tab ${state.activityTab === "live" ? "active" : ""}" role="tab" aria-selected="${state.activityTab === "live"}" data-action="set-activity-tab" data-tab="live">
+            📡 En Vivo (${recentEvents.length})
+          </button>
+          <button class="activity-tab ${state.activityTab === "daily" ? "active" : ""}" role="tab" aria-selected="${state.activityTab === "daily"}" data-action="set-activity-tab" data-tab="daily">
+            📒 Bitácora del Día (${dailyLog.length})
+          </button>
+        </div>
+        <button class="btn" data-action="copy-daily-standup" title="Copiar resumen diario en formato Markdown">
+          📋 Copiar Resumen
+        </button>
+      </div>
+
+      ${
+        state.activityTab === "daily"
+          ? `<div class="ticker-list">
+               ${
+                 dailyLog.length === 0
+                   ? `<div class="brand-sub">Aún no hay tareas completadas registradas en la sesión de hoy.</div>`
+                   : dailyLog
+                       .slice(0, 8)
+                       .map((item) => {
+                         const icon =
+                           item.outcome === "done"
+                             ? "✅"
+                             : item.outcome === "working"
+                               ? "⚡"
+                               : item.outcome === "canceled"
+                                 ? "💥"
+                                 : "🚨";
+                         return `
+                         <div class="daily-log-row">
+                           <div style="min-width:0;">
+                             <strong>${icon} ${escapeHtml(item.agentName)}</strong>
+                             ${item.workspaceLabel ? `<span class="workspace-pill" style="margin-left:4px;">📁 ${escapeHtml(item.workspaceLabel)}</span>` : ""}
+                             <span class="ticker-msg" style="margin-left:6px;">${escapeHtml(item.title || item.actionSummary)}</span>
+                           </div>
+                           <span class="ticker-time" style="flex-shrink:0;">${formatClock(item.timestamp)}</span>
+                         </div>`;
+                       })
+                       .join("")
+               }
+             </div>`
+          : `<div class="ticker-list">
+               ${
+                 recentEvents.length === 0
+                   ? `<div class="brand-sub">Sin eventos recientes todavía.</div>`
+                   : recentEvents
+                       .slice(0, 5)
+                       .map(
+                         (ev) => `
+                         <div class="ticker-item">
+                           <span class="ticker-time">${formatClock(ev.timestamp)}</span>
+                           <span class="ticker-agent" style="color:${
+                             ev.level === "error"
+                               ? "var(--ao-error)"
+                               : ev.level === "canceled"
+                                 ? "var(--ao-canceled)"
+                                 : ev.level === "work"
+                                   ? "var(--ao-working)"
+                                   : "var(--ao-muted)"
+                           };">${escapeHtml(ev.agentName)}</span>
+                           <span class="ticker-msg">${escapeHtml(ev.message)}</span>
+                         </div>`,
+                       )
+                       .join("")
+               }
+             </div>`
+      }
+    </section>
   `;
 
   renderOverlay();
@@ -1504,6 +2041,80 @@ root.addEventListener("click", (event) => {
       renderChrome(false);
       showToast("⚡ Tarea rápida asignada");
     }
+    return;
+  }
+
+  if (action === "focus-approval") {
+    const id = actionEl.dataset.agentId;
+    if (id) {
+      const pos = sim.getActorWorldPosition(id);
+      if (pos) focusCameraOnWorldPoint(pos.x, pos.y);
+      void openInspector(id);
+    }
+    return;
+  }
+  if (action === "toggle-follow") {
+    const cur = state.snapshot?.preferences.autoFollowCamera !== false;
+    const next = !cur;
+    void updatePreferences({ autoFollowCamera: next });
+    showToast(next ? "🎯 Seguimiento automático de cámara ON" : "🎯 Seguimiento automático pausado");
+    return;
+  }
+  if (action === "trigger-delivery") {
+    sim.triggerDelivery("saltenas");
+    showToast("🥟 ¡Delivery de Salteñas en camino al Break Room!");
+    return;
+  }
+  if (action === "toggle-automation-form") {
+    state.automationOpen = !state.automationOpen;
+    if (state.automationOpen) state.summonOpen = false;
+    renderChrome(true);
+    return;
+  }
+  if (action === "submit-create-automation") {
+    const nameEl = document.getElementById("auto-name-input") as HTMLInputElement | null;
+    const cronEl = document.getElementById("auto-cron-input") as HTMLInputElement | null;
+    const promptEl = document.getElementById("auto-prompt-input") as HTMLInputElement | null;
+    void submitCreateAutomation(
+      nameEl?.value ?? "",
+      cronEl?.value ?? "0 8 * * *",
+      promptEl?.value ?? "",
+    );
+    return;
+  }
+  if (action === "toggle-automation") {
+    event.stopPropagation();
+    const autoId = actionEl.dataset.autoId;
+    const wasPaused = actionEl.dataset.paused === "true";
+    if (autoId) {
+      void submitToggleAutomation(autoId, !wasPaused);
+    }
+    return;
+  }
+  if (action === "apply-summon-template") {
+    const tplId = actionEl.dataset.tplId;
+    const tpl = QUICK_SUMMON_TEMPLATES.find((t) => t.id === tplId);
+    if (tpl) {
+      state.summonAgentType = tpl.agentType;
+      const sel = document.getElementById("summon-agent-select") as HTMLSelectElement | null;
+      const inp = document.getElementById("summon-task-input") as HTMLInputElement | null;
+      if (sel) sel.value = tpl.agentType;
+      if (inp) {
+        inp.value = tpl.prompt;
+        inp.focus();
+      }
+      showToast(`${tpl.icon} Plantilla aplicada: ${tpl.label}`);
+    }
+    return;
+  }
+  if (action === "set-activity-tab") {
+    const tab = actionEl.dataset.tab === "daily" ? "daily" : "live";
+    state.activityTab = tab;
+    renderChrome(false);
+    return;
+  }
+  if (action === "copy-daily-standup") {
+    void copyDailyStandupReport();
     return;
   }
 
@@ -1783,6 +2394,16 @@ root.addEventListener("click", (event) => {
   }
 });
 
+root.addEventListener("input", (event) => {
+  const target = event.target as HTMLInputElement | null;
+  if (!target) return;
+  if (target.id === "office-search-input") {
+    state.searchQuery = target.value;
+    syncSearchSpotlight(true);
+    renderChrome(false);
+  }
+});
+
 root.addEventListener("change", (event) => {
   const target = event.target as HTMLInputElement | HTMLSelectElement | null;
   if (!target) return;
@@ -1791,6 +2412,38 @@ root.addEventListener("change", (event) => {
     void updatePreferences({ watchAllApps: target.checked });
   } else if (target.id === "hide-paused-automations" && "checked" in target) {
     void updatePreferences({ hidePausedAutomations: target.checked });
+  } else if (target.id === "eco-mode-toggle" && "checked" in target) {
+    const enabled = target.checked;
+    sim.setEcoModeEnabled(enabled);
+    void updatePreferences({ ecoMode: enabled });
+    showToast(enabled ? "🌱 Modo Eco activado (15 FPS en reposo)" : "⚡ Modo 60 FPS continuos");
+  } else if (target.id === "ambient-sound-toggle" && "checked" in target) {
+    const enabled = target.checked;
+    void updatePreferences({
+      ambientSound: enabled,
+      ...(enabled ? { soundAlerts: true } : {}),
+    });
+    showToast(enabled ? "🎵 Ambiente lo-fi activado al trabajar" : "🔇 Ambiente lo-fi desactivado");
+  } else if (target.id === "desktop-notif-toggle" && "checked" in target) {
+    const enabled = target.checked;
+    if (enabled && typeof Notification !== "undefined" && Notification.permission === "default") {
+      void Notification.requestPermission().then((perm) => {
+        if (perm === "granted") {
+          showToast("🔔 Notificaciones nativas habilitadas");
+        } else {
+          showToast("⚠️ Permiso de notificaciones denegado en navegador");
+        }
+      });
+    }
+    void updatePreferences({ desktopNotifications: enabled });
+  } else if (target.id === "office-pet-select") {
+    const pet = target.value as OfficePetKind;
+    sim.setOfficePet(pet);
+    void updatePreferences({ officePet: pet });
+    showToast(pet === "dog" ? "🐶 ¡Perrito adoptado en la oficina!" : pet === "cat" ? "🐱 ¡Gatito adoptado en la oficina!" : "Mascota retirada");
+  } else if (target.id === "auto-cron-preset") {
+    const cronInput = document.getElementById("auto-cron-input") as HTMLInputElement | null;
+    if (cronInput) cronInput.value = target.value;
   } else if (target.id === "office-skin-select") {
     const skin = target.value as OfficeSkinId;
     sim.setSkin(skin);
@@ -1841,6 +2494,22 @@ root.addEventListener("keydown", (event) => {
 });
 
 window.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    const searchEl = document.getElementById("office-search-input") as HTMLInputElement | null;
+    if (searchEl) {
+      searchEl.focus();
+      searchEl.select();
+    } else if (state.snapshot?.preferences.viewMode === "mini") {
+      void updatePreferences({ viewMode: "expanded" }).then(() => {
+        window.setTimeout(() => {
+          (document.getElementById("office-search-input") as HTMLInputElement | null)?.focus();
+        }, 40);
+      });
+    }
+    return;
+  }
+
   if (event.key !== "Escape") return;
   if (state.contextMenu) {
     state.contextMenu = null;
@@ -1870,6 +2539,52 @@ window.addEventListener("themechange", () => {
   renderChrome(false);
 });
 
+function restartPollLoop(): void {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  const interval = state.sseConnected ? SSE_FALLBACK_POLL_MS : POLL_INTERVAL_MS;
+  pollTimer = window.setInterval(() => {
+    if (document.hidden) return;
+    void fetchSnapshot();
+  }, interval);
+}
+
+function connectSseIfAvailable(): void {
+  if (!hasLocalHttpBridge() || typeof EventSource === "undefined" || eventSource) return;
+  try {
+    const es = new EventSource("/api/events");
+    eventSource = es;
+    es.addEventListener("open", () => {
+      if (!state.sseConnected) {
+        state.sseConnected = true;
+        restartPollLoop();
+      }
+    });
+    es.addEventListener("snapshot", (ev: MessageEvent) => {
+      try {
+        const snap = JSON.parse(ev.data) as OfficeSnapshot;
+        if (!state.sseConnected) {
+          state.sseConnected = true;
+          restartPollLoop();
+        }
+        applyIncomingSnapshot(snap, false);
+      } catch {
+        // Ignore malformed SSE event payload
+      }
+    });
+    es.addEventListener("error", () => {
+      if (state.sseConnected) {
+        state.sseConnected = false;
+        restartPollLoop();
+      }
+    });
+  } catch {
+    state.sseConnected = false;
+  }
+}
+
 async function bootstrap(): Promise<void> {
   if (document.documentElement.classList.contains("dark")) {
     state.isDark = true;
@@ -1879,20 +2594,11 @@ async function bootstrap(): Promise<void> {
   syncTheme();
 
   // Render immediately at 0ms so standalone preview & side-panel mount with zero blank delay!
-  state.snapshot = buildDemoSnapshot(localFallbackPrefs);
-  applyOfflineStatsFallback(state.snapshot);
-  syncPreferencesFromSnapshot(state.snapshot);
-  sim.syncSnapshot(state.snapshot);
-  renderChrome(true);
+  applyIncomingSnapshot(buildDemoSnapshot(localFallbackPrefs), true);
 
   app.addEventListener("toolresult", (result) => {
     if (result.structuredContent) {
-      const snap = result.structuredContent as unknown as OfficeSnapshot;
-      applyOfflineStatsFallback(snap);
-      state.snapshot = snap;
-      syncPreferencesFromSnapshot(snap);
-      sim.syncSnapshot(snap);
-      renderChrome(false);
+      applyIncomingSnapshot(result.structuredContent as unknown as OfficeSnapshot, false);
     }
   });
 
@@ -1919,13 +2625,11 @@ async function bootstrap(): Promise<void> {
       state.connectedToHost = false;
     }
   } else if (hasLocalHttpBridge()) {
+    connectSseIfAvailable();
     void fetchSnapshot();
   }
 
-  pollTimer = window.setInterval(() => {
-    if (document.hidden) return;
-    void fetchSnapshot();
-  }, POLL_INTERVAL_MS);
+  restartPollLoop();
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -1943,6 +2647,10 @@ window.addEventListener("beforeunload", () => {
   sim.stop();
   if (pollTimer !== null) {
     window.clearInterval(pollTimer);
+  }
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
   }
 });
 

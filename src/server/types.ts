@@ -56,6 +56,57 @@ export interface DundieTrophy {
   target: number;
 }
 
+export type OfficePetKind = "dog" | "cat" | "none";
+export type ContextHealthLevel = "green" | "yellow" | "orange";
+
+export interface AgentSkillTag {
+  id: string;
+  label: string;
+  icon: string;
+}
+
+export interface ContextHealthInfo {
+  level: ContextHealthLevel;
+  stepsCount: number;
+  fileSizeKb: number;
+  avgStepMs: number;
+  label: string;
+  recommendation: string;
+}
+
+export interface DailyTaskLogItem {
+  id: string;
+  timestamp: string;
+  agentName: string;
+  zone: ZoneId;
+  title: string;
+  actionSummary: string;
+  durationMs: number;
+  outcome: "done" | "working" | "error" | "canceled";
+  workspaceLabel?: string | null;
+}
+
+export interface EmployeeOfMonthInfo {
+  deskId: string;
+  name: string;
+  role: string;
+  zone: ZoneId;
+  tasksCompleted: number;
+}
+
+export interface PluginHealthStatus {
+  version: string;
+  hooksFileExists: boolean;
+  lastHookEventAt: string | null;
+  lastHookAgeSec: number | null;
+  activeHookSessions: number;
+  brainDirsConnected: number;
+  transcriptsCount: number;
+  sidecarsCount: number;
+  customAgentsCount: number;
+  sseSupported: boolean;
+}
+
 export interface OfficeStats {
   daysWithoutExplosion: number;
   bestDaysWithoutExplosion: number;
@@ -68,6 +119,8 @@ export interface OfficeStats {
   subagentsSummonedCount: number;
   nightOwlCount: number;
   dundies: DundieTrophy[];
+  weeklyByZone?: Record<ZoneId, number>;
+  employeeOfTheMonth?: EmployeeOfMonthInfo | null;
 }
 
 export interface TurnPhaseItem {
@@ -113,6 +166,10 @@ export interface AutomationMeta {
   paused: boolean;
   propType: AutomationPropType;
   lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  nextRunInLabel?: string;
+  source?: "sidecar" | "schedule" | "local";
+  prompt?: string;
 }
 
 export interface OfficeAgent {
@@ -142,6 +199,11 @@ export interface OfficeAgent {
   awaitingConfirmation?: boolean;
   thinkingSinceMs?: number | null;
   isSwarm?: boolean;
+  workspaceLabel?: string | null;
+  isStalled?: boolean;
+  stalledSeconds?: number;
+  contextLevel?: ContextHealthLevel;
+  skills?: AgentSkillTag[];
   automationMeta?: AutomationMeta;
   characterStyle: CharacterStyle;
 }
@@ -188,6 +250,11 @@ export interface OfficePreferences {
   weatherLocationMode?: "auto" | "bo" | "custom";
   weatherCustomCity?: string | null;
   seasonalMode?: "auto" | SeasonalEventId | "preview_decorators";
+  autoFollowCamera?: boolean;
+  ecoMode?: boolean;
+  desktopNotifications?: boolean;
+  ambientSound?: boolean;
+  officePet?: OfficePetKind;
 }
 
 export interface OfficeSnapshot {
@@ -207,6 +274,8 @@ export interface OfficeSnapshot {
   agents: OfficeAgent[];
   automations: OfficeAgent[];
   recentEvents: OfficeEvent[];
+  dailyLog?: DailyTaskLogItem[];
+  pluginHealth?: PluginHealthStatus;
   weather?: OfficeWeatherState;
   seasonal?: SeasonalState;
   stats?: OfficeStats;
@@ -220,4 +289,6 @@ export interface ConversationDetail {
   invokedSubagents: SubagentRef[];
   turnTimeline?: TurnPhaseItem[];
   totalTurnDurationMs?: number;
+  contextHealth?: ContextHealthInfo;
+  skills?: AgentSkillTag[];
 }

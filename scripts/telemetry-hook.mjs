@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Antigravity AI Office — Real-time Lifecycle Telemetry Hook (v1.4.0)
+ * Antigravity AI Office — Real-time Lifecycle Telemetry Hook (v1.5.0)
  * Captures turn-level execution state (turnActive, thinking, tool, USER_CANCELED, ERROR, fullyIdle,
- * awaitingConfirmation, thinkingStartedAtMs, isSwarm) without ever interrupting or blocking agent execution.
+ * awaitingConfirmation, thinkingStartedAtMs, isSwarm, and swarm/subagent rosters) without blocking execution.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -458,10 +458,14 @@ function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
           tn === "swarm" ||
           tn === "swarm_wait" ||
           tn === "post_message" ||
+          tn === "read_board" ||
           tn === "schedule" ||
           (tn === "run_command" && tc?.args?.IsDaemon === true)
         ) {
+          sawHandoffTool = false;
           sawAsyncParkTool = true;
+        } else if (tn) {
+          sawHandoffTool = false;
         }
       }
 
@@ -515,6 +519,7 @@ function markCanceled(prev, nowMs, payload) {
   prev.stoppedAtMs = nowMs;
   prev.canceledAtMs = nowMs;
   prev.activeTool = null;
+  prev.parkedOnSwarmWait = false;
   prev.awaitingConfirmation = false;
   prev.thinkingStartedAtMs = null;
   prev.error = "Solicitud cancelada por el usuario";
@@ -631,17 +636,38 @@ async function main() {
       }
 
       if (eventName === "SessionStart" || eventName === "PreInvocation") {
+        const hasLiveSwarmRoster =
+          Boolean(prev.isSwarmTurn) &&
+          Array.isArray(prev.spawnedSubagents) &&
+          prev.spawnedSubagents.some((s) => s.status === "working");
         if (!prev.turnActive || hasNewUserInput) {
-          // Start a fresh turn: reset prior turn subagents and lifecycle timestamps
-          prev.turnStartedAtMs = nowMs;
-          prev.completedInvocationsInTurn = 0;
-          prev.stoppedAtMs = 0;
-          prev.canceledAtMs = 0;
-          prev.spawnedSubagents = [];
-          prev.activeTool = null;
-          prev.toolArgs = null;
-          prev.thinkingStartedAtMs = nowMs;
-          prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
+          if (!hasNewUserInput && hasLiveSwarmRoster) {
+            // Waking up mid-swarm (e.g. after swarm_wait): keep active swarm roster & isSwarmTurn!
+            prev.turnStartedAtMs = prev.turnStartedAtMs || nowMs;
+            prev.stoppedAtMs = 0;
+            prev.canceledAtMs = 0;
+            prev.activeTool = null;
+            prev.toolArgs = null;
+            prev.thinkingStartedAtMs = prev.thinkingStartedAtMs || nowMs;
+            prev.isSwarmTurn = true;
+          } else {
+            // Start a fresh turn: reset one-shot subagents while keeping un-killed swarm workers if /swarm continues
+            const keepSwarm =
+              hasSwarmSlashCommand(incomingUserInput) &&
+              Array.isArray(prev.spawnedSubagents) &&
+              prev.spawnedSubagents.some((s) => s.typeName === "swarm-worker" && s.status === "working");
+            prev.turnStartedAtMs = nowMs;
+            prev.completedInvocationsInTurn = 0;
+            prev.stoppedAtMs = 0;
+            prev.canceledAtMs = 0;
+            prev.spawnedSubagents = keepSwarm
+              ? prev.spawnedSubagents.filter((s) => s.typeName === "swarm-worker" && s.status === "working")
+              : [];
+            prev.activeTool = null;
+            prev.toolArgs = null;
+            prev.thinkingStartedAtMs = nowMs;
+            prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
+          }
         } else {
           prev.activeTool = null;
           prev.toolArgs = null;
@@ -649,6 +675,7 @@ async function main() {
             prev.thinkingStartedAtMs = nowMs;
           }
         }
+        prev.parkedOnSwarmWait = false;
         prev.awaitingConfirmation = false;
         prev.turnActive = true;
         prev.status = "working";
@@ -658,14 +685,22 @@ async function main() {
         prev.terminationReason = null;
         prev.canceledAtMs = 0;
       } else if (eventName === "PreToolUse") {
+        const hasWorkingRoster =
+          Array.isArray(prev.spawnedSubagents) && prev.spawnedSubagents.some((s) => s.status === "working");
         if (!prev.turnStartedAtMs || !prev.turnActive) {
           prev.turnStartedAtMs = nowMs;
           prev.stoppedAtMs = 0;
           if (hasNewUserInput) {
-            prev.spawnedSubagents = [];
+            const keepSwarm =
+              hasSwarmSlashCommand(incomingUserInput) &&
+              hasWorkingRoster &&
+              prev.spawnedSubagents.some((s) => s.typeName === "swarm-worker" && s.status === "working");
+            prev.spawnedSubagents = keepSwarm
+              ? prev.spawnedSubagents.filter((s) => s.typeName === "swarm-worker" && s.status === "working")
+              : [];
             prev.completedInvocationsInTurn = 0;
           }
-          prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
+          prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput) || Boolean(prev.isSwarmTurn && hasWorkingRoster);
         } else if (hasNewUserInput) {
           prev.isSwarmTurn = hasSwarmSlashCommand(incomingUserInput);
         }
@@ -680,6 +715,7 @@ async function main() {
         const tcNameLower = String(tc.name || "").toLowerCase();
         prev.activeTool = tc.name || null;
         prev.toolArgs = tc.args || null;
+        prev.parkedOnSwarmWait = tcNameLower === "swarm_wait";
         prev.awaitingConfirmation =
           tcNameLower === "ask_question" ||
           tcNameLower === "exit_plan_mode" ||
@@ -707,9 +743,7 @@ async function main() {
               status: "working",
               spawnedAtMs: nowMs,
             };
-            const matchIdx = existingList.findIndex(
-              (item) => item.tempId === tempId || (item.typeName === typeName && item.role === role),
-            );
+            const matchIdx = existingList.findIndex((item) => item.tempId === tempId);
             if (matchIdx >= 0) {
               existingList[matchIdx] = entry;
             } else {
@@ -717,6 +751,61 @@ async function main() {
             }
           });
           prev.spawnedSubagents = existingList;
+        }
+        if (tcNameLower === "swarm" && tc.args) {
+          const act = String(tc.args.action || "").toLowerCase();
+          const existingList = Array.isArray(prev.spawnedSubagents) ? [...prev.spawnedSubagents] : [];
+          if (act === "add") {
+            const rawName = String(tc.args.name || "swarm").trim() || "swarm";
+            const brief = String(tc.args.brief || "").trim();
+            const tasks = Array.isArray(tc.args.tasks)
+              ? tc.args.tasks.map((x) => String(x ?? "").trim()).filter(Boolean)
+              : [];
+            const n =
+              typeof tc.args.n === "number" && Number.isFinite(tc.args.n) && tc.args.n > 1
+                ? Math.min(20, Math.floor(tc.args.n))
+                : 1;
+            const entries = [];
+            if (tasks.length > 0) {
+              for (let idx = 0; idx < tasks.length; idx++) {
+                const wName = tasks.length > 1 || n > 1 ? `${rawName}-${idx + 1}` : rawName;
+                const wBrief = brief ? `${tasks[idx]} · ${brief}` : tasks[idx];
+                entries.push({ wName, wBrief });
+              }
+            } else if (n > 1) {
+              for (let k = 1; k <= n; k++) {
+                entries.push({ wName: `${rawName}-${k}`, wBrief: brief });
+              }
+            } else {
+              entries.push({ wName: rawName, wBrief: brief });
+            }
+            for (const { wName, wBrief } of entries) {
+              const tempId = `swarm-${convId}-${wName.toLowerCase()}`;
+              const entry = {
+                tempId,
+                typeName: "swarm-worker",
+                role: wName,
+                prompt: wBrief.slice(0, 220),
+                status: "working",
+                spawnedAtMs: nowMs,
+              };
+              const matchIdx = existingList.findIndex((item) => item.tempId === tempId);
+              if (matchIdx >= 0) {
+                existingList[matchIdx] = entry;
+              } else {
+                existingList.push(entry);
+              }
+            }
+            prev.spawnedSubagents = existingList;
+          } else if (act === "kill") {
+            const killName = String(tc.args.name || "").trim().toLowerCase();
+            if (killName) {
+              const killId = `swarm-${convId}-${killName}`;
+              prev.spawnedSubagents = existingList.map((item) =>
+                item.tempId === killId ? { ...item, status: "idle" } : item,
+              );
+            }
+          }
         }
       } else if (eventName === "PostToolUse") {
         const tc = payload.toolCall || {};
@@ -785,6 +874,7 @@ async function main() {
       } else if (eventName === "Stop") {
         const reason = extractPayloadReason(payload);
         const priorPhase = prev.phase;
+        const priorToolLower = String(prev.activeTool || "").toLowerCase();
         const wasAwaitingConfirmation = Boolean(prev.awaitingConfirmation);
         prev.turnActive = false;
         prev.stoppedAtMs = nowMs;
@@ -830,25 +920,30 @@ async function main() {
             );
 
           let txState = isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId);
+          const parkedOnSwarmWait =
+            Boolean(prev.parkedOnSwarmWait) ||
+            priorToolLower === "swarm_wait" ||
+            txState === "parked_async" ||
+            (prev.isSwarmTurn && hasActiveSpawnedSubagents && txState !== "answered");
+
           if (txState === "canceled") {
             markCanceled(prev, nowMs, payload);
           } else if (
             payload.fullyIdle === false ||
-            (!interruptedMidStep &&
-              (txState === "parked_async" ||
-                hasActiveSpawnedSubagents ||
-                (prev.isSwarmTurn && txState !== "answered")))
+            parkedOnSwarmWait ||
+            (!interruptedMidStep && (hasActiveSpawnedSubagents || (prev.isSwarmTurn && txState !== "answered")))
           ) {
-            // Background tasks or subagents are still active — stay working, never explode!
+            // Background tasks, swarm workers, or subagents are still active — stay working, never explode!
             prev.status = "working";
             prev.turnActive = true;
             prev.phase = "between_steps";
             prev.lastPostAtMs = nowMs;
-            prev.activeTool = null;
+            prev.activeTool = priorToolLower === "swarm_wait" || prev.parkedOnSwarmWait ? "swarm_wait" : null;
           } else if (txState === "parked_handoff" || isExplicitNormalReason) {
             prev.status = "idle";
             prev.phase = "stopped";
             prev.activeTool = null;
+            prev.parkedOnSwarmWait = false;
             prev.terminationReason = reason || null;
             if (txState === "parked_handoff") {
               prev.awaitingConfirmation = true;

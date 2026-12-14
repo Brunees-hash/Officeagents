@@ -1,7 +1,9 @@
-export type OfficeSoundKind = "explosion" | "alert" | "complete";
+export type OfficeSoundKind = "explosion" | "alert" | "complete" | "fire_drill";
 
 let sharedAudioCtx: AudioContext | null = null;
 let cachedNoiseBuffer: AudioBuffer | null = null;
+let ambientIntervalId: number | null = null;
+let ambientStepIdx = 0;
 
 function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -157,11 +159,101 @@ function playComplete(ctx: AudioContext): void {
   }
 }
 
+function playFireDrillBell(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  for (let i = 0; i < 3; i++) {
+    const start = now + i * 0.18;
+    const end = start + 0.12;
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(1174.66, start);
+    osc.frequency.setValueAtTime(932.33, start + 0.06);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(0.08, start + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(end + 0.01);
+  }
+}
+
+function playAmbientTick(ctx: AudioContext): void {
+  if (ctx.state !== "running") return;
+  const now = ctx.currentTime;
+  // Gentle Lo-Fi Cmaj7 pentatonic chime
+  const scale = [261.63, 329.63, 392.0, 493.88, 587.33, 493.88, 392.0, 329.63];
+  const freq = scale[ambientStepIdx % scale.length];
+  ambientStepIdx++;
+
+  const osc = ctx.createOscillator();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(freq, now);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.015, now + 0.06);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.58);
+
+  // Subtle soft mechanical key click every beat
+  if (ambientStepIdx % 2 === 1) {
+    const noise = ctx.createBufferSource();
+    noise.buffer = getNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(2100, now);
+    bp.Q.setValueAtTime(2.0, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.008, now);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.035);
+  }
+}
+
+export function syncAmbientOfficeAudio(enabled: boolean, activeWorking: boolean): void {
+  if (typeof window === "undefined") return;
+  const shouldRun = enabled && activeWorking;
+  if (!shouldRun) {
+    if (ambientIntervalId !== null) {
+      window.clearInterval(ambientIntervalId);
+      ambientIntervalId = null;
+    }
+    return;
+  }
+
+  if (ambientIntervalId !== null) return;
+
+  const ctx = getOrCreateAudioContext();
+  if (ctx && ctx.state === "suspended") {
+    void ctx.resume().catch(() => {});
+  }
+  ambientIntervalId = window.setInterval(() => {
+    const audio = getOrCreateAudioContext();
+    if (audio && audio.state === "running") {
+      playAmbientTick(audio);
+    }
+  }, 680);
+}
+
 function synthesizeSound(ctx: AudioContext, kind: OfficeSoundKind): void {
   if (kind === "explosion") {
     playExplosion(ctx);
   } else if (kind === "alert") {
     playAlert(ctx);
+  } else if (kind === "fire_drill") {
+    playFireDrillBell(ctx);
   } else {
     playComplete(ctx);
   }

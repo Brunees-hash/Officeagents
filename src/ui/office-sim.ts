@@ -1,7 +1,9 @@
 import type {
   AgentStatus,
   DayPeriod,
+  EmployeeOfMonthInfo,
   OfficeAgent,
+  OfficePetKind,
   OfficeSkinId,
   OfficeSnapshot,
   SeasonalEventId,
@@ -19,6 +21,7 @@ import {
   drawDundieShelfOverlay,
   drawDynamicAutomationStation,
   drawExplosionStreakSign,
+  drawOfficeV15Props,
   drawSeasonalDecorations,
   drawWindowWeatherAndLighting,
   drawWingDynamicProps,
@@ -35,6 +38,7 @@ import {
 } from "./pixel-map.js";
 import {
   drawPixelCharacter,
+  drawPixelOfficePet,
   drawPixelReactionAndTag,
   drawThinkingGearsOrBulb,
   getDecoratorNpcAppearance,
@@ -50,7 +54,8 @@ export interface PixelOfficeSimulationOptions {
   onSelectAgent: (agentId: string) => void;
   onContextMenuAgent?: (agentId: string, clientX: number, clientY: number) => void;
   onClickProp?: (propId: ClickablePropId) => void;
-  onSoundEvent?: (kind: "explosion" | "alert" | "complete") => void;
+  onSoundEvent?: (kind: "explosion" | "alert" | "complete" | "fire_drill") => void;
+  onCameraFocus?: (worldX: number, worldY: number, reason: string) => void;
 }
 
 type ActorRoutine =
@@ -125,6 +130,36 @@ interface SimActor {
   rescueTarget: RescueTarget | null;
   yieldTimer: number;
   rerouteCooldown: number;
+  consecutiveTasks: number;
+}
+
+interface OfficePetEntity {
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  facing: Facing;
+  path: GridPoint[];
+  sleeping: boolean;
+  startledTimer: number;
+  roamTimer: number;
+  reaction: string | null;
+  reactionTimer: number;
+}
+
+interface CourierNpc {
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  facing: Facing;
+  path: GridPoint[];
+  kind: "saltenas" | "pizza";
+  phase: "arriving" | "waiting" | "leaving";
+  waitTimer: number;
+  reaction: string | null;
+  reactionTimer: number;
+  appearance: PixelAppearance;
 }
 
 interface DecoratorNpc {
@@ -285,11 +320,32 @@ export class PixelOfficeSimulation {
   private onSelectAgent: (agentId: string) => void;
   private onContextMenuAgent?: (agentId: string, clientX: number, clientY: number) => void;
   private onClickProp?: (propId: ClickablePropId) => void;
-  private onSoundEvent?: (kind: "explosion" | "alert" | "complete") => void;
+  private onSoundEvent?: (kind: "explosion" | "alert" | "complete" | "fire_drill") => void;
+  private onCameraFocus?: (worldX: number, worldY: number, reason: string) => void;
 
   private rafId: number | null = null;
   private lastFrameMs = 0;
+  private lastRenderedMs = 0;
   private elapsedSec = 0;
+
+  // Eco Mode (#10), Search Spotlight (#5), Pet (#18), Delivery (#19), Fire Drill (#24), Camera (#2)
+  private ecoModeEnabled = true;
+  private ecoThrottled = false;
+  private calmIdleSec = 0;
+  private lastPointerActivityMs = 0;
+  private searchSpotlightIds = new Set<string>();
+  private weatherTempC = 24;
+  private employeeOfMonth: EmployeeOfMonthInfo | null = null;
+  private officePetKind: OfficePetKind = "dog";
+  private petState: OfficePetEntity;
+  private courierNpc: CourierNpc | null = null;
+  private deliveryKind: "saltenas" | "pizza" | null = null;
+  private deliveryTableTimer = 0;
+  private autoSaltenasTriggered = false;
+  private boliviaHHMM = "";
+  private automationsCount = 0;
+  private fireExtinguisherClicks: number[] = [];
+  private fireDrillTimer = 0;
 
   // Environment, seasonal & dynamic prop states synced from snapshot
   private weatherCondition: WeatherCondition = "clear";
@@ -332,6 +388,7 @@ export class PixelOfficeSimulation {
     this.onContextMenuAgent = options.onContextMenuAgent;
     this.onClickProp = options.onClickProp;
     this.onSoundEvent = options.onSoundEvent;
+    this.onCameraFocus = options.onCameraFocus;
 
     this.canvas = document.createElement("canvas");
     this.canvas.width = WORLD_W;
@@ -346,15 +403,58 @@ export class PixelOfficeSimulation {
     this.walkGrid = buildWalkGrid();
     this.bgCanvas = createStaticOfficeCanvas(this.isDark, this.skin);
 
+    const sofaPx = tileCenterPx(OFFICE_POIS.sofa.tx, OFFICE_POIS.sofa.ty);
+    this.petState = {
+      x: sofaPx.x,
+      y: sofaPx.y,
+      tx: OFFICE_POIS.sofa.tx,
+      ty: OFFICE_POIS.sofa.ty,
+      facing: "right",
+      path: [],
+      sleeping: true,
+      startledTimer: 0,
+      roamTimer: 7,
+      reaction: null,
+      reactionTimer: 0,
+    };
+
     this.bindPointerEvents();
   }
 
   public start(): void {
     if (this.rafId !== null) return;
-    this.lastFrameMs = performance.now();
-    const tick = (now: number) => {
-      const dt = Math.min(0.08, Math.max(0.001, (now - this.lastFrameMs) / 1000));
-      this.lastFrameMs = now;
+    const now = performance.now();
+    this.lastFrameMs = now;
+    this.lastRenderedMs = now;
+    const tick = (frameNow: number) => {
+      const frameDelta = Math.max(0.001, (frameNow - this.lastFrameMs) / 1000);
+      this.lastFrameMs = frameNow;
+
+      const hasActiveWork =
+        this.deskExplosions.size > 0 ||
+        this.fireDrillTimer > 0 ||
+        this.courierNpc !== null ||
+        frameNow - this.lastPointerActivityMs < 10_000 ||
+        Array.from(this.actors.values()).some((a) => {
+          const st = this.effectiveStatus(a);
+          return st === "working" || st === "error" || st === "canceled" || a.path.length > 0;
+        });
+
+      if (hasActiveWork) {
+        this.calmIdleSec = 0;
+      } else {
+        this.calmIdleSec += frameDelta;
+      }
+
+      const shouldThrottle = this.ecoModeEnabled && this.calmIdleSec >= 90;
+      this.ecoThrottled = shouldThrottle;
+      if (shouldThrottle && frameNow - this.lastRenderedMs < 66) {
+        this.rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+
+      const dt = Math.min(0.09, Math.max(0.001, (frameNow - (this.lastRenderedMs || frameNow)) / 1000));
+      this.lastRenderedMs = frameNow;
       this.elapsedSec += dt;
       this.update(dt);
       this.draw();
@@ -367,6 +467,140 @@ export class PixelOfficeSimulation {
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+  }
+
+  public setEcoModeEnabled(enabled: boolean): void {
+    this.ecoModeEnabled = enabled;
+    if (!enabled) {
+      this.ecoThrottled = false;
+      this.calmIdleSec = 0;
+    }
+  }
+
+  public isEcoThrottled(): boolean {
+    return this.ecoThrottled;
+  }
+
+  public setSearchSpotlight(ids: Iterable<string>): void {
+    this.searchSpotlightIds = new Set(ids);
+  }
+
+  public getActorWorldPosition(agentId: string): { x: number; y: number } | null {
+    for (const actor of this.actors.values()) {
+      if (actor.exiting) continue;
+      if (actor.id === agentId || actor.deskId === agentId || actor.agent.conversationId === agentId) {
+        return { x: actor.x, y: actor.y };
+      }
+    }
+    return null;
+  }
+
+  public getActorCoffeeNeed(agentId: string): number {
+    for (const actor of this.actors.values()) {
+      if (actor.id === agentId || actor.deskId === agentId || actor.agent.conversationId === agentId) {
+        return Math.min(4, actor.consecutiveTasks);
+      }
+    }
+    return 0;
+  }
+
+  public setOfficePet(kind: OfficePetKind): void {
+    this.officePetKind = kind;
+  }
+
+  public triggerDelivery(kind: "saltenas" | "pizza" = "saltenas"): void {
+    if (this.courierNpc) return;
+    const door = OFFICE_POIS.mainEntranceDoor;
+    const doorPx = tileCenterPx(door.tx, door.ty);
+    const label = kind === "saltenas" ? "🥟 ¡Salteñas calentitas!" : "🍕 ¡Pizza de celebración!";
+    const npc: CourierNpc = {
+      x: doorPx.x,
+      y: doorPx.y,
+      tx: door.tx,
+      ty: door.ty,
+      facing: "right",
+      path: [],
+      kind,
+      phase: "arriving",
+      waitTimer: 4.5,
+      reaction: label,
+      reactionTimer: 4.2,
+      appearance: {
+        skin: "#eab686",
+        hair: "#27272a",
+        hairStyle: "short",
+        jacket: null,
+        shirt: kind === "saltenas" ? "#f59e0b" : "#ef4444",
+        tie: null,
+        pants: "#1e293b",
+        glasses: false,
+        headset: false,
+        beret: false,
+        cap: kind === "saltenas" ? "#d97706" : "#dc2626",
+        casual: true,
+      },
+    };
+    this.navigatePointEntity(npc, OFFICE_POIS.breakTableA);
+    this.courierNpc = npc;
+    this.deliveryKind = kind;
+    this.calmIdleSec = 0;
+
+    let attracted = 0;
+    const loungeSpots: Array<keyof typeof OFFICE_POIS> = ["breakTableA", "breakTableB", "breakTableC"];
+    for (const actor of this.actors.values()) {
+      if (attracted >= 3) break;
+      if (
+        actor.exiting ||
+        actor.onLunchOutside ||
+        actor.walkingToLunchDoor ||
+        actor.deskId === "desk-principal-boss" ||
+        actor.agent.zone === "automatizaciones"
+      ) {
+        continue;
+      }
+      if (this.effectiveStatus(actor) !== "idle" || actor.rescueTarget) continue;
+      actor.idleConfirmTimer = 0;
+      actor.routine = "walking_to_lounge";
+      actor.heldItem = "delivery_box";
+      this.setReaction(actor, kind === "saltenas" ? "🥟 ¡Salteñita!" : "🍕 ¡Pizza!", 4.2);
+      this.navigateActorTo(actor, OFFICE_POIS[loungeSpots[attracted]], 64);
+      attracted++;
+    }
+  }
+
+  public triggerFireDrill(): void {
+    this.calmIdleSec = 0;
+    this.fireDrillTimer = 10.0;
+    this.onSoundEvent?.("fire_drill");
+    if (this.officePetKind !== "none") {
+      this.petState.sleeping = false;
+      this.petState.startledTimer = 4.0;
+      this.petState.reaction = this.officePetKind === "dog" ? "🐶 ¡WOF WOF!" : "🐱 ¡MRRAAUW!";
+      this.petState.reactionTimer = 3.6;
+    }
+    this.addPropReaction(23 * 16 + 6, 8 * 16 - 4, "🚨 ¡SIMULACRO DE INCENDIO!", 4.5);
+
+    const musterSpots: GridPoint[] = [
+      { tx: 2, ty: 13, facing: "right" },
+      { tx: 3, ty: 13, facing: "right" },
+      { tx: 2, ty: 14, facing: "right" },
+      { tx: 3, ty: 14, facing: "right" },
+      { tx: 4, ty: 13, facing: "right" },
+      { tx: 4, ty: 14, facing: "right" },
+    ];
+    let idx = 0;
+    for (const actor of this.actors.values()) {
+      if (actor.exiting || actor.onLunchOutside || actor.agent.zone === "automatizaciones") continue;
+      if (this.effectiveStatus(actor) === "working") continue;
+      actor.idleConfirmTimer = 0;
+      actor.coffeeSlotIndex = null;
+      actor.routine = "walking_to_lounge";
+      actor.routineTimer = 10.5;
+      actor.heldItem = "none";
+      this.setReaction(actor, "🚨 ¡Simulacro de evacuación!", 4.0);
+      this.navigateActorTo(actor, musterSpots[idx % musterSpots.length], 82);
+      idx++;
     }
   }
 
@@ -419,8 +653,8 @@ export class PixelOfficeSimulation {
 
     const wingPools: Record<ZoneId, GridPoint[]> = {
       principal: agent.isTemporary
-        ? [...CONF_OVERFLOW_POOL, OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight, OFFICE_POIS.bullpenSupervisor]
-        : [OFFICE_POIS.bossGuestLeft, OFFICE_POIS.bossGuestRight, OFFICE_POIS.bullpenSupervisor],
+        ? [...CONF_OVERFLOW_POOL, OFFICE_POIS.bullpenSupervisor, OFFICE_POIS.hallwayChatA, OFFICE_POIS.hallwayChatB]
+        : [OFFICE_POIS.bullpenSupervisor, ...CONF_OVERFLOW_POOL],
       cisco: [OFFICE_POIS.ciscoHotDesk1, OFFICE_POIS.ciscoHotDesk2, OFFICE_POIS.ciscoHotDesk3, OFFICE_POIS.ciscoRack],
       odoo: [OFFICE_POIS.odooHotDesk1, OFFICE_POIS.odooHotDesk2, OFFICE_POIS.odooHotDesk3, OFFICE_POIS.odooCabinets],
       creativo: [OFFICE_POIS.creativeHotDesk1, OFFICE_POIS.creativeEasel, OFFICE_POIS.creativePlotter],
@@ -429,7 +663,11 @@ export class PixelOfficeSimulation {
 
     const wingPool = wingPools[agent.zone];
     if (wingPool.length > 0) {
-      const start = Math.abs(indexHint) % wingPool.length;
+      const seatRotSeed =
+        agent.zone === "principal" && agent.isTemporary
+          ? Math.max(0, (agent.cloneIndex ?? 2) - 2)
+          : Math.abs(indexHint);
+      const start = seatRotSeed % wingPool.length;
       for (let i = 0; i < wingPool.length; i++) {
         candidates.push(wingPool[(start + i) % wingPool.length]);
       }
@@ -642,10 +880,20 @@ export class PixelOfficeSimulation {
 
   public syncSnapshot(snapshot: OfficeSnapshot): void {
     this.weatherCondition = snapshot.weather?.condition ?? "clear";
+    this.weatherTempC = snapshot.weather?.temperatureC ?? 24;
     this.dayPeriod = snapshot.seasonal?.dayPeriod ?? "morning";
     this.seasonalEventId = snapshot.seasonal?.eventId ?? "none";
     this.seasonalPhase = snapshot.seasonal?.phase ?? "none";
     this.isCasualFriday = Boolean(snapshot.seasonal?.isCasualFriday);
+    this.boliviaHHMM = snapshot.seasonal?.boliviaTimeHHMM ?? "";
+    this.automationsCount = (snapshot.automations ?? []).length;
+    this.officePetKind = snapshot.preferences.officePet ?? "dog";
+    this.setEcoModeEnabled(snapshot.preferences.ecoMode !== false);
+
+    if (!this.autoSaltenasTriggered && this.boliviaHHMM >= "10:00" && this.boliviaHHMM <= "10:30") {
+      this.autoSaltenasTriggered = true;
+      this.triggerDelivery("saltenas");
+    }
 
     const prevLunch = this.isBoliviaLunchHour;
     this.isBoliviaLunchHour = Boolean(snapshot.seasonal?.isBoliviaLunchHour);
@@ -658,6 +906,7 @@ export class PixelOfficeSimulation {
       }
       this.lastStatsExplosions = snapshot.stats.totalExplosions;
       this.unlockedDundiesCount = snapshot.stats.dundies.filter((d) => d.unlocked).length;
+      this.employeeOfMonth = snapshot.stats.employeeOfTheMonth ?? null;
     }
 
     this.syncDecoratorNpcs();
@@ -696,6 +945,15 @@ export class PixelOfficeSimulation {
       });
     }
 
+    const isRainyOutside = this.weatherCondition === "rain" || this.weatherCondition === "storm";
+    const newlyWorkingSubagents: SimActor[] = [];
+    let cameraFocusCandidate: { x: number; y: number; reason: string; priority: number } | null = null;
+    const queueCameraFocus = (x: number, y: number, reason: string, priority: number) => {
+      if (!cameraFocusCandidate || priority > cameraFocusCandidate.priority) {
+        cameraFocusCandidate = { x, y, reason, priority };
+      }
+    };
+
     allEntities.forEach((agent, idx) => {
       const actorKey = agent.deskId || agent.id;
       const annexSlotIndex = annexSlotByKey.get(actorKey) ?? null;
@@ -723,6 +981,7 @@ export class PixelOfficeSimulation {
               : OFFICE_POIS.copier
             : seat;
         const pos = tileCenterPx(spawnTile.tx, spawnTile.ty);
+        const rainUmbrella = isArrivingReinforcement && isRainyOutside;
 
         actor = {
           id: agent.id,
@@ -752,25 +1011,27 @@ export class PixelOfficeSimulation {
             agent.zone === "automatizaciones" && agent.status === "working"
               ? 4 + ((idx * 1.3) % 3)
               : 2 + ((idx * 1.4) % 5),
-          heldItem: isArrivingReinforcement || walkInFromBriefing ? "folder" : "none",
+          heldItem: rainUmbrella ? "umbrella" : isArrivingReinforcement || walkInFromBriefing ? "folder" : "none",
           reaction:
             agent.status === "canceled"
               ? "💥 ¡CANCELADO! 🔥"
               : agent.status === "error"
                 ? "🚨 ¡Error!"
-                : isArrivingReinforcement
-                  ? agent.zone === "principal"
-                    ? "🚪 ¡Auxiliar a Sala de Juntas!"
-                    : `🚪 ¡Refuerzo #${agent.cloneIndex ?? 2} llegó!`
-                  : agent.automationMeta
-                    ? agent.automationMeta.paused
-                      ? "⏸ Pausada"
-                      : `⏰ ${agent.automationMeta.scheduleLabel}`
-                    : walkInFromBriefing
-                      ? "📋 ¡Llevando tarea!"
-                      : walkToCoffeeNow
-                        ? "☕ Voy por café"
-                        : "⚡ Trabajando",
+                : rainUmbrella
+                  ? "☔ ¡Qué lluvia afuera!"
+                  : isArrivingReinforcement
+                    ? agent.zone === "principal"
+                      ? "🚪 ¡Auxiliar a Sala de Juntas!"
+                      : `🚪 ¡Refuerzo #${agent.cloneIndex ?? 2} llegó!`
+                    : agent.automationMeta
+                      ? agent.automationMeta.paused
+                        ? "⏸ Pausada"
+                        : `⏰ ${agent.automationMeta.scheduleLabel}`
+                      : walkInFromBriefing
+                        ? "📋 ¡Llevando tarea!"
+                        : walkToCoffeeNow
+                          ? "☕ Voy por café"
+                          : "⚡ Trabajando",
           reactionTimer: 3.6,
           idleConfirmTimer: 0,
           exiting: false,
@@ -796,18 +1057,27 @@ export class PixelOfficeSimulation {
           rescueTarget: null,
           yieldTimer: 0,
           rerouteCooldown: 0,
+          consecutiveTasks: agent.status === "working" ? 1 : 0,
         };
         this.actors.set(actorKey, actor);
 
         if (agent.zone === "odoo" && agent.status === "working") {
           this.odooFolders = Math.max(1, Math.min(4, this.odooFolders + 1));
         }
+        if (agent.status === "working" && agent.isSubagent && agent.deskId !== "desk-principal-boss") {
+          newlyWorkingSubagents.push(actor);
+        }
 
         if (agent.status === "canceled") {
           actor.lastCancelStamp = cancelStamp;
           this.triggerComputerExplosion(actor);
+          queueCameraFocus(pos.x, pos.y, "canceled", 9);
         } else if (isArrivingReinforcement || walkInFromBriefing) {
           this.navigateActorTo(actor, seat, isArrivingReinforcement ? 74 : 64);
+          if (isArrivingReinforcement && agent.status === "working") {
+            const seatPx = tileCenterPx(seat.tx, seat.ty);
+            queueCameraFocus(seatPx.x, seatPx.y, "working", 3);
+          }
         } else if (walkToCoffeeNow) {
           this.startCoffeeRun(actor);
         }
@@ -834,11 +1104,12 @@ export class PixelOfficeSimulation {
       actor.lastServerAction = agent.currentAction;
       actor.lastTurnState = agent.turnState;
 
-      // Track working start timestamp, swarm flag, and lightbulb flash across turns
+      // Track working start timestamp, swarm flag, coffee fatigue, and lightbulb flash across turns
       if (agent.status === "working") {
         if (prevStatus !== "working") {
           actor.workingStartedAtMs = Date.now();
           actor.wasSwarmTurn = Boolean(agent.isSwarm);
+          actor.consecutiveTasks = Math.min(4, actor.consecutiveTasks + 1);
         } else if (agent.isSwarm) {
           actor.wasSwarmTurn = true;
         }
@@ -868,6 +1139,7 @@ export class PixelOfficeSimulation {
         agent.status !== "canceled"
       ) {
         this.setReaction(actor, "👀 ¿Aprobamos?", 3.8);
+        queueCameraFocus(actor.x, actor.y, "confirm", 7);
       }
 
       if (agent.status === "canceled" || agent.status === "error") {
@@ -884,6 +1156,8 @@ export class PixelOfficeSimulation {
         (agent.status === "working" || agent.status === "error" || agent.status === "canceled")
       ) {
         this.triggerExpressLunchReturn(actor, seat, agent.status);
+        const seatPx = tileCenterPx(seat.tx, seat.ty);
+        queueCameraFocus(seatPx.x, seatPx.y, agent.status, 5);
         if (agent.status === "canceled") {
           actor.lastCancelStamp = cancelStamp;
         }
@@ -898,9 +1172,11 @@ export class PixelOfficeSimulation {
         actor.idleConfirmTimer = 0;
         actor.lastCancelStamp = cancelStamp;
         this.triggerComputerExplosion(actor);
+        queueCameraFocus(actor.x, actor.y, "canceled", 9);
       } else if (agent.status === "error" && prevStatus !== "error") {
         actor.idleConfirmTimer = 0;
         this.sendActorToError(actor);
+        queueCameraFocus(actor.x, actor.y, "error", 8);
       } else if (agent.status === "working" && prevStatus !== "working") {
         actor.idleConfirmTimer = 0;
         actor.rescueTarget = null;
@@ -908,11 +1184,18 @@ export class PixelOfficeSimulation {
         if (agent.zone === "odoo") {
           this.odooFolders = Math.max(1, Math.min(4, this.odooFolders + 1));
         }
+        if (agent.isSubagent && agent.deskId !== "desk-principal-boss" && agent.zone !== "automatizaciones") {
+          newlyWorkingSubagents.push(actor);
+        }
         this.dispatchTaskMovement(actor, seat, agent.isSubagent);
+        const seatPx = tileCenterPx(seat.tx, seat.ty);
+        queueCameraFocus(seatPx.x, seatPx.y, "working", 4);
       } else if (agent.status === "working") {
         actor.idleConfirmTimer = 0;
         if (agent.currentAction !== prevAction) {
           this.setReaction(actor, agent.turnState === "thinking" ? "💭 Analizando..." : `⚡ ${agent.currentAction}`, 2.4);
+        } else if (actor.consecutiveTasks >= 3 && actor.reactionTimer <= 0 && Math.random() < 0.14) {
+          this.setReaction(actor, "☕ Necesito café urgente...", 2.5);
         }
       } else if (agent.status === "idle" && prevStatus === "working") {
         const workedMs = actor.workingStartedAtMs ? Date.now() - actor.workingStartedAtMs : 0;
@@ -939,6 +1222,23 @@ export class PixelOfficeSimulation {
         } else if (wasUnansweredSettle) {
           actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
           this.setReaction(actor, "⏸ Sin respuesta · en pausa", 2.8);
+        } else if (
+          actor.agent.isSubagent &&
+          actor.deskId !== "desk-principal-boss" &&
+          actor.agent.zone !== "automatizaciones"
+        ) {
+          // #16 Subagent physically walks to Antigravity's desk to hand off a folder report!
+          if (workedMs >= 10_000 && !isSwarmCompletion) {
+            this.emitSound("complete");
+          }
+          if (isSwarmCompletion) {
+            this.triggerSwarmCelebration(actor);
+          }
+          actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
+          actor.routine = "walking_deliver_report";
+          actor.heldItem = "folder";
+          this.setReaction(actor, "📁 Entregando reporte", 3.8);
+          this.navigateActorTo(actor, OFFICE_POIS.bossGuestRight, 68);
         } else if (isSwarmCompletion) {
           this.triggerSwarmCelebration(actor);
           actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
@@ -948,10 +1248,31 @@ export class PixelOfficeSimulation {
           }
           // DO NOT run for coffee immediately! Start hysteresis countdown at the desk first.
           actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
-          this.setReaction(actor, "⏳ Confirmando cierre...", 2.8);
+          this.setReaction(
+            actor,
+            actor.consecutiveTasks >= 2 ? "☕ ¡Al fin descanso!" : "⏳ Confirmando cierre...",
+            2.8,
+          );
         }
       }
     });
+
+    // #15 Flash Conference Huddle when 2+ subagents spin up together!
+    if (newlyWorkingSubagents.length >= 2) {
+      newlyWorkingSubagents.slice(0, CONF_SEATS.length).forEach((sub, hIdx) => {
+        if (sub.exiting || sub.onLunchOutside || sub.overrideTimer > 0) return;
+        sub.routine = "conference_meeting";
+        sub.routineTimer = 3.2;
+        sub.heldItem = "folder";
+        this.setReaction(sub, "📋 Sincronizando plan", 3.2);
+        this.navigateActorTo(sub, OFFICE_POIS[CONF_SEATS[hIdx]], 76);
+      });
+    }
+
+    if (cameraFocusCandidate) {
+      const target = cameraFocusCandidate as { x: number; y: number; reason: string };
+      this.onCameraFocus?.(target.x, target.y, target.reason);
+    }
 
     // Complete exit walk all the way to mainEntranceDoor (no premature 4.2s timeout!)
     for (const [key, actor] of this.actors.entries()) {
@@ -1159,6 +1480,7 @@ export class PixelOfficeSimulation {
       if (actor.exiting) continue;
       if (actor.onLunchOutside) {
         const doorPos = tileCenterPx(OFFICE_POIS.mainEntranceDoor.tx, OFFICE_POIS.mainEntranceDoor.ty);
+        const isRainy = this.weatherCondition === "rain" || this.weatherCondition === "storm";
         actor.onLunchOutside = false;
         actor.walkingToLunchDoor = false;
         actor.x = doorPos.x;
@@ -1166,8 +1488,8 @@ export class PixelOfficeSimulation {
         actor.tx = OFFICE_POIS.mainEntranceDoor.tx;
         actor.ty = OFFICE_POIS.mainEntranceDoor.ty;
         actor.routine = "walking_to_desk_task";
-        actor.heldItem = "none";
-        this.setReaction(actor, "😋 ¡Qué rico almuerzo!", 4.2);
+        actor.heldItem = isRainy ? "umbrella" : "none";
+        this.setReaction(actor, isRainy ? "☔ ¡Volví bajo lluvia!" : "😋 ¡Qué rico almuerzo!", 4.2);
         this.navigateActorTo(actor, actor.assignedSeat, 52);
       } else if (actor.walkingToLunchDoor) {
         actor.walkingToLunchDoor = false;
@@ -1208,6 +1530,8 @@ export class PixelOfficeSimulation {
         this.setReaction(other, "👏 ¡Brillante!", 2.8);
       }
     }
+
+    this.triggerDelivery("pizza");
   }
 
   private dispatchTaskMovement(actor: SimActor, seat: GridPoint, briefWithBoss: boolean): void {
@@ -1315,6 +1639,12 @@ export class PixelOfficeSimulation {
     this.setReaction(actor, "💥 ¡CANCELADO! 🔥", 6.0);
     if (isFresh) {
       this.emitSound("explosion");
+      if (this.officePetKind !== "none") {
+        this.petState.sleeping = false;
+        this.petState.startledTimer = 3.5;
+        this.petState.reaction = this.officePetKind === "dog" ? "🐶 ¡¡GUAU!!" : "🐱 ¡¡MIAU!!";
+        this.petState.reactionTimer = 3.2;
+      }
     }
     this.explosionFlashTimer = 3.8;
 
@@ -1551,6 +1881,7 @@ export class PixelOfficeSimulation {
     };
 
     const seat = this.allocateUnoccupiedSeat(syntheticAgent, cloneNum, null, occupiedSeats);
+    const isRainyOutside = this.weatherCondition === "rain" || this.weatherCondition === "storm";
     const actor: SimActor = {
       id: tempKey,
       deskId: tempKey,
@@ -1567,8 +1898,8 @@ export class PixelOfficeSimulation {
       speedPx: 76,
       routine: "walking_to_desk_task",
       routineTimer: 18,
-      heldItem: "folder",
-      reaction: `🚪 ¡Llegó refuerzo ${params.name}!`,
+      heldItem: isRainyOutside ? "umbrella" : "folder",
+      reaction: isRainyOutside ? `☔ ¡Llegó ${params.name} bajo lluvia!` : `🚪 ¡Llegó refuerzo ${params.name}!`,
       reactionTimer: 4.2,
       idleConfirmTimer: 0,
       exiting: false,
@@ -1594,6 +1925,7 @@ export class PixelOfficeSimulation {
       rescueTarget: null,
       yieldTimer: 0,
       rerouteCooldown: 0,
+      consecutiveTasks: 1,
     };
 
     this.actors.set(tempKey, actor);
@@ -1902,6 +2234,15 @@ export class PixelOfficeSimulation {
     if (this.odooStampTimer > 0) {
       this.odooStampTimer = Math.max(0, this.odooStampTimer - dt);
     }
+    if (this.fireDrillTimer > 0) {
+      this.fireDrillTimer = Math.max(0, this.fireDrillTimer - dt);
+    }
+    if (this.deliveryTableTimer > 0) {
+      this.deliveryTableTimer = Math.max(0, this.deliveryTableTimer - dt);
+      if (this.deliveryTableTimer === 0 && !this.courierNpc) {
+        this.deliveryKind = null;
+      }
+    }
     for (const [plantId, rem] of Object.entries(this.bloomedPlants)) {
       const next = rem - dt;
       if (next <= 0) {
@@ -1914,6 +2255,122 @@ export class PixelOfficeSimulation {
       this.propReactions[i].timer -= dt;
       if (this.propReactions[i].timer <= 0) {
         this.propReactions.splice(i, 1);
+      }
+    }
+
+    // Update #19 Salteñas / Pizza Delivery Courier NPC
+    if (this.courierNpc) {
+      const c = this.courierNpc;
+      if (c.reactionTimer > 0) {
+        c.reactionTimer = Math.max(0, c.reactionTimer - dt);
+        if (c.reactionTimer === 0) c.reaction = null;
+      }
+      if (c.path.length > 0) {
+        const nextTile = c.path[0];
+        const targetPx = tileCenterPx(nextTile.tx, nextTile.ty);
+        const dx = targetPx.x - c.x;
+        const dy = targetPx.y - c.y;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dx) > Math.abs(dy)) {
+          c.facing = dx < 0 ? "left" : "right";
+        } else if (dist > 0.5) {
+          c.facing = dy < 0 ? "up" : "down";
+        }
+        const step = 68 * dt;
+        if (dist <= step) {
+          c.x = targetPx.x;
+          c.y = targetPx.y;
+          c.tx = nextTile.tx;
+          c.ty = nextTile.ty;
+          c.path.shift();
+          if (c.path.length === 0) {
+            if (c.phase === "arriving") {
+              c.phase = "waiting";
+              c.waitTimer = 3.5;
+              this.deliveryTableTimer = 26;
+              c.reaction = c.kind === "saltenas" ? "🥟 ¡En la mesa del break!" : "🍕 ¡Pizza servida!";
+              c.reactionTimer = 3.2;
+            } else if (c.phase === "leaving") {
+              this.courierNpc = null;
+            }
+          }
+        } else {
+          c.x += (dx / dist) * step;
+          c.y += (dy / dist) * step;
+        }
+      } else if (c.phase === "waiting") {
+        c.waitTimer -= dt;
+        if (c.waitTimer <= 0) {
+          c.phase = "leaving";
+          c.reaction = "👋 ¡Provecho!";
+          c.reactionTimer = 2.6;
+          this.navigatePointEntity(c, OFFICE_POIS.mainEntranceDoor);
+        }
+      } else if (c.phase === "arriving") {
+        c.phase = "waiting";
+        c.waitTimer = 3.2;
+        this.deliveryTableTimer = 26;
+      } else {
+        this.courierNpc = null;
+      }
+    }
+
+    // Update #18 Office Pet (Dog/Cat patrolling or napping)
+    if (this.officePetKind !== "none") {
+      const pet = this.petState;
+      if (pet.reactionTimer > 0) {
+        pet.reactionTimer = Math.max(0, pet.reactionTimer - dt);
+        if (pet.reactionTimer === 0) pet.reaction = null;
+      }
+      if (pet.startledTimer > 0) {
+        pet.startledTimer = Math.max(0, pet.startledTimer - dt);
+      }
+      if (pet.path.length > 0) {
+        pet.sleeping = false;
+        const nextTile = pet.path[0];
+        const targetPx = tileCenterPx(nextTile.tx, nextTile.ty);
+        const dx = targetPx.x - pet.x;
+        const dy = targetPx.y - pet.y;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dx) > Math.abs(dy)) {
+          pet.facing = dx < 0 ? "left" : "right";
+        } else if (dist > 0.5) {
+          pet.facing = dy < 0 ? "up" : "down";
+        }
+        const step = (pet.startledTimer > 0 ? 72 : 34) * dt;
+        if (dist <= step) {
+          pet.x = targetPx.x;
+          pet.y = targetPx.y;
+          pet.tx = nextTile.tx;
+          pet.ty = nextTile.ty;
+          pet.path.shift();
+          if (pet.path.length === 0) {
+            pet.roamTimer = 4 + Math.random() * 5;
+          }
+        } else {
+          pet.x += (dx / dist) * step;
+          pet.y += (dy / dist) * step;
+        }
+      } else if (pet.startledTimer <= 0) {
+        pet.roamTimer -= dt;
+        if (pet.roamTimer <= 0) {
+          if (!pet.sleeping && Math.random() < 0.45) {
+            pet.sleeping = true;
+            pet.roamTimer = 8 + Math.random() * 6;
+          } else {
+            pet.sleeping = false;
+            const petSpots = [
+              OFFICE_POIS.sofa,
+              OFFICE_POIS.waterCoolerLeft,
+              OFFICE_POIS.bossGuestLeft,
+              OFFICE_POIS.receptionFront,
+              OFFICE_POIS.breakTableB,
+            ];
+            const nextSpot = petSpots[Math.floor(Math.random() * petSpots.length)];
+            this.navigatePointEntity(pet, nextSpot);
+            pet.roamTimer = 5 + Math.random() * 5;
+          }
+        }
       }
     }
 
@@ -2254,7 +2711,7 @@ export class PixelOfficeSimulation {
       if (!actor.exiting && actor.idleConfirmTimer > 0) {
         if (status !== "idle") {
           actor.idleConfirmTimer = 0;
-        } else {
+        } else if (actor.routine !== "walking_deliver_report") {
           actor.idleConfirmTimer -= dt;
           if (actor.idleConfirmTimer <= 0) {
             actor.idleConfirmTimer = 0;
@@ -2527,8 +2984,8 @@ export class PixelOfficeSimulation {
         }
 
         if (actor.routine === "at_desk_idle") {
-          if (Math.random() < 0.62) {
-            this.setReaction(actor, "☕ Voy por un café", 2.8);
+          if (actor.consecutiveTasks >= 2 || Math.random() < 0.62) {
+            this.setReaction(actor, actor.consecutiveTasks >= 2 ? "☕ ¡Necesito un café!" : "☕ Voy por un café", 2.8);
             this.startCoffeeRun(actor);
           } else {
             const dest = IDLE_DESTINATIONS[Math.floor(Math.random() * IDLE_DESTINATIONS.length)];
@@ -2644,7 +3101,31 @@ export class PixelOfficeSimulation {
       return;
     }
 
+    if (actor.routine === "walking_deliver_report") {
+      actor.heldItem = "none";
+      actor.idleConfirmTimer = 0;
+      const boss = this.actors.get("desk-principal-boss");
+      if (boss && !boss.exiting && this.effectiveStatus(boss) !== "error" && this.effectiveStatus(boss) !== "canceled") {
+        this.setReaction(boss, "👍 ¡Buen trabajo!", 2.8);
+      }
+      if (status === "working") {
+        actor.routine = "walking_to_desk_task";
+        this.setReaction(actor, "🙌 ¡Reporte entregado!", 2.6);
+        this.navigateActorTo(actor, seat, 70);
+      } else if (actor.consecutiveTasks >= 2) {
+        this.setReaction(actor, "🙌 ¡Reporte listo! Voy por café", 3.0);
+        this.startCoffeeRun(actor);
+      } else {
+        actor.routine = "at_desk_idle";
+        actor.routineTimer = 4 + Math.random() * 4;
+        this.setReaction(actor, "🙌 ¡Reporte entregado!", 2.8);
+        this.navigateActorTo(actor, seat, 54);
+      }
+      return;
+    }
+
     if (actor.routine === "walking_to_coffee") {
+      actor.consecutiveTasks = 0;
       actor.routine = "brewing_coffee";
       actor.facing = "up";
       actor.routineTimer = 2.6;
@@ -2662,7 +3143,7 @@ export class PixelOfficeSimulation {
     }
 
     if (actor.routine === "conference_meeting") {
-      actor.routineTimer = 10;
+      actor.routineTimer = actor.overrideTimer > 0 ? 10 : 2.2;
       return;
     }
 
@@ -2745,14 +3226,42 @@ export class PixelOfficeSimulation {
       animTime: this.elapsedSec,
     });
 
+    const activeNotesByZone: Partial<Record<ZoneId, number>> = {};
+    for (const actor of sortedActors) {
+      if (actor.exiting || actor.onLunchOutside) continue;
+      const st = this.effectiveStatus(actor);
+      if (st === "working" || st === "error") {
+        activeNotesByZone[actor.agent.zone] = (activeNotesByZone[actor.agent.zone] ?? 0) + 1;
+      }
+    }
+    drawOfficeV15Props(ctx, {
+      animTime: this.elapsedSec,
+      unlockedDundiesCount: this.unlockedDundiesCount,
+      activeNotesByZone,
+      automationsCount: this.automationsCount,
+      employeeOfMonth: this.employeeOfMonth
+        ? {
+            name: this.employeeOfMonth.name,
+            zone: this.employeeOfMonth.zone,
+            tasksCompleted: this.employeeOfMonth.tasksCompleted,
+          }
+        : null,
+      temperatureC: this.weatherTempC,
+      fireDrillActive: this.fireDrillTimer > 0,
+      deliveryKind: this.deliveryKind,
+      deliveryTableTimer: this.deliveryTableTimer,
+    });
+
     // 6. Draw animated environmental props (TV DVD, Cisco Rack LEDs, Coffee steam, Water cooler bubble)
     this.drawAnimatedEnvironment(ctx);
 
-    // 7. Y-sort characters (actors + decorators + maintenance rescuers), monitors, gears/bulb/on_fire, explosions & particles
+    // 7. Y-sort characters (actors + decorators + rescuers + courier + pet), monitors, gears/bulb/hourglass/on_fire, explosions & particles
     type DrawEntity =
       | { kind: "actor"; y: number; actor: SimActor }
       | { kind: "decorator"; y: number; npc: DecoratorNpc }
-      | { kind: "rescuer"; y: number; rescuer: TempRescuer };
+      | { kind: "rescuer"; y: number; rescuer: TempRescuer }
+      | { kind: "courier"; y: number; npc: CourierNpc }
+      | { kind: "pet"; y: number };
 
     const renderables: DrawEntity[] = [];
     for (const actor of sortedActors) {
@@ -2766,11 +3275,47 @@ export class PixelOfficeSimulation {
     for (const rescuer of this.tempRescuers) {
       renderables.push({ kind: "rescuer", y: rescuer.y, rescuer });
     }
+    if (this.courierNpc) {
+      renderables.push({ kind: "courier", y: this.courierNpc.y, npc: this.courierNpc });
+    }
+    if (this.officePetKind !== "none") {
+      renderables.push({ kind: "pet", y: this.petState.y });
+    }
     renderables.sort((a, b) => a.y - b.y);
 
     const activeMonitors: Array<{ x: number; y: number }> = [];
 
     for (const item of renderables) {
+      if (item.kind === "pet") {
+        drawPixelOfficePet(ctx, {
+          x: this.petState.x,
+          y: this.petState.y,
+          kind: this.officePetKind === "cat" ? "cat" : "dog",
+          sleeping: this.petState.sleeping && this.petState.path.length === 0 && this.petState.startledTimer <= 0,
+          startled: this.petState.startledTimer > 0,
+          facing: this.petState.facing,
+          animTime: this.elapsedSec,
+        });
+        continue;
+      }
+
+      if (item.kind === "courier") {
+        const c = item.npc;
+        drawPixelCharacter({
+          ctx,
+          x: c.x,
+          y: c.y,
+          facing: c.facing,
+          pose: c.path.length > 0 ? "walk" : "interact",
+          animTime: this.elapsedSec,
+          appearance: c.appearance,
+          heldItem: c.phase === "leaving" ? "none" : "delivery_box",
+          selected: false,
+          dimmed: false,
+        });
+        continue;
+      }
+
       if (item.kind === "decorator") {
         const npc = item.npc;
         const isMoving = npc.path.length > 0;
@@ -2811,7 +3356,11 @@ export class PixelOfficeSimulation {
       const isWalking = actor.path.length > 0;
       const station = DESK_STATIONS[actor.deskId];
       const annexSeat = actor.annexSlotIndex !== null ? ANNEX_SLOTS[actor.annexSlotIndex % ANNEX_SLOTS.length].seat : null;
-      const ownSeat = station?.seat ?? annexSeat;
+      const isOverflowWorkSeat =
+        !station &&
+        annexSeat === null &&
+        (status === "working" || status === "error" || status === "canceled" || Boolean(actor.agent.isTemporary));
+      const ownSeat = station?.seat ?? annexSeat ?? (isOverflowWorkSeat ? actor.assignedSeat : null);
 
       const isAtOwnSeat =
         !isWalking &&
@@ -2847,8 +3396,23 @@ export class PixelOfficeSimulation {
 
       const dimmed = this.activeZoneFilter !== "all" && actor.agent.zone !== this.activeZoneFilter;
       const selected = this.selectedAgentId === actor.id || this.hoveredAgentId === actor.id;
+      const isSpotlighted =
+        this.searchSpotlightIds.size > 0 &&
+        (this.searchSpotlightIds.has(actor.id) || this.searchSpotlightIds.has(actor.deskId));
       const charFacing: Facing = isCameraLook ? "down" : actor.facing;
       const charAnimTime = actor.agent.isSwarm && pose === "sit_type" ? this.elapsedSec * 1.65 : this.elapsedSec;
+
+      if (isSpotlighted) {
+        ctx.save();
+        ctx.fillStyle = "rgba(250, 204, 21, 0.22)";
+        ctx.fillRect(Math.round(actor.x - 10), Math.round(actor.y - 30), 20, 34);
+        const bob = Math.round(Math.sin(this.elapsedSec * 7) * 2);
+        ctx.fillStyle = "#facc15";
+        ctx.font = "bold 9px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("▼", Math.round(actor.x), Math.round(actor.y - 26 + bob));
+        ctx.restore();
+      }
 
       ctx.save();
       if (actor.exiting && actor.exitFade < 1) {
@@ -2865,15 +3429,17 @@ export class PixelOfficeSimulation {
         appearance: actor.appearance,
         heldItem: actor.heldItem,
         selected,
-        dimmed,
+        dimmed: dimmed && !isSpotlighted,
       });
       ctx.restore();
 
-      if (!dimmed) {
+      if (!dimmed || isSpotlighted) {
         if (actor.agent.isSwarm === true && status === "working") {
           drawThinkingGearsOrBulb(ctx, actor.x, actor.y, "on_fire", this.elapsedSec);
         }
-        if (
+        if (actor.agent.isStalled && status === "working") {
+          drawThinkingGearsOrBulb(ctx, actor.x, actor.y, "hourglass", this.elapsedSec);
+        } else if (
           status === "working" &&
           actor.agent.turnState === "thinking" &&
           actor.agent.thinkingSinceMs &&
@@ -2895,6 +3461,19 @@ export class PixelOfficeSimulation {
         const typingActive = isAtOwnSeat && status === "working";
         if (typingActive) activeMonitors.push(slot.monitorPx);
         this.drawDeskMonitor(ctx, actor.deskId, slot.monitorPx.x, slot.monitorPx.y, status, typingActive);
+      } else if (
+        !station &&
+        isAtOwnSeat &&
+        (status === "working" || status === "error" || status === "canceled")
+      ) {
+        const offsetX = charFacing === "left" ? -9 : charFacing === "right" ? 9 : 0;
+        const offsetY = charFacing === "up" ? -14 : charFacing === "down" ? 3 : -5;
+        const lapX = Math.round(actor.x + offsetX);
+        const lapY = Math.round(actor.y + offsetY);
+        if (status === "working") {
+          activeMonitors.push({ x: lapX, y: lapY });
+        }
+        this.drawPortableLaptop(ctx, lapX, lapY, status, Boolean(actor.agent.isSwarm));
       }
     }
 
@@ -3062,6 +3641,25 @@ export class PixelOfficeSimulation {
       });
     }
 
+    if (this.courierNpc) {
+      drawPixelReactionAndTag({
+        ctx,
+        x: this.courierNpc.x,
+        y: this.courierNpc.y,
+        name: this.courierNpc.kind === "saltenas" ? "Delivery Salteñas" : "Delivery Pizza",
+        reaction: this.courierNpc.reaction,
+        statusTag: this.courierNpc.phase === "waiting" ? "Entrega en Break" : "En camino",
+        isError: false,
+        isWorking: true,
+        selected: false,
+        animTime: this.elapsedSec,
+      });
+    }
+
+    if (this.officePetKind !== "none" && this.petState.reaction) {
+      this.drawPropSpeechBubble(ctx, this.petState.x, this.petState.y - 22, this.petState.reaction);
+    }
+
     for (const pr of this.propReactions) {
       this.drawPropSpeechBubble(ctx, pr.x, pr.y, pr.text);
     }
@@ -3146,6 +3744,36 @@ export class PixelOfficeSimulation {
     }
     ctx.fillStyle = exp ? "#334155" : "#475569";
     ctx.fillRect(dx + 4, my + 8, 2, 2);
+  }
+
+  private drawPortableLaptop(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    status: AgentStatus,
+    isSwarm: boolean,
+  ): void {
+    const lx = Math.round(cx - 4);
+    const ly = Math.round(cy - 3);
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(lx, ly, 8, 5);
+    const screenColor =
+      status === "error" || status === "canceled"
+        ? "#ef4444"
+        : isSwarm && status === "working"
+          ? "#facc15"
+          : status === "working"
+            ? "#38bdf8"
+            : "#334155";
+    ctx.fillStyle = screenColor;
+    ctx.fillRect(lx + 1, ly + 1, 6, 3);
+    if (status === "working") {
+      const flick = Math.floor(this.elapsedSec * 9) % 2;
+      ctx.fillStyle = isSwarm ? "#fef9c3" : "#e0f2fe";
+      ctx.fillRect(lx + 2, ly + 1 + flick, 4, 1);
+    }
+    ctx.fillStyle = "#475569";
+    ctx.fillRect(lx - 1, ly + 5, 10, 2);
   }
 
   private drawPixelShockwaveRing(
@@ -3356,6 +3984,11 @@ export class PixelOfficeSimulation {
     return wx >= jx - 2 && wx <= jx + 11 && wy >= jy - 2 && wy <= jy + 9;
   }
 
+  private hitTestPet(wx: number, wy: number): boolean {
+    if (this.officePetKind === "none") return false;
+    return Math.abs(wx - this.petState.x) <= 9 && wy >= this.petState.y - 14 && wy <= this.petState.y + 5;
+  }
+
   private hitTestProp(wx: number, wy: number): ClickablePropRect | null {
     for (const prop of CLICKABLE_PROP_RECTS) {
       if (wx >= prop.x && wx <= prop.x + prop.w && wy >= prop.y && wy <= prop.y + prop.h) {
@@ -3469,19 +4102,51 @@ export class PixelOfficeSimulation {
       return;
     }
 
-    if (prop.id === "dundie_shelf" || prop.id === "explosion_sign") {
+    if (prop.id === "wall_extinguisher") {
+      const now = performance.now();
+      this.fireExtinguisherClicks = this.fireExtinguisherClicks.filter((t) => now - t < 4000);
+      this.fireExtinguisherClicks.push(now);
+      if (this.fireExtinguisherClicks.length >= 3) {
+        this.fireExtinguisherClicks = [];
+        this.triggerFireDrill();
+      } else {
+        this.addPropReaction(
+          prop.x + 6,
+          prop.y - 10,
+          `🧯 Extintor (${this.fireExtinguisherClicks.length}/3)`,
+          2.6,
+        );
+        this.onClickProp?.(prop.id);
+      }
+      return;
+    }
+
+    if (prop.id === "whiteboard") {
+      this.addPropReaction(prop.x + prop.w / 2, prop.y + 10, "📌 Pizarra viva sincronizada", 2.8);
+      this.onClickProp?.(prop.id);
+      return;
+    }
+
+    if (
+      prop.id === "dundie_shelf" ||
+      prop.id === "explosion_sign" ||
+      prop.id === "employee_plaque" ||
+      prop.id === "dundie_showcase"
+    ) {
       this.onClickProp?.(prop.id);
     }
   }
 
   private bindPointerEvents(): void {
     this.canvas.addEventListener("mousemove", (event) => {
+      this.lastPointerActivityMs = performance.now();
       const { wx, wy } = this.clientToWorld(event);
       const hit = this.hitTestActor(wx, wy);
       const jelloHit = !hit && this.hitTestJello(wx, wy);
-      const propHit = !hit && !jelloHit ? this.hitTestProp(wx, wy) : null;
+      const petHit = !hit && !jelloHit && this.hitTestPet(wx, wy);
+      const propHit = !hit && !jelloHit && !petHit ? this.hitTestProp(wx, wy) : null;
       this.hoveredAgentId = hit ? hit.id : null;
-      this.canvas.style.cursor = hit || jelloHit || propHit ? "pointer" : "default";
+      this.canvas.style.cursor = hit || jelloHit || petHit || propHit ? "pointer" : "default";
     });
 
     this.canvas.addEventListener("mouseleave", () => {
@@ -3489,6 +4154,7 @@ export class PixelOfficeSimulation {
     });
 
     this.canvas.addEventListener("contextmenu", (event) => {
+      this.lastPointerActivityMs = performance.now();
       const { wx, wy } = this.clientToWorld(event);
       const hit = this.hitTestActor(wx, wy);
       if (hit) {
@@ -3498,6 +4164,7 @@ export class PixelOfficeSimulation {
     });
 
     this.canvas.addEventListener("click", (event) => {
+      this.lastPointerActivityMs = performance.now();
       const { wx, wy } = this.clientToWorld(event);
       if (this.hitTestJello(wx, wy) && this.jelloDeskId) {
         const deskId = this.jelloDeskId;
@@ -3524,6 +4191,14 @@ export class PixelOfficeSimulation {
             this.setReaction(actor, "🍮 ¡Engrapadora liberada!", 3.6);
           }
         }
+        return;
+      }
+
+      if (this.hitTestPet(wx, wy)) {
+        this.petState.sleeping = false;
+        this.petState.roamTimer = 4;
+        this.petState.reaction = this.officePetKind === "cat" ? "🐱 ¡Prrrr! ❤️" : "🐶 ¡Guau! ❤️";
+        this.petState.reactionTimer = 3.0;
         return;
       }
 

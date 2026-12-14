@@ -44,6 +44,11 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   weatherLocationMode: "auto",
   weatherCustomCity: null,
   seasonalMode: "auto",
+  autoFollowCamera: true,
+  ecoMode: true,
+  desktopNotifications: false,
+  ambientSound: false,
+  officePet: "dog",
 };
 
 function resolveDataDir(): string {
@@ -118,7 +123,7 @@ function formatPlainTextSummary(snapshot: OfficeSnapshot): string {
 async function main(): Promise<void> {
   const dataDir = resolveDataDir();
   let preferences = loadPreferences(dataDir);
-  const watcher = new BrainWatcher();
+  const watcher = new BrainWatcher(dataDir);
   const envService = new EnvironmentService(dataDir);
 
   function getSnapshot(): OfficeSnapshot {
@@ -132,6 +137,9 @@ async function main(): Promise<void> {
     } else {
       // If no brain directories exist at all yet, still return live snapshot (with clear empty-dir status)
       snap = watcher.buildLiveSnapshot(preferences);
+      const persisted = envService.mergeAndPersistActivity(snap.recentEvents, snap.dailyLog ?? []);
+      snap.recentEvents = persisted.recentEvents;
+      snap.dailyLog = persisted.dailyLog;
     }
     snap.weather = envService.getWeatherState(preferences);
     snap.seasonal = envService.getSeasonalState(preferences);
@@ -141,7 +149,7 @@ async function main(): Promise<void> {
 
   const server = new McpServer({
     name: "antigravity-ai-office",
-    version: "1.4.0",
+    version: "1.5.0",
   });
 
   // 1. Register single-file HTML MCP App resource (ui://ai-office/office.html)
@@ -291,7 +299,7 @@ async function main(): Promise<void> {
     {
       title: "Update Office Preferences",
       description:
-        "Persists view mode (mini/expanded), data source (live/demo), skin, theme, weather, seasonal, and brain folder settings.",
+        "Persists view mode, data source, skin, theme, weather, seasonal, camera follow, eco mode, pet, and ambient audio settings.",
       inputSchema: {
         viewMode: z.enum(["mini", "expanded"]).optional(),
         dataMode: z.enum(["live", "demo"]).optional(),
@@ -306,6 +314,11 @@ async function main(): Promise<void> {
         weatherLocationMode: z.enum(["auto", "bo", "custom"]).optional(),
         weatherCustomCity: z.string().nullable().optional(),
         seasonalMode: z.enum(SEASONAL_MODE_VALUES).optional(),
+        autoFollowCamera: z.boolean().optional(),
+        ecoMode: z.boolean().optional(),
+        desktopNotifications: z.boolean().optional(),
+        ambientSound: z.boolean().optional(),
+        officePet: z.enum(["dog", "cat", "none"]).optional(),
       },
       _meta: {
         ui: {
@@ -331,6 +344,11 @@ async function main(): Promise<void> {
           ? { weatherCustomCity: args.weatherCustomCity?.trim() || null }
           : {}),
         ...(args.seasonalMode !== undefined ? { seasonalMode: args.seasonalMode } : {}),
+        ...(args.autoFollowCamera !== undefined ? { autoFollowCamera: args.autoFollowCamera } : {}),
+        ...(args.ecoMode !== undefined ? { ecoMode: args.ecoMode } : {}),
+        ...(args.desktopNotifications !== undefined ? { desktopNotifications: args.desktopNotifications } : {}),
+        ...(args.ambientSound !== undefined ? { ambientSound: args.ambientSound } : {}),
+        ...(args.officePet !== undefined ? { officePet: args.officePet } : {}),
       };
       savePreferences(dataDir, preferences);
 
@@ -364,6 +382,75 @@ async function main(): Promise<void> {
           {
             type: "text",
             text: `Explosión registrada (total: ${snapshot.stats?.totalExplosions ?? 1}).`,
+          },
+        ],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // 7. App-only helper: create visual automation sidecar for the Annex
+  registerAppTool(
+    server,
+    "app_create_automation",
+    {
+      title: "Create Annex Automation",
+      description: "Creates a scheduled automation sidecar in the Annex with name, cron expression, and prompt.",
+      inputSchema: {
+        name: z.string(),
+        cron: z.string(),
+        prompt: z.string(),
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args) => {
+      const created = watcher.createAutomation(
+        { name: args.name, cron: args.cron, prompt: args.prompt },
+        dataDir,
+        preferences,
+      );
+      const snapshot = getSnapshot();
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Automatización "${created.name}" creada (${created.scheduleLabel}).`,
+          },
+        ],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
+  // 8. App-only helper: pause or resume an existing Annex automation
+  registerAppTool(
+    server,
+    "app_toggle_automation",
+    {
+      title: "Toggle Annex Automation",
+      description: "Pauses or resumes a scheduled automation in the Annex.",
+      inputSchema: {
+        id: z.string(),
+        paused: z.boolean(),
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args) => {
+      watcher.toggleAutomation(args.id, args.paused, dataDir, preferences);
+      const snapshot = getSnapshot();
+      return {
+        content: [
+          {
+            type: "text",
+            text: args.paused ? `Automatización ${args.id} pausada.` : `Automatización ${args.id} reactivada.`,
           },
         ],
         structuredContent: snapshot as unknown as Record<string, unknown>,

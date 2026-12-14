@@ -2,14 +2,57 @@ import type {
   AgentStatus,
   AgentStepSummary,
   ConversationDetail,
+  DailyTaskLogItem,
   OfficeAgent,
   OfficeEvent,
   OfficePreferences,
   OfficeSnapshot,
   ZoneId,
 } from "./types.js";
-import { buildTurnTimeline } from "./brain-watcher.js";
-import { DEFAULT_OFFICE_ROSTER, ZONE_METADATA } from "./zone-classifier.js";
+import { buildTurnTimeline, computeContextHealth } from "./brain-watcher.js";
+import {
+  classifyAutomationProp,
+  computeNextCronRun,
+  DEFAULT_OFFICE_ROSTER,
+  formatCronSchedule,
+  getDefaultSkillsForAgent,
+  ZONE_METADATA,
+} from "./zone-classifier.js";
+
+interface DemoCustomAutomation {
+  id: string;
+  name: string;
+  cron: string;
+  prompt: string;
+  paused: boolean;
+  createdAt: string;
+}
+
+const customDemoAutomations: DemoCustomAutomation[] = [];
+const demoAutomationPausedOverrides = new Map<string, boolean>();
+
+export function createDemoAutomation(input: { name: string; cron: string; prompt: string }): void {
+  const name = input.name.trim() || "Automatización Demo";
+  const cron = input.cron.trim() || "0 8 * * *";
+  const prompt = input.prompt.trim() || name;
+  const id = `local-${Date.now().toString(36).slice(-4)}`;
+  customDemoAutomations.push({
+    id,
+    name,
+    cron,
+    prompt,
+    paused: false,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export function toggleDemoAutomation(id: string, paused: boolean): void {
+  const custom = customDemoAutomations.find((a) => a.id === id);
+  if (custom) {
+    custom.paused = paused;
+  }
+  demoAutomationPausedOverrides.set(id, paused);
+}
 
 interface DemoPhase {
   status: AgentStatus;
@@ -185,6 +228,14 @@ const DEMO_SCRIPTS: Record<string, DemoPhase[]> = {
   ],
 };
 
+const WORKSPACE_BY_ZONE: Record<ZoneId, string> = {
+  principal: "Officeagents",
+  odoo: "Odoo-18-Prod",
+  cisco: "Cisco-Core-BO",
+  creativo: "Brand-Studio",
+  automatizaciones: "Cron-Workers",
+};
+
 export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.now()): OfficeSnapshot {
   // Advance simulation phases smoothly every ~7 seconds
   const tick = Math.floor(nowMs / 7000);
@@ -201,6 +252,7 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
     };
 
     const isBoss = desk.zone === "principal";
+    const stepsCount = 14 + ((tick + idx * 3) % 28);
     return {
       id: `demo-${desk.deskId}`,
       deskId: desk.deskId,
@@ -229,18 +281,78 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       lastUpdatedAt: nowIso,
       sourceApp: "demo",
       errorMessage: phase.errorMessage ?? null,
-      stepsCount: 14 + ((tick + idx * 3) % 28),
+      stepsCount,
       isSubagent: !isBoss,
-      awaitingConfirmation: false,
+      awaitingConfirmation: desk.deskId === "desk-odoo-finanzas" && phase.status === "working" && tick % 2 === 0,
       thinkingSinceMs: null,
       isSwarm: false,
+      workspaceLabel: WORKSPACE_BY_ZONE[desk.zone],
+      contextLevel: computeContextHealth(stepsCount, stepsCount * 4200).level,
+      skills: getDefaultSkillsForAgent(desk.deskId, desk.zone),
       characterStyle: desk.characterStyle,
     };
   });
 
   // Sample dynamic automations in Demo Mode to showcase the Annex (kept separate from agents)
-  const mailWorking = tick % 3 === 0;
-  const netWorking = tick % 4 === 1;
+  const mailPaused = demoAutomationPausedOverrides.get("demo-mail") ?? false;
+  const ciscoPaused = demoAutomationPausedOverrides.get("demo-cisco") ?? false;
+  const mailWorking = !mailPaused && tick % 3 === 0;
+  const netWorking = !ciscoPaused && tick % 4 === 1;
+  const mailNext = computeNextCronRun("0 8 * * *", mailPaused, new Date(nowMs));
+  const netNext = computeNextCronRun("*/30 * * * *", ciscoPaused, new Date(nowMs));
+
+  const customAutoAgents: OfficeAgent[] = customDemoAutomations.map((c, cIdx) => {
+    const paused = demoAutomationPausedOverrides.get(c.id) ?? c.paused;
+    const schedLabel = formatCronSchedule(c.cron);
+    const next = computeNextCronRun(c.cron, paused, new Date(nowMs));
+    return {
+      id: `auto-${c.id}`,
+      deskId: `desk-auto-${c.id}`,
+      name: c.name,
+      role: `Automatización · ${schedLabel}`,
+      zone: "automatizaciones",
+      status: "idle",
+      turnState: "idle",
+      currentAction: paused ? "⏸ Automatización pausada" : `⏰ ${schedLabel} · en espera`,
+      activeTool: null,
+      conversationId: null,
+      parentConversationId: null,
+      conversationTitle: `Cron: ${c.cron}`,
+      summary: c.prompt,
+      subagentsCount: 0,
+      subagents: [],
+      lastUpdatedAt: c.createdAt,
+      sourceApp: "demo",
+      errorMessage: null,
+      stepsCount: 1,
+      isSubagent: false,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
+      workspaceLabel: "Anexo-Local",
+      skills: getDefaultSkillsForAgent(c.name, "automatizaciones"),
+      automationMeta: {
+        id: c.id,
+        cron: c.cron,
+        scheduleLabel: schedLabel,
+        paused,
+        propType: classifyAutomationProp(`${c.name} ${c.prompt}`),
+        lastRunAt: null,
+        nextRunAt: next.nextRunAt,
+        nextRunInLabel: next.nextRunInLabel,
+        source: "local",
+        prompt: c.prompt,
+      },
+      characterStyle: {
+        shirt: cIdx % 2 === 0 ? "#dbeafe" : "#dcfce7",
+        hair: "#3f2e21",
+        skin: "#f2c9a0",
+        tie: "#7c3aed",
+        accessory: "badge",
+      },
+    };
+  });
+
   const rawAutomations: OfficeAgent[] = [
     {
       id: "demo-auto-mail",
@@ -250,7 +362,11 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       zone: "automatizaciones",
       status: mailWorking ? "working" : "idle",
       turnState: mailWorking ? "tool" : "idle",
-      currentAction: mailWorking ? "⏰ Resumiendo bandeja de entrada" : "⏰ Diario 08:00 · en espera",
+      currentAction: mailPaused
+        ? "⏸ Automatización pausada"
+        : mailWorking
+          ? "⏰ Resumiendo bandeja de entrada"
+          : "⏰ Diario 08:00 · en espera",
       activeTool: mailWorking ? "schedule" : null,
       conversationId: "demo-conv-auto-mail",
       parentConversationId: null,
@@ -266,13 +382,19 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       awaitingConfirmation: false,
       thinkingSinceMs: null,
       isSwarm: false,
+      workspaceLabel: "Gmail-Digest",
+      skills: getDefaultSkillsForAgent("Resumen Correos", "automatizaciones"),
       automationMeta: {
         id: "demo-mail",
         cron: "0 8 * * *",
         scheduleLabel: "Diario 08:00",
-        paused: false,
+        paused: mailPaused,
         propType: "mail",
         lastRunAt: nowIso,
+        nextRunAt: mailNext.nextRunAt,
+        nextRunInLabel: mailNext.nextRunInLabel,
+        source: "local",
+        prompt: "Resumir correos urgentes diarios a las 08:00",
       },
       characterStyle: {
         shirt: "#e0e7ff",
@@ -290,7 +412,11 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       zone: "automatizaciones",
       status: netWorking ? "working" : "idle",
       turnState: netWorking ? "tool" : "idle",
-      currentAction: netWorking ? "⏰ Verificando latencia routers" : "⏰ Cada 30 min · en espera",
+      currentAction: ciscoPaused
+        ? "⏸ Automatización pausada"
+        : netWorking
+          ? "⏰ Verificando latencia routers"
+          : "⏰ Cada 30 min · en espera",
       activeTool: netWorking ? "run_command" : null,
       conversationId: "demo-conv-auto-cisco",
       parentConversationId: null,
@@ -306,13 +432,19 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
       awaitingConfirmation: false,
       thinkingSinceMs: null,
       isSwarm: false,
+      workspaceLabel: "Cisco-Core-BO",
+      skills: getDefaultSkillsForAgent("Salud Red WAN", "automatizaciones"),
       automationMeta: {
         id: "demo-cisco",
         cron: "*/30 * * * *",
         scheduleLabel: "Cada 30 min",
-        paused: false,
+        paused: ciscoPaused,
         propType: "network",
         lastRunAt: nowIso,
+        nextRunAt: netNext.nextRunAt,
+        nextRunInLabel: netNext.nextRunInLabel,
+        source: "local",
+        prompt: "Verificar latencia WAN y vecinos BGP cada 30 minutos",
       },
       characterStyle: {
         shirt: "#fef3c7",
@@ -322,6 +454,7 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
         accessory: "glasses",
       },
     },
+    ...customAutoAgents,
   ];
 
   const automations = preferences.hidePausedAutomations
@@ -359,6 +492,18 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
     level: a.status === "error" ? "error" : a.status === "working" ? "work" : "info",
   }));
 
+  const dailyLog: DailyTaskLogItem[] = agents.slice(0, 6).map((a, i) => ({
+    id: `demo-day-${a.deskId}`,
+    timestamp: new Date(nowMs - i * 420_000).toISOString(),
+    agentName: a.name,
+    zone: a.zone,
+    title: a.conversationTitle,
+    actionSummary: a.currentAction,
+    durationMs: (i + 1) * 18_500,
+    outcome: a.status === "error" ? "error" : a.status === "working" ? "working" : "done",
+    workspaceLabel: a.workspaceLabel ?? null,
+  }));
+
   return {
     generatedAt: nowIso,
     dataMode: "demo",
@@ -370,6 +515,19 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
     agents,
     automations,
     recentEvents,
+    dailyLog,
+    pluginHealth: {
+      version: "1.5.0",
+      hooksFileExists: true,
+      lastHookEventAt: nowIso,
+      lastHookAgeSec: 2,
+      activeHookSessions: counts.working,
+      brainDirsConnected: 0,
+      transcriptsCount: agents.length,
+      sidecarsCount: automations.length,
+      customAgentsCount: 6,
+      sseSupported: false,
+    },
   };
 }
 
@@ -419,6 +577,8 @@ export function buildDemoConversationDetail(agentId: string, preferences: Office
   ];
 
   const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(steps, now);
+  const contextHealth = computeContextHealth(agent.stepsCount, agent.stepsCount * 4200, turnTimeline, totalTurnDurationMs);
+  const skills = agent.skills ?? getDefaultSkillsForAgent(agent.deskId, agent.zone);
 
   return {
     agent,
@@ -426,6 +586,8 @@ export function buildDemoConversationDetail(agentId: string, preferences: Office
     steps,
     turnTimeline,
     totalTurnDurationMs,
+    contextHealth,
+    skills,
     definedSubagents: ["analista_en_vivo", "ejecutor_sandbox", "revisor_tecnico"],
     invokedSubagents: agent.subagents,
   };

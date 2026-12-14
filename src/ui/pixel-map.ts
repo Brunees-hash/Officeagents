@@ -24,7 +24,11 @@ export type ClickablePropId =
   | "plant_cisco"
   | "plant_annex"
   | "dundie_shelf"
-  | "explosion_sign";
+  | "explosion_sign"
+  | "whiteboard"
+  | "dundie_showcase"
+  | "wall_extinguisher"
+  | "employee_plaque";
 
 export interface ClickablePropRect {
   id: ClickablePropId;
@@ -37,9 +41,13 @@ export interface ClickablePropRect {
 
 export const CLICKABLE_PROP_RECTS: ClickablePropRect[] = [
   { id: "tv", x: 21 * 16 + 2, y: 3 * 16 - 8, w: 28, h: 22, label: "TV Sala de Juntas (DVD)" },
+  { id: "whiteboard", x: 14 * 16, y: 10, w: 72, h: 24, label: "Pizarra Viva Sala de Juntas" },
+  { id: "employee_plaque", x: 19 * 16 + 4, y: 10, w: 22, h: 20, label: "Cuadro Empleado del Mes" },
   { id: "copier", x: 10 * 16, y: 11 * 16 - 4, w: 22, h: 20, label: "Fotocopiadora Xerox" },
   { id: "water_cooler", x: 24 * 16 + 2, y: 6 * 16, w: 14, h: 24, label: "Dispensador de Agua" },
   { id: "dundie_shelf", x: 1 * 16 + 2, y: 2 * 16 + 10, w: 28, h: 22, label: "Repisa de Trofeos Dundie" },
+  { id: "dundie_showcase", x: 2 * 16 + 2, y: 12 * 16 - 4, w: 28, h: 20, label: "Vitrina Dundie de Recepción" },
+  { id: "wall_extinguisher", x: 23 * 16 + 2, y: 8 * 16 + 2, w: 12, h: 16, label: "Extintor de Pared (3 clics = Simulacro)" },
   { id: "plant_boss", x: 9 * 16 + 2, y: 3 * 16, w: 14, h: 16, label: "Planta de Gerencia" },
   { id: "plant_cisco", x: 25 * 16 + 2, y: 11 * 16, w: 14, h: 16, label: "Planta Pasillo Cisco" },
   { id: "plant_annex", x: 24 * 16 + 2, y: 22 * 16, w: 14, h: 16, label: "Planta Anexo" },
@@ -2395,6 +2403,134 @@ export function drawWingDynamicProps(
     // Tiny silver stapler trapped inside!
     pxRect(ctx, jx + 2, jy + 2, 5, 1, "#cbd5e1");
     pxRect(ctx, jx + 3, jy + 3, 4, 1, "#475569");
+  }
+}
+
+export interface OfficeV15PropsOptions {
+  animTime: number;
+  unlockedDundiesCount: number;
+  activeNotesByZone: Partial<Record<ZoneId, number>>;
+  automationsCount: number;
+  employeeOfMonth?: { name: string; zone: ZoneId; tasksCompleted: number } | null;
+  temperatureC: number;
+  fireDrillActive: boolean;
+  deliveryKind: "saltenas" | "pizza" | null;
+  deliveryTableTimer: number;
+}
+
+/**
+ * Renders v1.5.0 dynamic office props:
+ * - #17 Live Whiteboard Post-Its
+ * - #19 Break-table Salteñas / Pizza delivery box
+ * - #20 Hot-weather spinning fan
+ * - #22 Illuminated Reception Dundie Trophy Showcase
+ * - #24 Wall-mounted Red Fire Extinguisher (3-click Easter egg)
+ * - #26 "Empleado del Mes" Wall Portrait Plaque
+ */
+export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV15PropsOptions): void {
+  // 1. Live Whiteboard Sticky-Notes (#17) on Conference Back Wall (14*16+2 .. +68, y: 12..32)
+  const wbX = 14 * 16 + 4;
+  const wbY = 14;
+  const noteColors: Array<{ zone: ZoneId; color: string }> = [
+    { zone: "principal", color: "#3b82f6" },
+    { zone: "odoo", color: "#14b8a6" },
+    { zone: "cisco", color: "#f59e0b" },
+    { zone: "creativo", color: "#f43f5e" },
+    { zone: "automatizaciones", color: "#a855f7" },
+  ];
+  let noteCol = 0;
+  for (const item of noteColors) {
+    const count =
+      item.zone === "automatizaciones"
+        ? opts.automationsCount
+        : (opts.activeNotesByZone[item.zone] ?? 0);
+    for (let c = 0; c < Math.min(2, count); c++) {
+      const nx = wbX + 20 + (noteCol % 5) * 7;
+      const ny = wbY + 1 + Math.floor(noteCol / 5) * 6;
+      pxRect(ctx, nx, ny, 5, 5, item.color);
+      pxRect(ctx, nx + 1, ny + 1, 3, 1, "rgba(255,255,255,0.65)");
+      noteCol++;
+    }
+  }
+
+  // 2. "Empleado del Mes" Golden Frame (#26) on Top Hallway Wall (19*16+4, y: 11)
+  const pxFrameX = 19 * 16 + 5;
+  const pxFrameY = 11;
+  pxRect(ctx, pxFrameX, pxFrameY, 18, 20, "#b45309");
+  pxRect(ctx, pxFrameX + 1, pxFrameY + 1, 16, 18, "#facc15");
+  pxRect(ctx, pxFrameX + 2, pxFrameY + 2, 14, 16, "#1e293b");
+  const empZone = opts.employeeOfMonth?.zone ?? "principal";
+  const bustColor =
+    empZone === "odoo"
+      ? "#0d9488"
+      : empZone === "cisco"
+        ? "#d97706"
+        : empZone === "creativo"
+          ? "#e11d48"
+          : "#3b82f6";
+  // Mini pixel bust inside frame
+  pxRect(ctx, pxFrameX + 6, pxFrameY + 5, 6, 5, "#f2c59f");
+  pxRect(ctx, pxFrameX + 6, pxFrameY + 4, 6, 2, "#3f2e21");
+  pxRect(ctx, pxFrameX + 5, pxFrameY + 10, 8, 5, bustColor);
+  // Twinkling gold star badge in frame corner
+  const starBright = Math.floor(opts.animTime * 3) % 2 === 0;
+  pxRect(ctx, pxFrameX + 12, pxFrameY + 3, 3, 3, starBright ? "#fef08a" : "#facc15");
+
+  // 3. Reception Illuminated Dundie Glass Showcase (#22) at tx: 2..3, ty: 11..12
+  const sx = 2 * 16 + 2;
+  const sy = 11 * 16 + 10;
+  pxRect(ctx, sx, sy, 26, 18, "#451a03");
+  pxRect(ctx, sx + 1, sy + 1, 24, 16, "#78350f");
+  pxRect(ctx, sx + 2, sy + 2, 22, 13, "rgba(186, 230, 253, 0.35)");
+  pxRect(ctx, sx + 2, sy + 8, 22, 1, "#92400e"); // Middle shelf
+  const showcaseCount = Math.max(0, Math.min(6, Math.floor(opts.unlockedDundiesCount)));
+  for (let i = 0; i < showcaseCount; i++) {
+    const row = i < 3 ? 0 : 1;
+    const col = i % 3;
+    const tx = sx + 4 + col * 7;
+    const ty = row === 0 ? sy + 7 : sy + 14;
+    pxRect(ctx, tx, ty - 1, 4, 1, "#b45309");
+    pxRect(ctx, tx + 1, ty - 4, 2, 3, "#facc15");
+    pxRect(ctx, tx, ty - 5, 4, 2, "#fef08a");
+  }
+
+  // 4. Red Wall Fire Extinguisher (#24) mounted near Conference Hallway (23*16+2, 8*16+2)
+  const ex = 23 * 16 + 4;
+  const ey = 8 * 16 + 3;
+  const shakeX = opts.fireDrillActive ? Math.round(Math.sin(opts.animTime * 35)) : 0;
+  pxRect(ctx, ex - 1, ey - 1, 8, 13, "#334155"); // Mounting plate
+  pxRect(ctx, ex + 1 + shakeX, ey + 2, 4, 9, "#dc2626"); // Red canister
+  pxRect(ctx, ex + 2 + shakeX, ey + 3, 1, 7, "#f87171"); // Shine
+  pxRect(ctx, ex + 2 + shakeX, ey, 2, 2, "#cbd5e1"); // Valve
+  pxRect(ctx, ex + 4 + shakeX, ey + 1, 3, 1, "#0f172a"); // Hose nozzle
+
+  // 5. Hot-Weather Desk/Pedestal Fan (#20) near Reception when temp >= 29C
+  if (opts.temperatureC >= 29) {
+    const fx = 9 * 16 + 2;
+    const fy = 14 * 16 + 2;
+    pxRect(ctx, fx + 3, fy + 10, 5, 2, "#334155");
+    pxRect(ctx, fx + 5, fy + 6, 1, 4, "#475569");
+    pxRect(ctx, fx + 1, fy, 9, 7, "#94a3b8");
+    pxRect(ctx, fx + 2, fy + 1, 7, 5, "#0f172a");
+    const spin = Math.floor(opts.animTime * 18) % 2;
+    if (spin === 0) {
+      pxRect(ctx, fx + 5, fy + 1, 1, 5, "#38bdf8");
+      pxRect(ctx, fx + 2, fy + 3, 7, 1, "#bae6fd");
+    } else {
+      pxRect(ctx, fx + 3, fy + 2, 5, 3, "#7dd3fc");
+    }
+  }
+
+  // 6. Delivery Salteñas / Pizza Box on Break Table (#19)
+  if (opts.deliveryTableTimer > 0 && opts.deliveryKind) {
+    const bx = 32 * 16 + 2;
+    const by = 6 * 16 + 4;
+    pxRect(ctx, bx, by, 11, 7, "#78350f");
+    pxRect(ctx, bx + 1, by + 1, 9, 5, opts.deliveryKind === "saltenas" ? "#fde68a" : "#ffffff");
+    pxRect(ctx, bx + 3, by + 2, 5, 3, opts.deliveryKind === "saltenas" ? "#d97706" : "#ef4444");
+    const st = Math.floor(opts.animTime * 4) % 2;
+    pxRect(ctx, bx + 3 + st, by - 2, 1, 2, "rgba(255,255,255,0.8)");
+    pxRect(ctx, bx + 7 - st, by - 3, 1, 2, "rgba(255,255,255,0.65)");
   }
 }
 

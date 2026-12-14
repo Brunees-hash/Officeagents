@@ -4,6 +4,7 @@ const require = __createRequire(import.meta.url);
 // src/server/live-web.ts
 import fs3 from "node:fs";
 import http from "node:http";
+import os2 from "node:os";
 import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -185,7 +186,7 @@ function classifyAgentZone(input) {
   if (combined.includes("odoo-finanzas") || combined.includes("odoo_finanzas")) {
     return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
   }
-  if (combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || combined.includes("creador-videos") || combined.includes("creador_videos") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || activeTool.includes("generate_video") || toolsText.includes("generate_video") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
+  if (combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || combined.includes("creador-videos") || combined.includes("creador_videos") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || activeTool.includes("generate_video") || toolsText.includes("generate_video") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|producci[oó]n\s+audiovisual|audiovisual|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|reel|locuci[oó]n|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
     combined
   )) {
     return {
@@ -242,6 +243,29 @@ function formatToolActionSpanish(toolName, args, contextHint) {
   }
   if (t === "define_subagent") {
     return "Preparando especialista del equipo";
+  }
+  if (t === "swarm") {
+    const act = typeof args?.action === "string" ? args.action.toLowerCase() : "";
+    const wName = typeof args?.name === "string" && args.name.trim() ? args.name.trim() : "";
+    if (act === "add") {
+      return wName ? `\u{1F41D} Convocando agente Swarm (${wName})` : "\u{1F41D} Convocando refuerzos Swarm";
+    }
+    if (act === "kill") {
+      return wName ? `\u{1F41D} Cerrando misi\xF3n de ${wName}` : "\u{1F41D} Cerrando misi\xF3n de agente Swarm";
+    }
+    if (act === "title") {
+      return "\u{1F41D} Organizando misi\xF3n del equipo Swarm";
+    }
+    return "\u{1F41D} Coordinando equipo Swarm";
+  }
+  if (t === "post_message") {
+    return "\u{1F4CB} Publicando tarea en pizarra Swarm";
+  }
+  if (t === "read_board") {
+    return "\u{1F440} Revisando avances del equipo Swarm";
+  }
+  if (t === "swarm_wait") {
+    return "\u23F3 Esperando reportes del equipo Swarm";
   }
   if (t === "generate_image") {
     return "Dise\xF1ando imagen en el Rinc\xF3n Creativo";
@@ -396,6 +420,200 @@ function formatCronSchedule(cronRaw) {
   }
   return cleaned;
 }
+function parseCronField(field, min, max) {
+  const result = /* @__PURE__ */ new Set();
+  const parts = field.split(",");
+  for (const partRaw of parts) {
+    const part = partRaw.trim();
+    if (!part) continue;
+    const [rangePart, stepPart] = part.split("/");
+    const step = stepPart ? Math.max(1, Number.parseInt(stepPart, 10) || 1) : 1;
+    let start = min;
+    let end = max;
+    if (rangePart !== "*") {
+      if (rangePart.includes("-")) {
+        const [a, b] = rangePart.split("-");
+        const parsedA = Number.parseInt(a, 10);
+        const parsedB = Number.parseInt(b, 10);
+        if (!Number.isFinite(parsedA) || !Number.isFinite(parsedB)) return null;
+        start = Math.max(min, parsedA);
+        end = Math.min(max, parsedB);
+      } else {
+        const single = Number.parseInt(rangePart, 10);
+        if (!Number.isFinite(single)) return null;
+        if (stepPart) {
+          start = Math.max(min, single);
+          end = max;
+        } else {
+          if (single >= min && single <= max) {
+            result.add(single);
+          }
+          continue;
+        }
+      }
+    }
+    for (let v = start; v <= end; v += step) {
+      result.add(v);
+    }
+  }
+  return result.size > 0 ? result : null;
+}
+function computeNextCronRun(cronRaw, paused = false, now = /* @__PURE__ */ new Date()) {
+  if (paused) {
+    return { nextRunAt: null, nextRunInLabel: "En pausa" };
+  }
+  const cleaned = cronRaw.replace(/^CRON_TZ=\S+\s+/i, "").trim();
+  const parts = cleaned.split(/\s+/);
+  if (parts.length < 5) {
+    return { nextRunAt: null, nextRunInLabel: "Programada" };
+  }
+  const mins = parseCronField(parts[0], 0, 59);
+  const hours = parseCronField(parts[1], 0, 23);
+  const doms = parseCronField(parts[2], 1, 31);
+  const months = parseCronField(parts[3], 1, 12);
+  const rawDows = parseCronField(parts[4], 0, 7);
+  if (!mins || !hours || !doms || !months || !rawDows) {
+    return { nextRunAt: null, nextRunInLabel: "Programada" };
+  }
+  const dows = /* @__PURE__ */ new Set();
+  for (const d of rawDows) {
+    dows.add(d === 7 ? 0 : d);
+  }
+  const domWild = parts[2] === "*";
+  const dowWild = parts[4] === "*";
+  const startMs = Math.floor(now.getTime() / 6e4) * 6e4 + 6e4;
+  const boOffsetMs = 4 * 36e5;
+  for (let offsetMin = 0; offsetMin < 11520; offsetMin++) {
+    const candidateMs = startMs + offsetMin * 6e4;
+    const d = new Date(candidateMs - boOffsetMs);
+    const min = d.getUTCMinutes();
+    const hour = d.getUTCHours();
+    const dom = d.getUTCDate();
+    const mon = d.getUTCMonth() + 1;
+    const dow = d.getUTCDay();
+    if (!mins.has(min) || !hours.has(hour) || !months.has(mon)) continue;
+    const domMatch = doms.has(dom);
+    const dowMatch = dows.has(dow);
+    const dayOk = domWild && dowWild ? true : domWild ? dowMatch : dowWild ? domMatch : domMatch || dowMatch;
+    if (!dayOk) continue;
+    const diffMin = Math.max(1, Math.round((candidateMs - now.getTime()) / 6e4));
+    let nextRunInLabel;
+    if (diffMin <= 1) {
+      nextRunInLabel = "En < 1m";
+    } else if (diffMin < 60) {
+      nextRunInLabel = `En ${diffMin}m`;
+    } else if (diffMin < 1440) {
+      const h = Math.floor(diffMin / 60);
+      const m = diffMin % 60;
+      nextRunInLabel = m > 0 ? `En ${h}h ${m}m` : `En ${h}h`;
+    } else {
+      const days = Math.floor(diffMin / 1440);
+      const h = Math.floor(diffMin % 1440 / 60);
+      nextRunInLabel = h > 0 ? `En ${days}d ${h}h` : `En ${days}d`;
+    }
+    return { nextRunAt: new Date(candidateMs).toISOString(), nextRunInLabel };
+  }
+  return { nextRunAt: null, nextRunInLabel: "Programada" };
+}
+function getDefaultSkillsForAgent(deskIdOrName, zone) {
+  const key = deskIdOrName.toLowerCase();
+  if (key.includes("boss") || key === "antigravity") {
+    return [
+      { id: "orchestrate", label: "Orquestaci\xF3n & Swarm", icon: "\u{1F9ED}" },
+      { id: "plan", label: "Arquitectura & Planes", icon: "\u{1F4CB}" },
+      { id: "delegate", label: "Delegar Subagentes", icon: "\u{1F91D}" },
+      { id: "code", label: "Edici\xF3n de C\xF3digo", icon: "\u{1F4BB}" }
+    ];
+  }
+  if (key.includes("odoo-qa") || zone === "odoo" && key.includes("qa")) {
+    return [
+      { id: "odoo-qa", label: "Pruebas QA Odoo", icon: "\u{1F9EA}" },
+      { id: "browser-erp", label: "Auditor\xEDa Web en Vivo", icon: "\u{1F310}" },
+      { id: "invoices", label: "Facturas & Ventas", icon: "\u{1F9FE}" },
+      { id: "permissions", label: "Permisos Multi-Compa\xF1\xEDa", icon: "\u{1F510}" }
+    ];
+  }
+  if (key.includes("odoo-finanzas") || zone === "odoo") {
+    return [
+      { id: "odoo-finanzas", label: "Finanzas & Libro Mayor", icon: "\u{1F4CA}" },
+      { id: "bank-recon", label: "Conciliaci\xF3n Bancaria", icon: "\u{1F3E6}" },
+      { id: "taxes", label: "Impuestos & Retenciones", icon: "\u{1F4D1}" },
+      { id: "reports", label: "Reportes Contables", icon: "\u{1F5A8}\uFE0F" }
+    ];
+  }
+  if (key.includes("cisco-analista") || key.includes("analista")) {
+    return [
+      { id: "telemetry", label: "Telemetr\xEDa Cisco en Vivo", icon: "\u{1F4E1}" },
+      { id: "routing", label: "BGP / OSPF / Latencia", icon: "\u{1F310}" },
+      { id: "syslog", label: "Diagn\xF3stico Syslog", icon: "\u{1F4C8}" }
+    ];
+  }
+  if (key.includes("cisco-sandbox") || key.includes("sandbox")) {
+    return [
+      { id: "sandbox-lab", label: "Lab & Pruebas Sandbox", icon: "\u{1F9F0}" },
+      { id: "vlan", label: "Switch / Router IOS-XE", icon: "\u{1F500}" },
+      { id: "rollback", label: "Validaci\xF3n Segura", icon: "\u2705" }
+    ];
+  }
+  if (key.includes("cisco-revisor") || key.includes("revisor") || zone === "cisco") {
+    return [
+      { id: "acl-sec", label: "Auditor\xEDa ACL & Firewall", icon: "\u{1F6E1}\uFE0F" },
+      { id: "compliance", label: "Hardening CIS Red", icon: "\u{1F512}" },
+      { id: "review", label: "Revisi\xF3n T\xE9cnica", icon: "\u{1F50E}" }
+    ];
+  }
+  if (key.includes("creativo") || key.includes("generador") || zone === "creativo") {
+    return [
+      { id: "design", label: "Dise\xF1o & Im\xE1genes", icon: "\u{1F3A8}" },
+      { id: "creador-videos", label: "Videos & Reels (creador-videos)", icon: "\u{1F3AC}" },
+      { id: "ui-mockups", label: "Mockups & Banners", icon: "\u{1F5BC}\uFE0F" },
+      { id: "ffmpeg", label: "Storyboard & FFmpeg", icon: "\u{1F39E}\uFE0F" }
+    ];
+  }
+  if (zone === "automatizaciones") {
+    return [
+      { id: "cron", label: "Ejecuci\xF3n Programada", icon: "\u23F0" },
+      { id: "background", label: "Segundo Plano", icon: "\u2699\uFE0F" }
+    ];
+  }
+  return [
+    { id: "helper", label: "Apoyo Especializado", icon: "\u26A1" },
+    { id: "research", label: "An\xE1lisis R\xE1pido", icon: "\u{1F50D}" }
+  ];
+}
+function extractSkillTagsFromMarkdown(mdContent, fallbackZone) {
+  const lower = mdContent.toLowerCase();
+  const tags = [];
+  const pushTag = (id, label, icon) => {
+    if (!tags.some((t) => t.id === id)) {
+      tags.push({ id, label, icon });
+    }
+  };
+  if (/\bcreador-videos\b|video|ffmpeg|remotion|moviepy|storyboard/.test(lower)) {
+    pushTag("creador-videos", "Videos (creador-videos)", "\u{1F3AC}");
+  }
+  if (/generate_image|im[aá]gen|mockup|banner|ilustraci[oó]n|dise[ñn]o/.test(lower)) {
+    pushTag("design", "Dise\xF1o & Im\xE1genes", "\u{1F3A8}");
+  }
+  if (/odoo|contab|finanz|factura|balance|conciliaci[oó]n/.test(lower)) {
+    pushTag("odoo", "Odoo ERP & Contabilidad", "\u{1F4CA}");
+  }
+  if (/qa|auditor|permiso|staging|browser/.test(lower)) {
+    pushTag("qa", "QA & Auditor\xEDa Web", "\u{1F9EA}");
+  }
+  if (/cisco|bgp|ospf|vlan|acl|firewall|ios-xe|sandbox|telemetr[ií]a/.test(lower)) {
+    pushTag("cisco", "Redes & Seguridad Cisco", "\u{1F6E1}\uFE0F");
+  }
+  if (/ai-office|oficina|subagente|swarm/.test(lower)) {
+    pushTag("office", "Monitoreo AI Office", "\u{1F3E2}");
+  }
+  const defaults = getDefaultSkillsForAgent("", fallbackZone);
+  for (const d of defaults) {
+    if (tags.length >= 4) break;
+    pushTag(d.id, d.label, d.icon);
+  }
+  return tags.slice(0, 5);
+}
 
 // src/server/brain-watcher.ts
 var ACTIVE_RECENCY_MS = 18e4;
@@ -411,6 +629,34 @@ var SIDECARS_SCAN_CACHE_TTL_MS = 6e3;
 var CUSTOM_AGENTS_CACHE_TTL_MS = 15e3;
 var WSL_HOMES_CACHE_TTL_MS = 3e4;
 var SWARM_TOOL_NAMES = /* @__PURE__ */ new Set(["swarm", "post_message", "read_board", "swarm_wait"]);
+var GENERIC_WORKSPACE_NAMES = /* @__PURE__ */ new Set([
+  "users",
+  "home",
+  "hp",
+  "antigravity",
+  ".gemini",
+  "brain",
+  "logs",
+  ".system_generated",
+  "tmp",
+  "temp",
+  "upload",
+  "uploads",
+  "scratch",
+  "desktop",
+  "documents",
+  "downloads",
+  "appdata",
+  "local",
+  "roaming",
+  "mnt",
+  "c",
+  "d",
+  "src",
+  "dist",
+  "config",
+  "plugins"
+]);
 var SKIP_SCAN_DIRS = /* @__PURE__ */ new Set([
   "browser_sandbox",
   "scratch",
@@ -461,6 +707,58 @@ function parseIsoMs(iso) {
   if (!iso) return null;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
+}
+function shortConvKey(rawId) {
+  const clean = String(rawId || "conv").replace(/[^a-zA-Z0-9_-]/g, "");
+  let hash = 2166136261;
+  for (let i = 0; i < rawId.length; i++) {
+    hash ^= rawId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(36).slice(0, 4);
+  const tail = clean.slice(-6) || "id";
+  return `${tail}-${hex}`;
+}
+function mergeSubagentLists(transcriptSubs, hookSubs) {
+  if (hookSubs.length === 0) return transcriptSubs;
+  if (transcriptSubs.length === 0) return [...hookSubs];
+  const merged = transcriptSubs.map((s) => ({ ...s }));
+  const matchedIdx = /* @__PURE__ */ new Set();
+  for (const hsSub of hookSubs) {
+    let foundIdx = -1;
+    if (hsSub.conversationId) {
+      foundIdx = merged.findIndex(
+        (m, i) => !matchedIdx.has(i) && m.conversationId?.toLowerCase() === hsSub.conversationId?.toLowerCase()
+      );
+    }
+    if (foundIdx < 0) {
+      const hsType = hsSub.typeName.toLowerCase();
+      const hsRole = hsSub.role.toLowerCase();
+      const hsSnippet = (hsSub.promptSnippet || "").slice(0, 32).toLowerCase();
+      foundIdx = merged.findIndex((m, i) => {
+        if (matchedIdx.has(i)) return false;
+        if (m.typeName.toLowerCase() !== hsType || m.role.toLowerCase() !== hsRole) return false;
+        if (hsType === "swarm-worker") return true;
+        if (hsSnippet && m.promptSnippet) {
+          return m.promptSnippet.slice(0, 32).toLowerCase() === hsSnippet;
+        }
+        return true;
+      });
+    }
+    if (foundIdx >= 0) {
+      matchedIdx.add(foundIdx);
+      const existing = merged[foundIdx];
+      merged[foundIdx] = {
+        ...existing,
+        status: hsSub.status,
+        promptSnippet: existing.promptSnippet || hsSub.promptSnippet,
+        zone: existing.zone || hsSub.zone
+      };
+    } else {
+      merged.push({ ...hsSub });
+    }
+  }
+  return merged;
 }
 function buildTurnTimeline(steps, nowMs = Date.now()) {
   if (!steps || steps.length === 0) {
@@ -612,6 +910,49 @@ function humanizeStepSummary(type, cleanedText, stepToolNames, firstToolArgs, co
   const humanized = cleanMarkdownForHumans(cleanedText);
   return humanized ? truncateText(humanized, 140) : type;
 }
+function extractWorkspaceLabel(pathOrText) {
+  if (!pathOrText) return null;
+  const raw = String(pathOrText).trim();
+  if (!raw) return null;
+  const winOrPosix = raw.match(/(?:file:\/\/\/|[A-Za-z]:[\\/]|\/(?:home|Users|mnt|workspace|repos?|projects?|opt)\/)[^\s"'`<>|\r\n]+/i);
+  const candidate = (winOrPosix ? winOrPosix[0] : raw).replace(/^file:\/\//i, "").replace(/\\/g, "/");
+  const segments = candidate.split("/").filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (!seg || seg.length < 2) continue;
+    if (/^[A-Za-z]:$/.test(seg)) continue;
+    if (/^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(seg)) continue;
+    if (seg.includes(".") && i === segments.length - 1) continue;
+    if (GENERIC_WORKSPACE_NAMES.has(seg.toLowerCase())) continue;
+    return truncateText(seg, 24);
+  }
+  return null;
+}
+function computeContextHealth(stepsCount, fileSizeBytes, turnTimeline, totalTurnDurationMs) {
+  const fileSizeKb = Math.max(1, Math.round(fileSizeBytes / 1024));
+  const phasesCount = turnTimeline && turnTimeline.length > 0 ? turnTimeline.length : 1;
+  const avgStepMs = totalTurnDurationMs && totalTurnDurationMs > 0 ? Math.round(totalTurnDurationMs / phasesCount) : 1200;
+  let level = "green";
+  let label = "Conversaci\xF3n liviana y \xE1gil";
+  let recommendation = "Buen margen de memoria. Puedes seguir trabajando con rapidez en este chat.";
+  if (stepsCount > 75 || fileSizeKb > 450) {
+    level = "orange";
+    label = "Conversaci\xF3n extensa";
+    recommendation = "Ya acumul\xF3 bastantes pasos; conviene abrir un chat nuevo pronto para mantener respuestas r\xE1pidas.";
+  } else if (stepsCount >= 35 || fileSizeKb >= 180) {
+    level = "yellow";
+    label = "Conversaci\xF3n intermedia";
+    recommendation = "Ritmo estable. A\xFAn hay espacio c\xF3modo antes de cambiar a una conversaci\xF3n nueva.";
+  }
+  return {
+    level,
+    stepsCount,
+    fileSizeKb,
+    avgStepMs,
+    label,
+    recommendation
+  };
+}
 function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   const sanitized = rawText.replace(/\u0000/g, "");
   const lines = sanitized.split(/\r?\n/);
@@ -633,13 +974,40 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   let currentTurnSubagentStart = 0;
   let turnStartStepIndex = 0;
   let isSwarmTurn = false;
+  let workspaceLabel = null;
   const recentTools = [];
   const definedSubagents = /* @__PURE__ */ new Set();
   const invokedSubagents = [];
   const completedSubagentIds = /* @__PURE__ */ new Set();
+  const activeSwarmWorkers = /* @__PURE__ */ new Map();
+  let swarmRosterMaterializedInTurn = false;
   const scheduledTasks = [];
   const steps = [];
   const contentParts = [];
+  const upsertSwarmSubagentInCurrentTurn = (workerName, briefText, zone) => {
+    const swarmConvId = `swarm-${shortConvKey(meta.conversationId)}-${workerName.toLowerCase()}`;
+    completedSubagentIds.delete(swarmConvId.toLowerCase());
+    const promptSnippet = truncateText(
+      cleanMarkdownForHumans(briefText) || `Misi\xF3n Swarm (${workerName})`,
+      110
+    );
+    for (let k = currentTurnSubagentStart; k < invokedSubagents.length; k++) {
+      if (invokedSubagents[k].conversationId?.toLowerCase() === swarmConvId.toLowerCase()) {
+        invokedSubagents[k].promptSnippet = promptSnippet;
+        invokedSubagents[k].zone = zone;
+        invokedSubagents[k].status = "working";
+        return;
+      }
+    }
+    invokedSubagents.push({
+      conversationId: swarmConvId,
+      typeName: "swarm-worker",
+      role: workerName,
+      promptSnippet,
+      zone,
+      status: "working"
+    });
+  };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
@@ -687,7 +1055,14 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       activeTool = null;
       lastToolActionHuman = null;
       currentTurnSubagentStart = invokedSubagents.length;
+      swarmRosterMaterializedInTurn = false;
       isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
+      if (isSwarmTurn && activeSwarmWorkers.size > 0) {
+        for (const worker of activeSwarmWorkers.values()) {
+          upsertSwarmSubagentInCurrentTurn(worker.name, worker.brief, worker.zone);
+        }
+        swarmRosterMaterializedInTurn = true;
+      }
       if (cleaned) {
         hasHumanTurn = true;
         const cleanHumanPrompt = cleanMarkdownForHumans(cleaned);
@@ -710,19 +1085,94 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     let firstToolArgs;
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
+      const tcLower = tc.name.toLowerCase();
       if (!recordCanceled) {
         wasCanceled = false;
       }
       if (!firstToolArgs && tc.args) {
         firstToolArgs = tc.args;
       }
+      if (!workspaceLabel && tc.args) {
+        const pathCandidate = typeof tc.args.Cwd === "string" && tc.args.Cwd || typeof tc.args.TargetFile === "string" && tc.args.TargetFile || typeof tc.args.AbsolutePath === "string" && tc.args.AbsolutePath || typeof tc.args.SearchPath === "string" && tc.args.SearchPath || "";
+        if (pathCandidate) {
+          workspaceLabel = extractWorkspaceLabel(pathCandidate);
+        }
+      }
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args, lastUserPromptClean);
       lastToolActionHuman = currentAction;
-      if (SWARM_TOOL_NAMES.has(tc.name.toLowerCase())) {
+      if (SWARM_TOOL_NAMES.has(tcLower)) {
         isSwarmTurn = true;
+        if (!swarmRosterMaterializedInTurn && activeSwarmWorkers.size > 0) {
+          for (const worker of activeSwarmWorkers.values()) {
+            upsertSwarmSubagentInCurrentTurn(worker.name, worker.brief, worker.zone);
+          }
+          swarmRosterMaterializedInTurn = true;
+        }
+      }
+      if (tcLower === "swarm_wait") {
+        waitingOnSubagents = true;
+      }
+      if (tcLower === "swarm" && tc.args) {
+        const action = String(tc.args.action ?? "").toLowerCase();
+        if (action === "add") {
+          waitingOnSubagents = true;
+          swarmRosterMaterializedInTurn = true;
+          const rawName = String(tc.args.name ?? "swarm").trim() || "swarm";
+          const brief = String(tc.args.brief ?? "").trim();
+          const tasks = Array.isArray(tc.args.tasks) ? tc.args.tasks.map((x) => String(x ?? "").trim()).filter(Boolean) : [];
+          const n = typeof tc.args.n === "number" && Number.isFinite(tc.args.n) && tc.args.n > 1 ? Math.min(20, Math.floor(tc.args.n)) : 1;
+          const entries = [];
+          if (tasks.length > 0) {
+            for (let idx = 0; idx < tasks.length; idx++) {
+              const wName = tasks.length > 1 || n > 1 ? `${rawName}-${idx + 1}` : rawName;
+              const wBrief = brief ? `${tasks[idx]} \xB7 ${brief}` : tasks[idx];
+              entries.push({ wName, wBrief });
+            }
+          } else if (n > 1) {
+            for (let k = 1; k <= n; k++) {
+              entries.push({ wName: `${rawName}-${k}`, wBrief: brief });
+            }
+          } else {
+            entries.push({ wName: rawName, wBrief: brief });
+          }
+          for (const { wName, wBrief } of entries) {
+            const classified = classifyAgentZone({
+              typeName: wName,
+              role: wName,
+              contentSample: `${wName} ${wBrief}`.slice(0, 280)
+            });
+            activeSwarmWorkers.set(wName.toLowerCase(), {
+              name: wName,
+              brief: wBrief,
+              zone: classified.zone
+            });
+            upsertSwarmSubagentInCurrentTurn(wName, wBrief, classified.zone);
+          }
+        } else if (action === "kill") {
+          const killName = String(tc.args.name ?? "").trim().toLowerCase();
+          if (killName) {
+            activeSwarmWorkers.delete(killName);
+            completedSubagentIds.add(`swarm-${shortConvKey(meta.conversationId)}-${killName}`.toLowerCase());
+          }
+        }
+      }
+      if (tcLower === "manage_subagents" && tc.args) {
+        const subAct = String(tc.args.Action ?? "").toLowerCase();
+        if (subAct === "kill_all") {
+          for (let k = currentTurnSubagentStart; k < invokedSubagents.length; k++) {
+            const cid = invokedSubagents[k].conversationId;
+            if (cid) completedSubagentIds.add(cid.toLowerCase());
+          }
+        } else if (subAct === "kill" && Array.isArray(tc.args.ConversationIds)) {
+          for (const cid of tc.args.ConversationIds) {
+            if (typeof cid === "string" && cid.trim()) {
+              completedSubagentIds.add(cid.trim().toLowerCase());
+            }
+          }
+        }
       }
       if (tc.name === "define_subagent" && tc.args && typeof tc.args.name === "string") {
         definedSubagents.add(tc.args.name);
@@ -762,12 +1212,17 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     if (cleaned && invokedSubagents.length > 0 && /conversationId/i.test(cleaned)) {
       const idMatches = cleaned.match(/"conversationId"\s*:\s*"([^"]+)"/gi);
       if (idMatches) {
-        let uIdx = Math.max(0, invokedSubagents.length - idMatches.length);
-        for (const rawMatch of idMatches) {
-          const val = rawMatch.replace(/"conversationId"\s*:\s*"/i, "").replace(/"$/, "");
-          if (val && uIdx < invokedSubagents.length) {
-            invokedSubagents[uIdx].conversationId = val;
-            uIdx++;
+        const unassignedIndices = [];
+        for (let k = 0; k < invokedSubagents.length; k++) {
+          if (invokedSubagents[k].typeName !== "swarm-worker" && !invokedSubagents[k].conversationId) {
+            unassignedIndices.push(k);
+          }
+        }
+        const sliceStart = Math.max(0, unassignedIndices.length - idMatches.length);
+        for (let mIdx = 0; mIdx < idMatches.length && sliceStart + mIdx < unassignedIndices.length; mIdx++) {
+          const val = idMatches[mIdx].replace(/"conversationId"\s*:\s*"/i, "").replace(/"$/, "");
+          if (val) {
+            invokedSubagents[unassignedIndices[sliceStart + mIdx]].conversationId = val;
           }
         }
       }
@@ -797,7 +1252,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
         latestSummary = truncateText(cleanMarkdownForHumans(text.trim()), 190);
         const currentTurnSubs = invokedSubagents.slice(currentTurnSubagentStart);
         const allCurrentSubsDone = currentTurnSubs.every(
-          (s) => s.conversationId && completedSubagentIds.has(s.conversationId.toLowerCase())
+          (s) => s.conversationId && completedSubagentIds.has(s.conversationId.toLowerCase()) || s.typeName === "swarm-worker"
         );
         if (toolCalls.length === 0 && allCurrentSubsDone) {
           waitingOnSubagents = false;
@@ -881,6 +1336,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   const finalReplyEndsWithQuestion = turnDeliveredFinalReply && ageMs < 45e3 && lastFinalReplyText.endsWith("?");
   const awaitingConfirmation = !wasCanceled && !(errorMessage && lastStep?.isError) && (isConfirmationTool && !turnDeliveredFinalReply || isWaitingStatus || finalReplyEndsWithQuestion);
   const lastTurnSteps = steps.slice(turnStartStepIndex);
+  const fallbackWorkspace = workspaceLabel || extractWorkspaceLabel(contentParts.join(" ")) || extractWorkspaceLabel(meta.transcriptPath);
   return {
     conversationId: meta.conversationId,
     sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
@@ -907,10 +1363,12 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     contentSample: contentParts.join(" ").slice(0, 600),
     awaitingConfirmation,
     thinkingSinceMs: null,
-    isSwarm: isSwarmTurn
+    isSwarm: isSwarmTurn,
+    workspaceLabel: fallbackWorkspace
   };
 }
 var BrainWatcher = class {
+  dataDir;
   cache = /* @__PURE__ */ new Map();
   dirScanCache = /* @__PURE__ */ new Map();
   siblingTailCache = /* @__PURE__ */ new Map();
@@ -923,6 +1381,9 @@ var BrainWatcher = class {
   watchers = [];
   watchedPaths = /* @__PURE__ */ new Set();
   lastParsed = [];
+  constructor(dataDir2) {
+    this.dataDir = dataDir2;
+  }
   getWslWindowsHomes() {
     if (process.platform !== "linux") return [];
     const nowMs = Date.now();
@@ -1065,6 +1526,107 @@ var BrainWatcher = class {
     }
     return resolved;
   }
+  getCandidateSidecarDirs(preferences2, overrideDataDir) {
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
+    const effectiveDataDir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    return [
+      customSidecarsDir,
+      effectiveDataDir ? path.join(effectiveDataDir, "sidecars") : "",
+      ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
+      ...preferences2.customBrainDir ? [path.resolve(preferences2.customBrainDir, "..", "sidecars")] : []
+    ].filter(Boolean);
+  }
+  loadAutomationOverrides(overrideDataDir) {
+    const dir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
+    if (!dir) return {};
+    const filePath = path.join(dir, "automation-overrides.json");
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        const out = {};
+        if (raw && typeof raw === "object") {
+          for (const [k, v] of Object.entries(raw)) {
+            if (typeof v === "boolean") out[k] = v;
+          }
+        }
+        return out;
+      }
+    } catch {
+    }
+    return {};
+  }
+  createAutomation(input, dataDir2, preferences2) {
+    const rawName = input.name.trim() || "Automatizaci\xF3n";
+    const cron = input.cron.trim() || "0 8 * * *";
+    const prompt = input.prompt.trim() || rawName;
+    const slugBase = rawName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "auto";
+    const id = `${slugBase}-${Date.now().toString(36).slice(-4)}`;
+    const customSidecarsDir = process.env.SIDECARS_DIR?.trim() || "";
+    const preferredRoot = customSidecarsDir || path.join(os.homedir(), ".gemini", "config", "sidecars");
+    const fallbackRoot = path.join(dataDir2, "sidecars");
+    const sidecarPayload = {
+      id,
+      displayName: rawName,
+      name: rawName,
+      schedule: cron,
+      cron,
+      prompt,
+      enabled: true,
+      paused: false,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    try {
+      const targetDir = path.join(preferredRoot, id);
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "sidecar.json"), JSON.stringify(sidecarPayload, null, 2), "utf8");
+    } catch {
+      const targetDir = path.join(fallbackRoot, id);
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, "sidecar.json"), JSON.stringify(sidecarPayload, null, 2), "utf8");
+    }
+    this.sidecarAutomationsCache = null;
+    return {
+      id,
+      name: rawName,
+      prompt,
+      cron,
+      scheduleLabel: formatCronSchedule(cron),
+      paused: false,
+      source: "sidecar",
+      lastRunAt: null
+    };
+  }
+  toggleAutomation(id, paused, dataDir2, preferences2) {
+    let updatedFile = false;
+    const dirs = this.getCandidateSidecarDirs(preferences2, dataDir2);
+    for (const root of dirs) {
+      const jsonPath = path.join(root, id, "sidecar.json");
+      if (!fs.existsSync(jsonPath)) continue;
+      try {
+        const raw = readTextResilient(jsonPath);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        parsed.enabled = !paused;
+        parsed.paused = paused;
+        fs.writeFileSync(jsonPath, JSON.stringify(parsed, null, 2), "utf8");
+        updatedFile = true;
+      } catch {
+      }
+    }
+    const effectiveDir = dataDir2 || this.dataDir || "";
+    if (effectiveDir) {
+      try {
+        const overrides = this.loadAutomationOverrides(effectiveDir);
+        overrides[id] = paused;
+        fs.mkdirSync(effectiveDir, { recursive: true });
+        fs.writeFileSync(path.join(effectiveDir, "automation-overrides.json"), JSON.stringify(overrides, null, 2), "utf8");
+      } catch {
+      }
+    }
+    this.sidecarAutomationsCache = null;
+    return updatedFile || Boolean(effectiveDir);
+  }
   /**
    * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
    * plus any active /schedule cron jobs from recent conversations.
@@ -1073,17 +1635,13 @@ var BrainWatcher = class {
   discoverAutomations(preferences2, transcripts, nowMs = Date.now()) {
     const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
     const customBrainKey = preferences2.customBrainDir?.trim() ?? "";
-    const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}`;
+    const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}::${this.dataDir ?? ""}`;
+    const overrides = this.loadAutomationOverrides();
     let sidecarItems;
     if (this.sidecarAutomationsCache && this.sidecarAutomationsCache.key === sidecarCacheKey && nowMs - this.sidecarAutomationsCache.scannedAtMs < SIDECARS_SCAN_CACHE_TTL_MS) {
       sidecarItems = this.sidecarAutomationsCache.items;
     } else {
-      const homes = [os.homedir(), ...this.getWslWindowsHomes()];
-      const candidateDirs = [
-        customSidecarsDir,
-        ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
-        ...preferences2.customBrainDir ? [path.resolve(preferences2.customBrainDir, "..", "sidecars")] : []
-      ].filter(Boolean);
+      const candidateDirs = this.getCandidateSidecarDirs(preferences2);
       const seenSidecarIds = /* @__PURE__ */ new Set();
       sidecarItems = [];
       for (const sidecarsRoot of candidateDirs) {
@@ -1112,7 +1670,7 @@ var BrainWatcher = class {
             ).trim();
             const name = String(data.displayName ?? data.name ?? entry.name).trim();
             const enabled = data.enabled !== void 0 ? Boolean(data.enabled) : data.paused !== void 0 ? !data.paused : true;
-            const paused = !enabled;
+            const paused = overrides[id] !== void 0 ? overrides[id] : !enabled;
             const lastRunAt = typeof data.lastRunAt === "string" ? data.lastRunAt : null;
             if (!rawCron) continue;
             if (INTERNAL_TIMER_RE.test(`${id} ${name} ${prompt}`)) continue;
@@ -1138,7 +1696,9 @@ var BrainWatcher = class {
       };
     }
     const seen = new Set(sidecarItems.map((item) => item.id));
-    const results = [...sidecarItems];
+    const results = sidecarItems.map(
+      (item) => overrides[item.id] !== void 0 ? { ...item, paused: overrides[item.id] } : item
+    );
     for (const t of transcripts) {
       if (t.scheduledTasks.length === 0) continue;
       if (INTERNAL_TIMER_RE.test(`${t.title} ${t.summary} ${t.contentSample}`)) continue;
@@ -1155,13 +1715,48 @@ var BrainWatcher = class {
           prompt: st.prompt,
           cron: st.cron,
           scheduleLabel: formatCronSchedule(st.cron),
-          paused: false,
+          paused: overrides[schedId] ?? false,
           source: "schedule",
           lastRunAt: st.createdAt
         });
       }
     }
     return results;
+  }
+  getHookTelemetryHealth(hookSessions, nowMs = Date.now()) {
+    const homes = [os.homedir(), ...this.getWslWindowsHomes()];
+    const hooksCandidates = [
+      process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "hooks.json") : "",
+      path.resolve(process.cwd(), "hooks.json"),
+      ...homes.map((h) => path.join(h, ".gemini", "config", "plugins", "ai-office", "hooks.json"))
+    ].filter(Boolean);
+    const hooksFileExists = hooksCandidates.some((p) => fs.existsSync(p));
+    let maxUpdatedMs = 0;
+    let activeHookSessions = 0;
+    for (const sess of hookSessions) {
+      if (sess.updatedAtMs && sess.updatedAtMs > maxUpdatedMs) {
+        maxUpdatedMs = sess.updatedAtMs;
+      }
+      if (sess.status === "working" && sess.turnActive) {
+        activeHookSessions++;
+      }
+    }
+    for (const home of homes) {
+      const telemetryFile = path.join(home, ".gemini", "ai-office-telemetry", "live-sessions.json");
+      try {
+        if (fs.existsSync(telemetryFile)) {
+          const st = fs.statSync(telemetryFile);
+          if (st.mtimeMs > maxUpdatedMs) maxUpdatedMs = st.mtimeMs;
+        }
+      } catch {
+      }
+    }
+    return {
+      hooksFileExists,
+      lastHookEventAt: maxUpdatedMs > 0 ? new Date(maxUpdatedMs).toISOString() : null,
+      lastHookAgeSec: maxUpdatedMs > 0 ? Math.max(0, Math.round((nowMs - maxUpdatedMs) / 1e3)) : null,
+      activeHookSessions
+    };
   }
   discoverCustomAgentDefinitions() {
     const nowMs = Date.now();
@@ -1180,6 +1775,26 @@ var BrainWatcher = class {
         path.join(h, ".gemini", "antigravity-cli", "agents")
       ])
     ].filter(Boolean);
+    const installedSkillIds = /* @__PURE__ */ new Set();
+    const skillDirs = [
+      process.env.PLUGIN_ROOT ? path.join(process.env.PLUGIN_ROOT, "skills") : "",
+      path.resolve(process.cwd(), "skills"),
+      ...homes.flatMap((h) => [
+        path.join(h, ".gemini", "skills"),
+        path.join(h, ".gemini", "config", "skills")
+      ])
+    ].filter(Boolean);
+    for (const sDir of skillDirs) {
+      if (!fs.existsSync(sDir)) continue;
+      try {
+        for (const entry of fs.readdirSync(sDir, { withFileTypes: true })) {
+          if (entry.isDirectory() && fs.existsSync(path.join(sDir, entry.name, "SKILL.md"))) {
+            installedSkillIds.add(entry.name.toLowerCase());
+          }
+        }
+      } catch {
+      }
+    }
     const seenNames = /* @__PURE__ */ new Set();
     const discovered = [];
     for (const dir of candidateDirs) {
@@ -1222,7 +1837,12 @@ var BrainWatcher = class {
           const normKey = name.toLowerCase().replace(/_/g, "-");
           if (!seenNames.has(normKey)) {
             seenNames.add(normKey);
-            discovered.push({ name, description, filePath: mdPath });
+            const cl = classifyAgentZone({ typeName: name, role: name, contentSample: description });
+            const skills = extractSkillTagsFromMarkdown(raw, cl.zone);
+            if (normKey.includes("generador") && installedSkillIds.has("creador-videos") && !skills.some((s) => s.id === "creador-videos")) {
+              skills.unshift({ id: "creador-videos", label: "Videos (creador-videos)", icon: "\u{1F3AC}" });
+            }
+            discovered.push({ name, description, filePath: mdPath, skills: skills.slice(0, 5) });
           }
         } catch {
         }
@@ -1301,7 +1921,7 @@ var BrainWatcher = class {
     }
     return null;
   }
-  findTranscriptFiles(rootDir2, maxDepth = 4) {
+  findTranscriptFiles(rootDir2, maxDepth = 7) {
     if (!fs.existsSync(rootDir2)) {
       this.dirScanCache.delete(rootDir2);
       return [];
@@ -1319,6 +1939,8 @@ var BrainWatcher = class {
       return cachedScan.files;
     }
     const results = [];
+    const seenPaths = /* @__PURE__ */ new Set();
+    const seenConvIds = /* @__PURE__ */ new Set();
     const visit = (dir, depth) => {
       if (depth > maxDepth) return;
       let entries;
@@ -1330,16 +1952,21 @@ var BrainWatcher = class {
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         if (SKIP_SCAN_DIRS.has(entry.name) || SKIP_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
-        if (entry.name.startsWith(".") && entry.name !== ".system_generated") continue;
+        if (entry.name.startsWith(".")) continue;
         const fullDir = path.join(dir, entry.name);
         const logSource = this.resolveConversationLogSource(fullDir);
-        if (logSource) {
+        if (logSource && !seenPaths.has(logSource.primaryPath)) {
+          seenPaths.add(logSource.primaryPath);
+          let convId = entry.name;
+          if (seenConvIds.has(convId)) {
+            convId = path.relative(rootDir2, fullDir).replace(/\\/g, "/");
+          }
+          seenConvIds.add(convId);
           results.push({
-            conversationId: entry.name,
+            conversationId: convId,
             transcriptPath: logSource.primaryPath,
             chunkPaths: logSource.chunkPaths
           });
-          continue;
         }
         if (depth < maxDepth) {
           visit(fullDir, depth + 1);
@@ -1659,8 +2286,8 @@ var BrainWatcher = class {
           for (const sub of existing.invokedSubagents) {
             if (sub.status === "working") sub.status = "canceled";
           }
-          if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
-            existing.invokedSubagents = hookSubs;
+          if (hookSubs.length > 0) {
+            existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
           }
         } else if (existing.status === "canceled") {
           if (hookResumedAfterCancel) {
@@ -1673,7 +2300,7 @@ var BrainWatcher = class {
             existing.currentAction = hookAction;
             existing.errorMessage = hs.error;
             if (hookSubs.length > 0) {
-              existing.invokedSubagents = hookSubs;
+              existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
             }
           }
         } else if (transcriptAlreadyFinished) {
@@ -1706,9 +2333,12 @@ var BrainWatcher = class {
           } else if (hs.isSwarm) {
             existing.isSwarm = true;
           }
+          if (!existing.workspaceLabel && hs.cwd) {
+            existing.workspaceLabel = extractWorkspaceLabel(hs.cwd);
+          }
           if (hs.error) existing.errorMessage = hs.error;
-          if (hookSubs.length >= existing.invokedSubagents.length && hookSubs.length > 0) {
-            existing.invokedSubagents = hookSubs;
+          if (hookSubs.length > 0) {
+            existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
           }
         }
       } else {
@@ -1738,14 +2368,27 @@ var BrainWatcher = class {
           contentSample: hs.lastUserInput || "",
           awaitingConfirmation: Boolean(hs.awaitingConfirmation) && hs.status !== "canceled" && hs.status !== "error",
           thinkingSinceMs: null,
-          isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn)
+          isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn),
+          workspaceLabel: extractWorkspaceLabel(hs.cwd || hs.transcriptPath)
         });
       }
     }
     const mergedTranscripts = Array.from(transcriptById.values());
+    const envStallMs = Number(process.env.AI_OFFICE_STALL_MS);
+    const stallThresholdMs = Number.isFinite(envStallMs) && envStallMs > 0 ? envStallMs : 135e3;
     for (const t of mergedTranscripts) {
+      const hs = hookById.get(t.conversationId);
+      if (!t.workspaceLabel && hs?.cwd) {
+        t.workspaceLabel = extractWorkspaceLabel(hs.cwd);
+      }
+      if (t.status === "working") {
+        const lastActMs = Math.max(t.mtimeMs || 0, hs?.updatedAtMs || 0);
+        if (lastActMs > 0 && nowMs - lastActMs >= stallThresholdMs) {
+          t.isStalled = true;
+          t.stalledSeconds = Math.round((nowMs - lastActMs) / 1e3);
+        }
+      }
       if (t.turnState === "thinking") {
-        const hs = hookById.get(t.conversationId);
         const hookSince = typeof hs?.thinkingStartedAtMs === "number" && hs.thinkingStartedAtMs > 0 ? hs.thinkingStartedAtMs : null;
         let since = hookSince ?? this.thinkingStartByConv.get(t.conversationId) ?? null;
         if (since === null) {
@@ -1807,12 +2450,14 @@ var BrainWatcher = class {
         awaitingConfirmation: false,
         thinkingSinceMs: null,
         isSwarm: false,
+        skills: getDefaultSkillsForAgent(desk.deskId, desk.zone),
         characterStyle: desk.characterStyle
       });
     }
     const dynamicAgents = [];
     const automationAgents = [];
     const claimedCustomDesks = /* @__PURE__ */ new Set();
+    const customSkillsByDesk = /* @__PURE__ */ new Map();
     let autoSeed = 0;
     for (const auto of automations) {
       if (preferences2.hidePausedAutomations && auto.paused) continue;
@@ -1828,13 +2473,18 @@ var BrainWatcher = class {
         matchedAutoConvIds.add(matchingRun.conversationId);
       }
       const propType = classifyAutomationProp(`${auto.name} ${auto.prompt}`);
+      const nextCron = computeNextCronRun(auto.cron, auto.paused, new Date(nowMs));
       const autoMeta = {
         id: auto.id,
         cron: auto.cron,
         scheduleLabel: auto.scheduleLabel,
         paused: auto.paused,
         propType,
-        lastRunAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt
+        lastRunAt: matchingRun?.lastUpdatedAt ?? auto.lastRunAt,
+        nextRunAt: nextCron.nextRunAt,
+        nextRunInLabel: nextCron.nextRunInLabel,
+        source: auto.source,
+        prompt: auto.prompt
       };
       const status = auto.paused ? "idle" : matchingRun?.status ?? "idle";
       automationAgents.push({
@@ -1862,6 +2512,10 @@ var BrainWatcher = class {
         awaitingConfirmation: Boolean(matchingRun?.awaitingConfirmation),
         thinkingSinceMs: matchingRun?.thinkingSinceMs ?? null,
         isSwarm: Boolean(matchingRun?.isSwarm),
+        workspaceLabel: matchingRun?.workspaceLabel ?? null,
+        isStalled: matchingRun?.isStalled,
+        stalledSeconds: matchingRun?.stalledSeconds,
+        skills: getDefaultSkillsForAgent(auto.name, "automatizaciones"),
         automationMeta: autoMeta,
         characterStyle: tempCharacterStyle(autoSeed + 2, DEFAULT_OFFICE_ROSTER[0].characterStyle)
       });
@@ -1873,11 +2527,15 @@ var BrainWatcher = class {
         role: def.name,
         contentSample: def.description
       });
+      if (def.skills.length > 0) {
+        customSkillsByDesk.set(classified.preferredDeskId, def.skills);
+      }
       const existing = deskAssignments.get(classified.preferredDeskId);
       if (existing && !claimedCustomDesks.has(classified.preferredDeskId) && classified.preferredDeskId !== "desk-principal-boss") {
         claimedCustomDesks.add(classified.preferredDeskId);
         existing.summary = def.description;
         existing.conversationTitle = `Agente instalado: ${def.name}`;
+        existing.skills = def.skills;
       } else if (!claimedCustomDesks.has(`custom-${def.name}`)) {
         claimedCustomDesks.add(`custom-${def.name}`);
         const baseDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
@@ -1905,11 +2563,13 @@ var BrainWatcher = class {
           awaitingConfirmation: false,
           thinkingSinceMs: null,
           isSwarm: false,
+          skills: def.skills,
           characterStyle: baseDesk.characterStyle
         });
       }
     }
     const boundDesks = /* @__PURE__ */ new Set();
+    const busyDesks = /* @__PURE__ */ new Set();
     const deskCloneCount = /* @__PURE__ */ new Map();
     const representedChildIds = /* @__PURE__ */ new Set();
     const prioritized = [...mergedTranscripts].filter((t) => !matchedAutoConvIds.has(t.conversationId)).sort((a, b) => {
@@ -1932,6 +2592,7 @@ var BrainWatcher = class {
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
       const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
       const parentTranscript = hint ? transcriptById.get(hint.parentId) : void 0;
+      const agentSkills = customSkillsByDesk.get(targetDesk.deskId) ?? getDefaultSkillsForAgent(targetDesk.deskId, classified.zone);
       const baseAgent = {
         id: t.conversationId,
         deskId: targetDesk.deskId,
@@ -1957,24 +2618,36 @@ var BrainWatcher = class {
         awaitingConfirmation: Boolean(t.awaitingConfirmation),
         thinkingSinceMs: t.thinkingSinceMs ?? null,
         isSwarm: Boolean(t.isSwarm || parentTranscript?.isSwarm),
+        workspaceLabel: t.workspaceLabel ?? parentTranscript?.workspaceLabel ?? null,
+        isStalled: t.isStalled,
+        stalledSeconds: t.stalledSeconds,
+        contextLevel: computeContextHealth(t.stepsCount, t.fileSize).level,
+        skills: agentSkills,
         characterStyle: targetDesk.characterStyle
       };
+      const isActiveConv = t.status === "working" || t.status === "error" || t.status === "canceled";
       if (!boundDesks.has(targetDesk.deskId)) {
         boundDesks.add(targetDesk.deskId);
+        if (isActiveConv) busyDesks.add(targetDesk.deskId);
         deskCloneCount.set(targetDesk.deskId, 1);
         deskAssignments.set(targetDesk.deskId, baseAgent);
-      } else if (t.status === "working" || t.status === "error" || t.status === "canceled") {
-        const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
-        deskCloneCount.set(targetDesk.deskId, nextNum);
-        dynamicAgents.push({
-          ...baseAgent,
-          deskId: `${targetDesk.deskId}-clone-${nextNum}-${t.conversationId.slice(0, 6)}`,
-          name: `${baseName} #${nextNum}`,
-          role: `Refuerzo Chat #${nextNum} \xB7 ${baseAgent.role}`,
-          isTemporary: true,
-          cloneIndex: nextNum,
-          characterStyle: tempCharacterStyle(nextNum, targetDesk.characterStyle)
-        });
+      } else if (isActiveConv) {
+        if (!busyDesks.has(targetDesk.deskId)) {
+          busyDesks.add(targetDesk.deskId);
+          deskAssignments.set(targetDesk.deskId, baseAgent);
+        } else {
+          const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
+          deskCloneCount.set(targetDesk.deskId, nextNum);
+          dynamicAgents.push({
+            ...baseAgent,
+            deskId: `${targetDesk.deskId}-clone-${nextNum}-${shortConvKey(t.conversationId)}`,
+            name: `${baseName} #${nextNum}`,
+            role: `Refuerzo Chat #${nextNum} \xB7 ${baseAgent.role}`,
+            isTemporary: true,
+            cloneIndex: nextNum,
+            characterStyle: tempCharacterStyle(nextNum, targetDesk.characterStyle)
+          });
+        }
       }
     }
     let tempVisitorSeed = 0;
@@ -1993,6 +2666,8 @@ var BrainWatcher = class {
           contentSample: sub.promptSnippet
         });
         const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === subClassified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
+        const isSwarmWorker = sub.typeName === "swarm-worker";
+        const subIsActive = sub.status === "working" || sub.status === "canceled";
         const isKnownPermanentType = [
           "analista-en-vivo",
           "analista_en_vivo",
@@ -2007,14 +2682,16 @@ var BrainWatcher = class {
           "generador-imagenes",
           "generador_imagenes"
         ].includes(sub.typeName.toLowerCase());
-        const subId = sub.conversationId || `temp-${parent.conversationId.slice(0, 8)}-${idx}`;
-        if (!boundDesks.has(targetDesk.deskId) && targetDesk.deskId !== "desk-principal-boss" && (isKnownPermanentType || sub.typeName === "browser")) {
+        const subId = sub.conversationId || `temp-${shortConvKey(parent.conversationId)}-${idx}`;
+        const subSkills = customSkillsByDesk.get(targetDesk.deskId) ?? getDefaultSkillsForAgent(targetDesk.deskId, subClassified.zone);
+        if (targetDesk.deskId !== "desk-principal-boss" && !busyDesks.has(targetDesk.deskId) && (subIsActive || !boundDesks.has(targetDesk.deskId)) && (isKnownPermanentType || sub.typeName === "browser" || isSwarmWorker)) {
           boundDesks.add(targetDesk.deskId);
+          if (subIsActive) busyDesks.add(targetDesk.deskId);
           deskCloneCount.set(targetDesk.deskId, 1);
           deskAssignments.set(targetDesk.deskId, {
             id: subId,
             deskId: targetDesk.deskId,
-            name: sub.role && sub.role !== sub.typeName ? `${targetDesk.name} (${truncateText(sub.role, 18)})` : targetDesk.name,
+            name: isSwarmWorker ? `${targetDesk.name} (\u{1F41D} ${truncateText(sub.role, 16)})` : sub.role && sub.role !== sub.typeName ? `${targetDesk.name} (${truncateText(sub.role, 18)})` : targetDesk.name,
             role: subClassified.displayRole || targetDesk.role,
             zone: subClassified.zone,
             status: sub.status,
@@ -2034,19 +2711,25 @@ var BrainWatcher = class {
             isSubagent: true,
             awaitingConfirmation: false,
             thinkingSinceMs: null,
-            isSwarm: Boolean(parent.isSwarm),
+            isSwarm: Boolean(parent.isSwarm || isSwarmWorker),
+            workspaceLabel: parent.workspaceLabel ?? null,
+            isStalled: parent.isStalled,
+            stalledSeconds: parent.stalledSeconds,
+            skills: subSkills,
             characterStyle: targetDesk.characterStyle
           });
-        } else if (sub.status === "working" || sub.status === "canceled") {
+        } else if (subIsActive) {
           tempVisitorSeed++;
           const nextNum = (deskCloneCount.get(targetDesk.deskId) ?? 1) + 1;
           deskCloneCount.set(targetDesk.deskId, nextNum);
-          const cleanLabel = isKnownPermanentType ? `${subClassified.displayName || sub.typeName} #${nextNum}` : sub.role && sub.role.toLowerCase() !== sub.typeName.toLowerCase() ? `${truncateText(sub.role, 18)} [Temp]` : `${sub.typeName} [Temp #${tempVisitorSeed}]`;
+          const cleanLabel = isSwarmWorker ? `\u{1F41D} ${truncateText(sub.role, 20)}` : isKnownPermanentType ? `${subClassified.displayName || sub.typeName} #${nextNum}` : sub.role && sub.role.toLowerCase() !== sub.typeName.toLowerCase() ? `${truncateText(sub.role, 18)} [Temp]` : `${sub.typeName} [Temp #${tempVisitorSeed}]`;
+          const roleLabel = isSwarmWorker ? `Agente Swarm \xB7 ${subClassified.displayRole || targetDesk.role}` : isKnownPermanentType ? `Refuerzo Paralelo #${nextNum}` : `Auxiliar Temporal (${sub.typeName})`;
+          const safeTypeSlug = sub.typeName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "sub";
           dynamicAgents.push({
             id: subId,
-            deskId: `desk-temp-${parent.conversationId.slice(0, 6)}-${sub.typeName}-${idx}`,
+            deskId: `desk-temp-${shortConvKey(parent.conversationId)}-${safeTypeSlug}-${idx}`,
             name: cleanLabel,
-            role: isKnownPermanentType ? `Refuerzo Paralelo #${nextNum}` : `Auxiliar Temporal (${sub.typeName})`,
+            role: roleLabel,
             zone: subClassified.zone,
             status: sub.status,
             turnState: sub.status === "canceled" ? "canceled" : "tool",
@@ -2054,8 +2737,8 @@ var BrainWatcher = class {
             activeTool: sub.typeName,
             conversationId: sub.conversationId ?? parent.conversationId,
             parentConversationId: parent.conversationId,
-            conversationTitle: `Subagente temporal de: ${parent.title}`,
-            summary: sub.promptSnippet || `Subagente temporal invocado con TypeName="${sub.typeName}".`,
+            conversationTitle: `${isSwarmWorker ? "Equipo Swarm" : "Subagente"} de: ${parent.title}`,
+            summary: sub.promptSnippet || `Agente paralelo invocado con TypeName="${sub.typeName}".`,
             subagentsCount: 0,
             subagents: [],
             lastUpdatedAt: parent.lastUpdatedAt,
@@ -2067,7 +2750,9 @@ var BrainWatcher = class {
             cloneIndex: nextNum,
             awaitingConfirmation: false,
             thinkingSinceMs: null,
-            isSwarm: Boolean(parent.isSwarm),
+            isSwarm: Boolean(parent.isSwarm || isSwarmWorker),
+            workspaceLabel: parent.workspaceLabel ?? null,
+            skills: subSkills,
             characterStyle: tempCharacterStyle(tempVisitorSeed, targetDesk.characterStyle)
           });
         }
@@ -2110,6 +2795,40 @@ var BrainWatcher = class {
         level: t.status === "canceled" ? "canceled" : t.status === "error" ? "error" : t.status === "working" ? "work" : "info"
       };
     });
+    const dailyLog = [...mergedTranscripts].sort((a, b) => b.mtimeMs - a.mtimeMs).filter((t) => t.hasHumanTurn || t.status !== "idle").slice(0, 15).map((t) => {
+      const classified = classifyAgentZone({
+        title: t.title,
+        activeTool: t.activeTool,
+        recentTools: t.recentTools,
+        contentSample: t.contentSample
+      });
+      const timeline = buildTurnTimeline(t.lastTurnSteps ?? t.steps, nowMs);
+      const outcome = t.status === "canceled" ? "canceled" : t.status === "error" ? "error" : t.status === "working" ? "working" : "done";
+      return {
+        id: `day-${t.conversationId}`,
+        timestamp: t.lastUpdatedAt,
+        agentName: classified.displayName || ZONE_METADATA[classified.zone].name,
+        zone: classified.zone,
+        title: t.title,
+        actionSummary: t.currentAction,
+        durationMs: timeline.totalTurnDurationMs,
+        outcome,
+        workspaceLabel: t.workspaceLabel ?? null
+      };
+    });
+    const hookHealth = this.getHookTelemetryHealth(hookSessions, nowMs);
+    const pluginHealth = {
+      version: "1.5.0",
+      hooksFileExists: hookHealth.hooksFileExists,
+      lastHookEventAt: hookHealth.lastHookEventAt,
+      lastHookAgeSec: hookHealth.lastHookAgeSec,
+      activeHookSessions: hookHealth.activeHookSessions,
+      brainDirsConnected: brainDirs.filter((d) => d.exists).length,
+      transcriptsCount: mergedTranscripts.length,
+      sidecarsCount: automations.length,
+      customAgentsCount: customDefs.length,
+      sseSupported: false
+    };
     return {
       generatedAt: nowIso,
       dataMode: "live",
@@ -2120,7 +2839,9 @@ var BrainWatcher = class {
       zones,
       agents,
       automations: automationAgents,
-      recentEvents
+      recentEvents,
+      dailyLog,
+      pluginHealth
     };
   }
   getConversationDetail(agentId, preferences2) {
@@ -2136,12 +2857,21 @@ var BrainWatcher = class {
     const mergedDefined = Array.from(/* @__PURE__ */ new Set([...parsed?.definedSubagents ?? [], ...customNames]));
     const timelineSteps = parsed?.lastTurnSteps ?? parsed?.steps ?? [];
     const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(timelineSteps);
+    const contextHealth = computeContextHealth(
+      parsed?.stepsCount ?? agent.stepsCount,
+      parsed?.fileSize ?? 0,
+      turnTimeline,
+      totalTurnDurationMs
+    );
+    const skills = agent.skills ?? getDefaultSkillsForAgent(agent.deskId, agent.zone);
     return {
       agent,
       transcriptPath: parsed?.transcriptPath ?? null,
       steps: parsed?.steps ?? [],
       turnTimeline,
       totalTurnDurationMs,
+      contextHealth,
+      skills,
       definedSubagents: mergedDefined,
       invokedSubagents: parsed?.invokedSubagents ?? agent.subagents
     };
@@ -2149,6 +2879,8 @@ var BrainWatcher = class {
 };
 
 // src/server/demo-simulator.ts
+var customDemoAutomations = [];
+var demoAutomationPausedOverrides = /* @__PURE__ */ new Map();
 var DEMO_SCRIPTS = {
   "desk-principal-boss": [
     {
@@ -2313,6 +3045,13 @@ var DEMO_SCRIPTS = {
     }
   ]
 };
+var WORKSPACE_BY_ZONE = {
+  principal: "Officeagents",
+  odoo: "Odoo-18-Prod",
+  cisco: "Cisco-Core-BO",
+  creativo: "Brand-Studio",
+  automatizaciones: "Cron-Workers"
+};
 function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
   const tick = Math.floor(nowMs / 7e3);
   const nowIso = new Date(nowMs).toISOString();
@@ -2326,6 +3065,7 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
       summary: "Listo para trabajar."
     };
     const isBoss = desk.zone === "principal";
+    const stepsCount = 14 + (tick + idx * 3) % 28;
     return {
       id: `demo-${desk.deskId}`,
       deskId: desk.deskId,
@@ -2352,16 +3092,74 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
       lastUpdatedAt: nowIso,
       sourceApp: "demo",
       errorMessage: phase.errorMessage ?? null,
-      stepsCount: 14 + (tick + idx * 3) % 28,
+      stepsCount,
       isSubagent: !isBoss,
-      awaitingConfirmation: false,
+      awaitingConfirmation: desk.deskId === "desk-odoo-finanzas" && phase.status === "working" && tick % 2 === 0,
       thinkingSinceMs: null,
       isSwarm: false,
+      workspaceLabel: WORKSPACE_BY_ZONE[desk.zone],
+      contextLevel: computeContextHealth(stepsCount, stepsCount * 4200).level,
+      skills: getDefaultSkillsForAgent(desk.deskId, desk.zone),
       characterStyle: desk.characterStyle
     };
   });
-  const mailWorking = tick % 3 === 0;
-  const netWorking = tick % 4 === 1;
+  const mailPaused = demoAutomationPausedOverrides.get("demo-mail") ?? false;
+  const ciscoPaused = demoAutomationPausedOverrides.get("demo-cisco") ?? false;
+  const mailWorking = !mailPaused && tick % 3 === 0;
+  const netWorking = !ciscoPaused && tick % 4 === 1;
+  const mailNext = computeNextCronRun("0 8 * * *", mailPaused, new Date(nowMs));
+  const netNext = computeNextCronRun("*/30 * * * *", ciscoPaused, new Date(nowMs));
+  const customAutoAgents = customDemoAutomations.map((c, cIdx) => {
+    const paused = demoAutomationPausedOverrides.get(c.id) ?? c.paused;
+    const schedLabel = formatCronSchedule(c.cron);
+    const next = computeNextCronRun(c.cron, paused, new Date(nowMs));
+    return {
+      id: `auto-${c.id}`,
+      deskId: `desk-auto-${c.id}`,
+      name: c.name,
+      role: `Automatizaci\xF3n \xB7 ${schedLabel}`,
+      zone: "automatizaciones",
+      status: "idle",
+      turnState: "idle",
+      currentAction: paused ? "\u23F8 Automatizaci\xF3n pausada" : `\u23F0 ${schedLabel} \xB7 en espera`,
+      activeTool: null,
+      conversationId: null,
+      parentConversationId: null,
+      conversationTitle: `Cron: ${c.cron}`,
+      summary: c.prompt,
+      subagentsCount: 0,
+      subagents: [],
+      lastUpdatedAt: c.createdAt,
+      sourceApp: "demo",
+      errorMessage: null,
+      stepsCount: 1,
+      isSubagent: false,
+      awaitingConfirmation: false,
+      thinkingSinceMs: null,
+      isSwarm: false,
+      workspaceLabel: "Anexo-Local",
+      skills: getDefaultSkillsForAgent(c.name, "automatizaciones"),
+      automationMeta: {
+        id: c.id,
+        cron: c.cron,
+        scheduleLabel: schedLabel,
+        paused,
+        propType: classifyAutomationProp(`${c.name} ${c.prompt}`),
+        lastRunAt: null,
+        nextRunAt: next.nextRunAt,
+        nextRunInLabel: next.nextRunInLabel,
+        source: "local",
+        prompt: c.prompt
+      },
+      characterStyle: {
+        shirt: cIdx % 2 === 0 ? "#dbeafe" : "#dcfce7",
+        hair: "#3f2e21",
+        skin: "#f2c9a0",
+        tie: "#7c3aed",
+        accessory: "badge"
+      }
+    };
+  });
   const rawAutomations = [
     {
       id: "demo-auto-mail",
@@ -2371,7 +3169,7 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
       zone: "automatizaciones",
       status: mailWorking ? "working" : "idle",
       turnState: mailWorking ? "tool" : "idle",
-      currentAction: mailWorking ? "\u23F0 Resumiendo bandeja de entrada" : "\u23F0 Diario 08:00 \xB7 en espera",
+      currentAction: mailPaused ? "\u23F8 Automatizaci\xF3n pausada" : mailWorking ? "\u23F0 Resumiendo bandeja de entrada" : "\u23F0 Diario 08:00 \xB7 en espera",
       activeTool: mailWorking ? "schedule" : null,
       conversationId: "demo-conv-auto-mail",
       parentConversationId: null,
@@ -2387,13 +3185,19 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
       awaitingConfirmation: false,
       thinkingSinceMs: null,
       isSwarm: false,
+      workspaceLabel: "Gmail-Digest",
+      skills: getDefaultSkillsForAgent("Resumen Correos", "automatizaciones"),
       automationMeta: {
         id: "demo-mail",
         cron: "0 8 * * *",
         scheduleLabel: "Diario 08:00",
-        paused: false,
+        paused: mailPaused,
         propType: "mail",
-        lastRunAt: nowIso
+        lastRunAt: nowIso,
+        nextRunAt: mailNext.nextRunAt,
+        nextRunInLabel: mailNext.nextRunInLabel,
+        source: "local",
+        prompt: "Resumir correos urgentes diarios a las 08:00"
       },
       characterStyle: {
         shirt: "#e0e7ff",
@@ -2411,7 +3215,7 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
       zone: "automatizaciones",
       status: netWorking ? "working" : "idle",
       turnState: netWorking ? "tool" : "idle",
-      currentAction: netWorking ? "\u23F0 Verificando latencia routers" : "\u23F0 Cada 30 min \xB7 en espera",
+      currentAction: ciscoPaused ? "\u23F8 Automatizaci\xF3n pausada" : netWorking ? "\u23F0 Verificando latencia routers" : "\u23F0 Cada 30 min \xB7 en espera",
       activeTool: netWorking ? "run_command" : null,
       conversationId: "demo-conv-auto-cisco",
       parentConversationId: null,
@@ -2427,13 +3231,19 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
       awaitingConfirmation: false,
       thinkingSinceMs: null,
       isSwarm: false,
+      workspaceLabel: "Cisco-Core-BO",
+      skills: getDefaultSkillsForAgent("Salud Red WAN", "automatizaciones"),
       automationMeta: {
         id: "demo-cisco",
         cron: "*/30 * * * *",
         scheduleLabel: "Cada 30 min",
-        paused: false,
+        paused: ciscoPaused,
         propType: "network",
-        lastRunAt: nowIso
+        lastRunAt: nowIso,
+        nextRunAt: netNext.nextRunAt,
+        nextRunInLabel: netNext.nextRunInLabel,
+        source: "local",
+        prompt: "Verificar latencia WAN y vecinos BGP cada 30 minutos"
       },
       characterStyle: {
         shirt: "#fef3c7",
@@ -2442,7 +3252,8 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
         tie: "#b45309",
         accessory: "glasses"
       }
-    }
+    },
+    ...customAutoAgents
   ];
   const automations = preferences2.hidePausedAutomations ? rawAutomations.filter((a) => !a.automationMeta?.paused) : rawAutomations;
   const counts = {
@@ -2473,6 +3284,17 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
     message: a.currentAction,
     level: a.status === "error" ? "error" : a.status === "working" ? "work" : "info"
   }));
+  const dailyLog = agents.slice(0, 6).map((a, i) => ({
+    id: `demo-day-${a.deskId}`,
+    timestamp: new Date(nowMs - i * 42e4).toISOString(),
+    agentName: a.name,
+    zone: a.zone,
+    title: a.conversationTitle,
+    actionSummary: a.currentAction,
+    durationMs: (i + 1) * 18500,
+    outcome: a.status === "error" ? "error" : a.status === "working" ? "working" : "done",
+    workspaceLabel: a.workspaceLabel ?? null
+  }));
   return {
     generatedAt: nowIso,
     dataMode: "demo",
@@ -2483,7 +3305,20 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
     zones,
     agents,
     automations,
-    recentEvents
+    recentEvents,
+    dailyLog,
+    pluginHealth: {
+      version: "1.5.0",
+      hooksFileExists: true,
+      lastHookEventAt: nowIso,
+      lastHookAgeSec: 2,
+      activeHookSessions: counts.working,
+      brainDirsConnected: 0,
+      transcriptsCount: agents.length,
+      sidecarsCount: automations.length,
+      customAgentsCount: 6,
+      sseSupported: false
+    }
   };
 }
 function buildDemoConversationDetail(agentId, preferences2) {
@@ -2526,12 +3361,16 @@ function buildDemoConversationDetail(agentId, preferences2) {
     }
   ];
   const { turnTimeline, totalTurnDurationMs } = buildTurnTimeline(steps, now);
+  const contextHealth = computeContextHealth(agent.stepsCount, agent.stepsCount * 4200, turnTimeline, totalTurnDurationMs);
+  const skills = agent.skills ?? getDefaultSkillsForAgent(agent.deskId, agent.zone);
   return {
     agent,
     transcriptPath: null,
     steps,
     turnTimeline,
     totalTurnDurationMs,
+    contextHealth,
+    skills,
     definedSubagents: ["analista_en_vivo", "ejecutor_sandbox", "revisor_tecnico"],
     invokedSubagents: agent.subagents
   };
@@ -2544,6 +3383,8 @@ var BOLIVIA_OFFSET_MS = 4 * 36e5;
 var WEATHER_REFRESH_INTERVAL_MS = 30 * 6e4;
 var NETWORK_TIMEOUT_MS = 2500;
 var MAX_SEEN_TURN_KEYS = 200;
+var MAX_PERSISTED_EVENTS = 20;
+var MAX_PERSISTED_DAILY_LOG = 15;
 var SANTA_CRUZ_GEO = {
   lat: -17.7833,
   lon: -63.1821,
@@ -2688,31 +3529,39 @@ function createEmptyStats() {
     lastExplosionDateBo: null,
     bestDaysWithoutExplosion: 0,
     totalExplosions: 0,
+    principalTasksCount: 0,
     odooTasksCount: 0,
     ciscoTasksCount: 0,
     creativeTasksCount: 0,
+    automationTasksCount: 0,
     swarmsCompletedCount: 0,
     subagentsSummonedCount: 0,
     nightOwlCount: 0,
     dundieUnlockedAt: {},
-    seenTurnKeys: []
+    seenTurnKeys: [],
+    dailyZoneCountsBo: {},
+    deskTaskCounts: {}
   };
 }
 var EnvironmentService = class {
   dataDir;
   weatherCachePath;
   statsPath;
+  historyPath;
   weatherCache = {};
   weatherRefreshInFlight = null;
   lastWeatherAttemptMs = 0;
   lastWeatherAttemptKey = "";
   stats = createEmptyStats();
+  activityHistory = { recentEvents: [], dailyLog: [] };
   constructor(dataDir2) {
     this.dataDir = dataDir2;
     this.weatherCachePath = path2.join(dataDir2, "weather-cache.json");
     this.statsPath = path2.join(dataDir2, "office-stats.json");
+    this.historyPath = path2.join(dataDir2, "recent-history.json");
     this.loadWeatherCache();
     this.loadStats();
+    this.loadActivityHistory();
   }
   isNetworkDisabled() {
     return process.env.AI_OFFICE_DISABLE_NET === "1" || process.env.NODE_ENV === "test";
@@ -2736,6 +3585,28 @@ var EnvironmentService = class {
     } catch {
     }
   }
+  loadActivityHistory() {
+    try {
+      if (fs2.existsSync(this.historyPath)) {
+        const raw = JSON.parse(fs2.readFileSync(this.historyPath, "utf8"));
+        if (raw && typeof raw === "object") {
+          this.activityHistory = {
+            recentEvents: Array.isArray(raw.recentEvents) ? raw.recentEvents.slice(0, MAX_PERSISTED_EVENTS) : [],
+            dailyLog: Array.isArray(raw.dailyLog) ? raw.dailyLog.slice(0, MAX_PERSISTED_DAILY_LOG) : []
+          };
+        }
+      }
+    } catch {
+      this.activityHistory = { recentEvents: [], dailyLog: [] };
+    }
+  }
+  saveActivityHistory() {
+    try {
+      fs2.mkdirSync(this.dataDir, { recursive: true });
+      fs2.writeFileSync(this.historyPath, JSON.stringify(this.activityHistory, null, 2), "utf8");
+    } catch {
+    }
+  }
   loadStats() {
     try {
       if (fs2.existsSync(this.statsPath)) {
@@ -2746,14 +3617,18 @@ var EnvironmentService = class {
             lastExplosionDateBo: typeof raw.lastExplosionDateBo === "string" ? raw.lastExplosionDateBo : null,
             bestDaysWithoutExplosion: typeof raw.bestDaysWithoutExplosion === "number" && Number.isFinite(raw.bestDaysWithoutExplosion) ? Math.max(0, raw.bestDaysWithoutExplosion) : 0,
             totalExplosions: typeof raw.totalExplosions === "number" && Number.isFinite(raw.totalExplosions) ? Math.max(0, raw.totalExplosions) : 0,
+            principalTasksCount: typeof raw.principalTasksCount === "number" && Number.isFinite(raw.principalTasksCount) ? Math.max(0, raw.principalTasksCount) : 0,
             odooTasksCount: typeof raw.odooTasksCount === "number" && Number.isFinite(raw.odooTasksCount) ? Math.max(0, raw.odooTasksCount) : 0,
             ciscoTasksCount: typeof raw.ciscoTasksCount === "number" && Number.isFinite(raw.ciscoTasksCount) ? Math.max(0, raw.ciscoTasksCount) : 0,
             creativeTasksCount: typeof raw.creativeTasksCount === "number" && Number.isFinite(raw.creativeTasksCount) ? Math.max(0, raw.creativeTasksCount) : 0,
+            automationTasksCount: typeof raw.automationTasksCount === "number" && Number.isFinite(raw.automationTasksCount) ? Math.max(0, raw.automationTasksCount) : 0,
             swarmsCompletedCount: typeof raw.swarmsCompletedCount === "number" && Number.isFinite(raw.swarmsCompletedCount) ? Math.max(0, raw.swarmsCompletedCount) : 0,
             subagentsSummonedCount: typeof raw.subagentsSummonedCount === "number" && Number.isFinite(raw.subagentsSummonedCount) ? Math.max(0, raw.subagentsSummonedCount) : 0,
             nightOwlCount: typeof raw.nightOwlCount === "number" && Number.isFinite(raw.nightOwlCount) ? Math.max(0, raw.nightOwlCount) : 0,
             dundieUnlockedAt: raw.dundieUnlockedAt && typeof raw.dundieUnlockedAt === "object" ? { ...raw.dundieUnlockedAt } : {},
-            seenTurnKeys: Array.isArray(raw.seenTurnKeys) ? raw.seenTurnKeys.filter((k) => typeof k === "string").slice(-MAX_SEEN_TURN_KEYS) : []
+            seenTurnKeys: Array.isArray(raw.seenTurnKeys) ? raw.seenTurnKeys.filter((k) => typeof k === "string").slice(-MAX_SEEN_TURN_KEYS) : [],
+            dailyZoneCountsBo: raw.dailyZoneCountsBo && typeof raw.dailyZoneCountsBo === "object" ? { ...raw.dailyZoneCountsBo } : {},
+            deskTaskCounts: raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {}
           };
         }
       }
@@ -2787,6 +3662,64 @@ var EnvironmentService = class {
     }
     return changed;
   }
+  computeWeeklyByZone(todayBo) {
+    const totals = {
+      principal: 0,
+      odoo: 0,
+      cisco: 0,
+      creativo: 0,
+      automatizaciones: 0
+    };
+    const dayKeys = Object.keys(this.stats.dailyZoneCountsBo || {});
+    for (const dayKey of dayKeys) {
+      const ageDays = diffCalendarDaysBo(dayKey, todayBo);
+      if (ageDays > 6) continue;
+      const bucket = this.stats.dailyZoneCountsBo[dayKey];
+      if (!bucket) continue;
+      totals.principal += bucket.principal ?? 0;
+      totals.odoo += bucket.odoo ?? 0;
+      totals.cisco += bucket.cisco ?? 0;
+      totals.creativo += bucket.creativo ?? 0;
+      totals.automatizaciones += bucket.automatizaciones ?? 0;
+    }
+    const sumWeekly = totals.principal + totals.odoo + totals.cisco + totals.creativo + totals.automatizaciones;
+    if (sumWeekly === 0) {
+      totals.principal = this.stats.principalTasksCount;
+      totals.odoo = this.stats.odooTasksCount;
+      totals.cisco = this.stats.ciscoTasksCount;
+      totals.creativo = this.stats.creativeTasksCount;
+      totals.automatizaciones = this.stats.automationTasksCount;
+    }
+    return totals;
+  }
+  pickEmployeeOfMonth() {
+    const entries = Object.entries(this.stats.deskTaskCounts || {});
+    let bestDeskId = "";
+    let bestRec = null;
+    for (const [deskId, rec] of entries) {
+      if (!rec || rec.count <= 0) continue;
+      if (!bestRec || rec.count > bestRec.count) {
+        bestDeskId = deskId;
+        bestRec = rec;
+      }
+    }
+    if (!bestRec) {
+      return {
+        deskId: "desk-principal-boss",
+        name: "Antigravity",
+        role: "Orquestador Principal",
+        zone: "principal",
+        tasksCompleted: 0
+      };
+    }
+    return {
+      deskId: bestDeskId,
+      name: bestRec.name,
+      role: bestRec.role,
+      zone: bestRec.zone,
+      tasksCompleted: bestRec.count
+    };
+  }
   buildOfficeStats(now) {
     const todayBo = getBoliviaClock(now).dateStrBo;
     const anchor = this.stats.lastExplosionDateBo ?? (this.stats.firstSeenDateBo || todayBo);
@@ -2817,7 +3750,9 @@ var EnvironmentService = class {
       swarmsCompletedCount: this.stats.swarmsCompletedCount,
       subagentsSummonedCount: this.stats.subagentsSummonedCount,
       nightOwlCount: this.stats.nightOwlCount,
-      dundies
+      dundies,
+      weeklyByZone: this.computeWeeklyByZone(todayBo),
+      employeeOfTheMonth: this.pickEmployeeOfMonth()
     };
   }
   getSeasonalState(preferences2, now = /* @__PURE__ */ new Date()) {
@@ -3022,12 +3957,36 @@ var EnvironmentService = class {
           this.stats.lastExplosionDateBo = todayBo;
           this.stats.totalExplosions += 1;
         } else if (agent.status === "working" || agent.status === "idle") {
-          if (agent.zone === "odoo") {
+          if (agent.zone === "principal") {
+            this.stats.principalTasksCount += 1;
+          } else if (agent.zone === "odoo") {
             this.stats.odooTasksCount += 1;
           } else if (agent.zone === "cisco") {
             this.stats.ciscoTasksCount += 1;
           } else if (agent.zone === "creativo") {
             this.stats.creativeTasksCount += 1;
+          } else if (agent.zone === "automatizaciones") {
+            this.stats.automationTasksCount += 1;
+          }
+          if (!this.stats.dailyZoneCountsBo[todayBo]) {
+            this.stats.dailyZoneCountsBo[todayBo] = {};
+          }
+          const dayBucket = this.stats.dailyZoneCountsBo[todayBo];
+          dayBucket[agent.zone] = (dayBucket[agent.zone] ?? 0) + 1;
+          for (const k of Object.keys(this.stats.dailyZoneCountsBo)) {
+            if (diffCalendarDaysBo(k, todayBo) > 14) {
+              delete this.stats.dailyZoneCountsBo[k];
+            }
+          }
+          if (agent.zone !== "automatizaciones" && !agent.isTemporary) {
+            const normDeskId = agent.deskId.replace(/-clone-\d+.*$/, "");
+            const existingPerf = this.stats.deskTaskCounts[normDeskId];
+            this.stats.deskTaskCounts[normDeskId] = {
+              name: agent.name.replace(/\s+#\d+$/, ""),
+              role: agent.role.replace(/^Refuerzo Chat #\d+\s+·\s+/, ""),
+              zone: agent.zone,
+              count: (existingPerf?.count ?? 0) + 1
+            };
           }
           if (agent.isSwarm) {
             this.stats.swarmsCompletedCount += 1;
@@ -3055,6 +4014,36 @@ var EnvironmentService = class {
     }
     return this.buildOfficeStats(now);
   }
+  mergeAndPersistActivity(liveEvents, liveDailyLog) {
+    const prevSerialized = JSON.stringify(this.activityHistory);
+    const evMap = /* @__PURE__ */ new Map();
+    for (const ev of this.activityHistory.recentEvents) {
+      evMap.set(ev.id, ev);
+    }
+    for (const ev of liveEvents) {
+      evMap.set(ev.id, ev);
+    }
+    const mergedEvents = Array.from(evMap.values()).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, MAX_PERSISTED_EVENTS);
+    const logMap = /* @__PURE__ */ new Map();
+    for (const item of this.activityHistory.dailyLog) {
+      logMap.set(item.id, item);
+    }
+    for (const item of liveDailyLog) {
+      logMap.set(item.id, item);
+    }
+    const mergedLog = Array.from(logMap.values()).sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, MAX_PERSISTED_DAILY_LOG);
+    this.activityHistory = {
+      recentEvents: mergedEvents,
+      dailyLog: mergedLog
+    };
+    if (JSON.stringify(this.activityHistory) !== prevSerialized) {
+      this.saveActivityHistory();
+    }
+    return {
+      recentEvents: [...this.activityHistory.recentEvents],
+      dailyLog: [...this.activityHistory.dailyLog]
+    };
+  }
 };
 
 // src/server/live-web.ts
@@ -3075,11 +4064,18 @@ var DEFAULT_PREFERENCES = {
   officeSkin: "scranton",
   weatherLocationMode: "auto",
   weatherCustomCity: null,
-  seasonalMode: "auto"
+  seasonalMode: "auto",
+  autoFollowCamera: true,
+  ecoMode: true,
+  desktopNotifications: false,
+  ambientSound: false,
+  officePet: "dog"
 };
 var preferences = { ...DEFAULT_PREFERENCES };
-var watcher = new BrainWatcher();
+var watcher = new BrainWatcher(dataDir);
 var envService = new EnvironmentService(dataDir);
+var sseClients = /* @__PURE__ */ new Set();
+var lastBroadcastSignature = "";
 function getSnapshot() {
   let snap;
   if (preferences.dataMode === "demo") {
@@ -3090,11 +4086,44 @@ function getSnapshot() {
     snap = demo;
   } else {
     snap = watcher.buildLiveSnapshot(preferences);
+    const persisted = envService.mergeAndPersistActivity(snap.recentEvents, snap.dailyLog ?? []);
+    snap.recentEvents = persisted.recentEvents;
+    snap.dailyLog = persisted.dailyLog;
+  }
+  if (snap.pluginHealth) {
+    snap.pluginHealth.sseSupported = true;
   }
   snap.weather = envService.getWeatherState(preferences);
   snap.seasonal = envService.getSeasonalState(preferences);
   snap.stats = envService.syncSnapshotStats(snap);
   return snap;
+}
+function buildSnapshotSignature(snap) {
+  return JSON.stringify({
+    dataMode: snap.dataMode,
+    prefs: snap.preferences,
+    counts: snap.counts,
+    agents: snap.agents.map((a) => [a.id, a.status, a.currentAction, a.awaitingConfirmation, a.isStalled, a.stepsCount]),
+    autos: snap.automations.map((a) => [a.id, a.status, a.automationMeta?.paused, a.currentAction])
+  });
+}
+function broadcastSseSnapshot(force = false) {
+  if (sseClients.size === 0) return;
+  const snap = getSnapshot();
+  const sig = buildSnapshotSignature(snap);
+  if (!force && sig === lastBroadcastSignature) return;
+  lastBroadcastSignature = sig;
+  const payload = `event: snapshot
+data: ${JSON.stringify(snap)}
+
+`;
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
 }
 function getHtml() {
   const htmlPath = path3.join(rootDir, "dist", "office.html");
@@ -3110,11 +4139,46 @@ function sendJson(res, status, payload) {
   });
   res.end(JSON.stringify(payload));
 }
-var server = http.createServer((req, res) => {
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      try {
+        const parsed = JSON.parse(body || "{}");
+        resolve(parsed && typeof parsed === "object" ? parsed : {});
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+var server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://localhost:${port}`);
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/office.html")) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(getHtml());
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no"
+    });
+    sseClients.add(res);
+    const initial = getSnapshot();
+    lastBroadcastSignature = buildSnapshotSignature(initial);
+    res.write(`event: snapshot
+data: ${JSON.stringify(initial)}
+
+`);
+    req.on("close", () => {
+      sseClients.delete(res);
+    });
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/snapshot") {
@@ -3132,32 +4196,89 @@ var server = http.createServer((req, res) => {
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/preferences") {
-    let body = "";
-    req.on("data", (chunk) => {
-      body += chunk;
-    });
-    req.on("end", () => {
-      try {
-        const patch = JSON.parse(body || "{}");
-        preferences = {
-          ...preferences,
-          ...patch,
-          ...patch.customBrainDir !== void 0 ? { customBrainDir: patch.customBrainDir?.trim() || null } : {},
-          ...patch.weatherCustomCity !== void 0 ? { weatherCustomCity: patch.weatherCustomCity?.trim() || null } : {}
-        };
-      } catch {
-      }
-      sendJson(res, 200, getSnapshot());
-    });
+    const patch = await readJsonBody(req);
+    preferences = {
+      ...preferences,
+      ...patch,
+      ...patch.customBrainDir !== void 0 ? { customBrainDir: patch.customBrainDir?.trim() || null } : {},
+      ...patch.weatherCustomCity !== void 0 ? { weatherCustomCity: patch.weatherCustomCity?.trim() || null } : {}
+    };
+    const snap = getSnapshot();
+    sendJson(res, 200, snap);
+    broadcastSseSnapshot(true);
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/explosion") {
     envService.recordExplosion();
-    sendJson(res, 200, getSnapshot());
+    const snap = getSnapshot();
+    sendJson(res, 200, snap);
+    broadcastSseSnapshot(true);
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/automations") {
+    const body = await readJsonBody(req);
+    const name = String(body.name ?? "").trim();
+    const cron = String(body.cron ?? "0 8 * * *").trim();
+    const prompt = String(body.prompt ?? name).trim();
+    if (!name) {
+      sendJson(res, 400, { ok: false, error: "El nombre es obligatorio" });
+      return;
+    }
+    watcher.createAutomation({ name, cron, prompt }, dataDir, preferences);
+    const snap = getSnapshot();
+    sendJson(res, 200, snap);
+    broadcastSseSnapshot(true);
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/automations/toggle") {
+    const body = await readJsonBody(req);
+    const id = String(body.id ?? "").trim();
+    const paused = Boolean(body.paused);
+    if (!id) {
+      sendJson(res, 400, { ok: false, error: "Falta ID de automatizaci\xF3n" });
+      return;
+    }
+    watcher.toggleAutomation(id, paused, dataDir, preferences);
+    const snap = getSnapshot();
+    sendJson(res, 200, snap);
+    broadcastSseSnapshot(true);
     return;
   }
   res.writeHead(404, { "Content-Type": "text/plain" });
   res.end("Not found");
+});
+var lastHookMtime = 0;
+var sseWatchTick = 0;
+var sseTimer = setInterval(() => {
+  if (sseClients.size === 0) return;
+  sseWatchTick++;
+  let shouldCheck = sseWatchTick % 3 === 0;
+  try {
+    const hookFile = path3.join(os2.homedir(), ".gemini", "ai-office-telemetry", "live-sessions.json");
+    if (fs3.existsSync(hookFile)) {
+      const m = fs3.statSync(hookFile).mtimeMs;
+      if (m !== lastHookMtime) {
+        lastHookMtime = m;
+        shouldCheck = true;
+      }
+    }
+  } catch {
+  }
+  if (shouldCheck) {
+    broadcastSseSnapshot(false);
+  }
+  if (sseWatchTick % 30 === 0) {
+    for (const client of Array.from(sseClients)) {
+      try {
+        client.write(": keepalive\n\n");
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+}, 450);
+server.on("close", () => {
+  clearInterval(sseTimer);
 });
 server.listen(port, "0.0.0.0", () => {
   const customAgents = watcher.discoverCustomAgentDefinitions();

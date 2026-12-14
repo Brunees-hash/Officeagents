@@ -17,8 +17,12 @@ Al instalar este plugin en Antigravity, se registran automáticamente tanto la *
 | `generador-imagenes` | **Rincón Creativo** | Diseño visual, generación de imágenes, mockups UI, banners y creación/edición de videos (`skills/creador-videos`) |
 | *(dinámico)* | **Anexo · Automatizaciones** | Aparece debajo de Ala Odoo ERP **solo cuando existen automatizaciones activas** (`mail`, `erp`, `network`, `code`, `calendar`) |
 
-## Novedades v1.4.0 & Vida en vivo en la oficina (60 FPS + Pathfinding)
+## Novedades v1.5.0 & Vida en vivo en la oficina (60 FPS + Pathfinding)
 
+- **Soporte completo `/swarm` y refuerzos paralelos (`🐝`)**: detecta `swarm` (`add` / `n` / `tasks` / `kill`) y `swarm_wait` en tiempo real, despertando escritorios libres o sumando agentes Swarm y refuerzos con mini-laptops iluminadas alrededor de la **Sala de Juntas** y hot-desks de cada ala sin amontonarse en Gerencia.
+- **Centro de Mando Interactivo (`⚡ Convocar`, `⏰ Automatizaciones`, `📊 Reporte` y Buscador)**: plantillas rápidas de convocación, gestor visual del Anexo de Automatizaciones con próximo disparo cron (`UTC-4 BO`), reporte diario con **Empleado del Mes** y copia en Markdown, etiquetas de proyecto/workspace, salud de contexto y habilidades activas.
+- **Modo Eco (`15 FPS` en reposo) + Streaming SSE + Diagnóstico de Salud**: consumo mínimo cuando la oficina está tranquila, notificaciones de escritorio opcionales y sonido ambiental suave Web Audio.
+- **Más vida estilo *The Office***: mascota de oficina (`🐕 Perrito` / `🐈 Gatito`), delivery de salteñas (`10:30 BO`) y pizza nocturna (`>20:30 BO`), pizarras dinámicas por ala, reuniones express de coordinación Swarm, bostezo/estiramiento y chisme en el dispensador de agua.
 - **Lectura en vivo de `transcript.jsonl` + Hooks resilientes en Windows**: vigila `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (y opcionalmente `antigravity-ide`, `antigravity-cli` y `jetski`), con lectura tolerante a bloqueos transitorios NTFS (`EBUSY`/`EPERM`/`EACCES`) e histéresis de turno para no parpadear entre micro-pasos.
 - **4 Skins Visuales de Oficina (`officeSkin`)**: cambia al instante entre **Scranton Clásico**, **Cyber NOC Dark**, **Madera Cálida** y **Retro Game Boy** desde el selector de la cabecera (con persistencia de skin, tema claro/oscuro y zoom `1x`/`1.5x`).
 - **Menú contextual con clic derecho**: haz **clic derecho** sobre cualquier personaje del mapa 2D o tarjeta del panel inferior para abrir un menú flotante con 4 acciones rápidas:

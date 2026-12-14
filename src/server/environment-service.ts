@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  DailyTaskLogItem,
   DayPeriod,
   DundieTrophy,
+  EmployeeOfMonthInfo,
+  OfficeEvent,
   OfficePreferences,
   OfficeSnapshot,
   OfficeStats,
@@ -11,12 +14,15 @@ import type {
   SeasonalPhase,
   SeasonalState,
   WeatherCondition,
+  ZoneId,
 } from "./types.js";
 
 const BOLIVIA_OFFSET_MS = 4 * 3_600_000;
 const WEATHER_REFRESH_INTERVAL_MS = 30 * 60_000;
 const NETWORK_TIMEOUT_MS = 2_500;
 const MAX_SEEN_TURN_KEYS = 200;
+const MAX_PERSISTED_EVENTS = 20;
+const MAX_PERSISTED_DAILY_LOG = 15;
 
 const SANTA_CRUZ_GEO = {
   lat: -17.7833,
@@ -49,19 +55,35 @@ interface WeatherCacheDisk {
   weatherByKey?: Record<string, { state: OfficeWeatherState; fetchedAtMs: number }>;
 }
 
+interface DeskPerfRecord {
+  name: string;
+  role: string;
+  zone: ZoneId;
+  count: number;
+}
+
 interface PersistedOfficeStats {
   firstSeenDateBo: string;
   lastExplosionDateBo: string | null;
   bestDaysWithoutExplosion: number;
   totalExplosions: number;
+  principalTasksCount: number;
   odooTasksCount: number;
   ciscoTasksCount: number;
   creativeTasksCount: number;
+  automationTasksCount: number;
   swarmsCompletedCount: number;
   subagentsSummonedCount: number;
   nightOwlCount: number;
   dundieUnlockedAt: Record<string, string>;
   seenTurnKeys: string[];
+  dailyZoneCountsBo: Record<string, Partial<Record<ZoneId, number>>>;
+  deskTaskCounts: Record<string, DeskPerfRecord>;
+}
+
+interface PersistedActivityDisk {
+  recentEvents: OfficeEvent[];
+  dailyLog: DailyTaskLogItem[];
 }
 
 interface BoliviaClock {
@@ -232,14 +254,18 @@ function createEmptyStats(): PersistedOfficeStats {
     lastExplosionDateBo: null,
     bestDaysWithoutExplosion: 0,
     totalExplosions: 0,
+    principalTasksCount: 0,
     odooTasksCount: 0,
     ciscoTasksCount: 0,
     creativeTasksCount: 0,
+    automationTasksCount: 0,
     swarmsCompletedCount: 0,
     subagentsSummonedCount: 0,
     nightOwlCount: 0,
     dundieUnlockedAt: {},
     seenTurnKeys: [],
+    dailyZoneCountsBo: {},
+    deskTaskCounts: {},
   };
 }
 
@@ -247,6 +273,7 @@ export class EnvironmentService {
   private readonly dataDir: string;
   private readonly weatherCachePath: string;
   private readonly statsPath: string;
+  private readonly historyPath: string;
 
   private weatherCache: WeatherCacheDisk = {};
   private weatherRefreshInFlight: Promise<void> | null = null;
@@ -254,13 +281,16 @@ export class EnvironmentService {
   private lastWeatherAttemptKey = "";
 
   private stats: PersistedOfficeStats = createEmptyStats();
+  private activityHistory: PersistedActivityDisk = { recentEvents: [], dailyLog: [] };
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
     this.weatherCachePath = path.join(dataDir, "weather-cache.json");
     this.statsPath = path.join(dataDir, "office-stats.json");
+    this.historyPath = path.join(dataDir, "recent-history.json");
     this.loadWeatherCache();
     this.loadStats();
+    this.loadActivityHistory();
   }
 
   private isNetworkDisabled(): boolean {
@@ -289,6 +319,31 @@ export class EnvironmentService {
     }
   }
 
+  private loadActivityHistory(): void {
+    try {
+      if (fs.existsSync(this.historyPath)) {
+        const raw = JSON.parse(fs.readFileSync(this.historyPath, "utf8")) as Partial<PersistedActivityDisk>;
+        if (raw && typeof raw === "object") {
+          this.activityHistory = {
+            recentEvents: Array.isArray(raw.recentEvents) ? raw.recentEvents.slice(0, MAX_PERSISTED_EVENTS) : [],
+            dailyLog: Array.isArray(raw.dailyLog) ? raw.dailyLog.slice(0, MAX_PERSISTED_DAILY_LOG) : [],
+          };
+        }
+      }
+    } catch {
+      this.activityHistory = { recentEvents: [], dailyLog: [] };
+    }
+  }
+
+  private saveActivityHistory(): void {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      fs.writeFileSync(this.historyPath, JSON.stringify(this.activityHistory, null, 2), "utf8");
+    } catch {
+      // Non-fatal in read-only environments
+    }
+  }
+
   private loadStats(): void {
     try {
       if (fs.existsSync(this.statsPath)) {
@@ -305,6 +360,10 @@ export class EnvironmentService {
               typeof raw.totalExplosions === "number" && Number.isFinite(raw.totalExplosions)
                 ? Math.max(0, raw.totalExplosions)
                 : 0,
+            principalTasksCount:
+              typeof raw.principalTasksCount === "number" && Number.isFinite(raw.principalTasksCount)
+                ? Math.max(0, raw.principalTasksCount)
+                : 0,
             odooTasksCount:
               typeof raw.odooTasksCount === "number" && Number.isFinite(raw.odooTasksCount)
                 ? Math.max(0, raw.odooTasksCount)
@@ -316,6 +375,10 @@ export class EnvironmentService {
             creativeTasksCount:
               typeof raw.creativeTasksCount === "number" && Number.isFinite(raw.creativeTasksCount)
                 ? Math.max(0, raw.creativeTasksCount)
+                : 0,
+            automationTasksCount:
+              typeof raw.automationTasksCount === "number" && Number.isFinite(raw.automationTasksCount)
+                ? Math.max(0, raw.automationTasksCount)
                 : 0,
             swarmsCompletedCount:
               typeof raw.swarmsCompletedCount === "number" && Number.isFinite(raw.swarmsCompletedCount)
@@ -334,6 +397,10 @@ export class EnvironmentService {
             seenTurnKeys: Array.isArray(raw.seenTurnKeys)
               ? raw.seenTurnKeys.filter((k): k is string => typeof k === "string").slice(-MAX_SEEN_TURN_KEYS)
               : [],
+            dailyZoneCountsBo:
+              raw.dailyZoneCountsBo && typeof raw.dailyZoneCountsBo === "object" ? { ...raw.dailyZoneCountsBo } : {},
+            deskTaskCounts:
+              raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {},
           };
         }
       }
@@ -372,6 +439,68 @@ export class EnvironmentService {
     return changed;
   }
 
+  private computeWeeklyByZone(todayBo: string): Record<ZoneId, number> {
+    const totals: Record<ZoneId, number> = {
+      principal: 0,
+      odoo: 0,
+      cisco: 0,
+      creativo: 0,
+      automatizaciones: 0,
+    };
+    const dayKeys = Object.keys(this.stats.dailyZoneCountsBo || {});
+    for (const dayKey of dayKeys) {
+      const ageDays = diffCalendarDaysBo(dayKey, todayBo);
+      if (ageDays > 6) continue;
+      const bucket = this.stats.dailyZoneCountsBo[dayKey];
+      if (!bucket) continue;
+      totals.principal += bucket.principal ?? 0;
+      totals.odoo += bucket.odoo ?? 0;
+      totals.cisco += bucket.cisco ?? 0;
+      totals.creativo += bucket.creativo ?? 0;
+      totals.automatizaciones += bucket.automatizaciones ?? 0;
+    }
+
+    const sumWeekly =
+      totals.principal + totals.odoo + totals.cisco + totals.creativo + totals.automatizaciones;
+    if (sumWeekly === 0) {
+      totals.principal = this.stats.principalTasksCount;
+      totals.odoo = this.stats.odooTasksCount;
+      totals.cisco = this.stats.ciscoTasksCount;
+      totals.creativo = this.stats.creativeTasksCount;
+      totals.automatizaciones = this.stats.automationTasksCount;
+    }
+    return totals;
+  }
+
+  private pickEmployeeOfMonth(): EmployeeOfMonthInfo | null {
+    const entries = Object.entries(this.stats.deskTaskCounts || {});
+    let bestDeskId = "";
+    let bestRec: DeskPerfRecord | null = null;
+    for (const [deskId, rec] of entries) {
+      if (!rec || rec.count <= 0) continue;
+      if (!bestRec || rec.count > bestRec.count) {
+        bestDeskId = deskId;
+        bestRec = rec;
+      }
+    }
+    if (!bestRec) {
+      return {
+        deskId: "desk-principal-boss",
+        name: "Antigravity",
+        role: "Orquestador Principal",
+        zone: "principal",
+        tasksCompleted: 0,
+      };
+    }
+    return {
+      deskId: bestDeskId,
+      name: bestRec.name,
+      role: bestRec.role,
+      zone: bestRec.zone,
+      tasksCompleted: bestRec.count,
+    };
+  }
+
   private buildOfficeStats(now: Date): OfficeStats {
     const todayBo = getBoliviaClock(now).dateStrBo;
     const anchor = this.stats.lastExplosionDateBo ?? (this.stats.firstSeenDateBo || todayBo);
@@ -405,6 +534,8 @@ export class EnvironmentService {
       subagentsSummonedCount: this.stats.subagentsSummonedCount,
       nightOwlCount: this.stats.nightOwlCount,
       dundies,
+      weeklyByZone: this.computeWeeklyByZone(todayBo),
+      employeeOfTheMonth: this.pickEmployeeOfMonth(),
     };
   }
 
@@ -681,12 +812,40 @@ export class EnvironmentService {
           this.stats.lastExplosionDateBo = todayBo;
           this.stats.totalExplosions += 1;
         } else if (agent.status === "working" || agent.status === "idle") {
-          if (agent.zone === "odoo") {
+          if (agent.zone === "principal") {
+            this.stats.principalTasksCount += 1;
+          } else if (agent.zone === "odoo") {
             this.stats.odooTasksCount += 1;
           } else if (agent.zone === "cisco") {
             this.stats.ciscoTasksCount += 1;
           } else if (agent.zone === "creativo") {
             this.stats.creativeTasksCount += 1;
+          } else if (agent.zone === "automatizaciones") {
+            this.stats.automationTasksCount += 1;
+          }
+
+          if (!this.stats.dailyZoneCountsBo[todayBo]) {
+            this.stats.dailyZoneCountsBo[todayBo] = {};
+          }
+          const dayBucket = this.stats.dailyZoneCountsBo[todayBo];
+          dayBucket[agent.zone] = (dayBucket[agent.zone] ?? 0) + 1;
+
+          // Prune daily buckets older than 14 days
+          for (const k of Object.keys(this.stats.dailyZoneCountsBo)) {
+            if (diffCalendarDaysBo(k, todayBo) > 14) {
+              delete this.stats.dailyZoneCountsBo[k];
+            }
+          }
+
+          if (agent.zone !== "automatizaciones" && !agent.isTemporary) {
+            const normDeskId = agent.deskId.replace(/-clone-\d+.*$/, "");
+            const existingPerf = this.stats.deskTaskCounts[normDeskId];
+            this.stats.deskTaskCounts[normDeskId] = {
+              name: agent.name.replace(/\s+#\d+$/, ""),
+              role: agent.role.replace(/^Refuerzo Chat #\d+\s+·\s+/, ""),
+              zone: agent.zone,
+              count: (existingPerf?.count ?? 0) + 1,
+            };
           }
 
           if (agent.isSwarm) {
@@ -718,5 +877,48 @@ export class EnvironmentService {
     }
 
     return this.buildOfficeStats(now);
+  }
+
+  public mergeAndPersistActivity(
+    liveEvents: OfficeEvent[],
+    liveDailyLog: DailyTaskLogItem[],
+  ): { recentEvents: OfficeEvent[]; dailyLog: DailyTaskLogItem[] } {
+    const prevSerialized = JSON.stringify(this.activityHistory);
+
+    const evMap = new Map<string, OfficeEvent>();
+    for (const ev of this.activityHistory.recentEvents) {
+      evMap.set(ev.id, ev);
+    }
+    for (const ev of liveEvents) {
+      evMap.set(ev.id, ev);
+    }
+    const mergedEvents = Array.from(evMap.values())
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, MAX_PERSISTED_EVENTS);
+
+    const logMap = new Map<string, DailyTaskLogItem>();
+    for (const item of this.activityHistory.dailyLog) {
+      logMap.set(item.id, item);
+    }
+    for (const item of liveDailyLog) {
+      logMap.set(item.id, item);
+    }
+    const mergedLog = Array.from(logMap.values())
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, MAX_PERSISTED_DAILY_LOG);
+
+    this.activityHistory = {
+      recentEvents: mergedEvents,
+      dailyLog: mergedLog,
+    };
+
+    if (JSON.stringify(this.activityHistory) !== prevSerialized) {
+      this.saveActivityHistory();
+    }
+
+    return {
+      recentEvents: [...this.activityHistory.recentEvents],
+      dailyLog: [...this.activityHistory.dailyLog],
+    };
   }
 }

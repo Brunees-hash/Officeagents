@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -1616,11 +1618,11 @@ async function loadServerTsModule(tsRelPath, tempDir, outName) {
   return import(pathToFileURL(outFile).href);
 }
 
-test("v1.4.0: plugin.json and package.json both report version 1.4.0", () => {
+test("v1.5.0: plugin.json and package.json both report version 1.5.0", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin.json"), "utf8"));
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.4.0");
-  assert.equal(pkg.version, "1.4.0");
+  assert.equal(manifest.version, "1.5.0");
+  assert.equal(pkg.version, "1.5.0");
 });
 
 test("v1.4.0 EnvironmentService: seasonal BO/Camba dates, UTC-4 lunch hour, calendar-day explosion reset & dundie-survivor, offline weather fallback", async () => {
@@ -1943,9 +1945,9 @@ test("v1.4.0 BrainWatcher & MCP: turnTimeline, awaitingConfirmation, strict isSw
     const initRes = await srv1.rpc("initialize", {
       protocolVersion: "2025-03-26",
       capabilities: {},
-      clientInfo: { name: "v140-test", version: "1.4.0" },
+      clientInfo: { name: "v150-test", version: "1.5.0" },
     });
-    assert.equal(initRes.result.serverInfo.version, "1.4.0");
+    assert.equal(initRes.result.serverInfo.version, "1.5.0");
 
     const toolsRes = await srv1.rpc("tools/list");
     const explosionTool = toolsRes.result.tools.find((t) => t.name === "app_record_explosion");
@@ -2554,6 +2556,633 @@ test("Humanized Spanish step & tool summaries hide raw metadata envelopes and te
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("v1.5.0 zone-classifier: computeNextCronRun (UTC-4 BO), QUICK_SUMMON_TEMPLATES and default skills", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v150-zc-"));
+  try {
+    const zc = await loadServerTsModule("src/server/zone-classifier.ts", tempRoot, "zone-classifier.mjs");
+    // 11:30 UTC == 07:30 BO -> next 08:00 BO run is in 30m at 12:00 UTC
+    const nextDaily = zc.computeNextCronRun("0 8 * * *", false, new Date("2026-12-14T11:30:00.000Z"));
+    assert.ok(nextDaily.nextRunAt, "nextRunAt must be populated for daily cron");
+    assert.match(nextDaily.nextRunInLabel, /30/);
+
+    const pausedCron = zc.computeNextCronRun("0 8 * * *", true, new Date("2026-12-14T11:30:00.000Z"));
+    assert.equal(pausedCron.nextRunAt, null);
+    assert.equal(pausedCron.nextRunInLabel, "En pausa");
+
+    assert.equal(zc.QUICK_SUMMON_TEMPLATES.length, 6);
+    for (const tpl of zc.QUICK_SUMMON_TEMPLATES) {
+      assert.ok(tpl.id && tpl.label && tpl.agentType && tpl.prompt);
+    }
+
+    const creativeSkills = zc.getDefaultSkillsForAgent("desk-creativo-gen", "creativo");
+    assert.ok(creativeSkills.some((s) => /video|imagen/i.test(s.label)));
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.5.0 MCP Server & Persistence: automations create/toggle, recent-history.json, weeklyByZone, employeeOfTheMonth, workspaceLabel, stall watchdog, contextHealth & prefs", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v150-mcp-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const sidecarsDir = path.join(tempRoot, "sidecars");
+  const convId = "v150-active-conv";
+  const logsDir = path.join(brainDir, convId, ".system_generated", "logs");
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(sidecarsDir, { recursive: true });
+
+  const oldStepTs = new Date(Date.now() - 8000).toISOString();
+  fs.writeFileSync(
+    path.join(logsDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: oldStepTs,
+        content: "Cwd: /home/antigravity/workspace-fruty — Auditar facturas Odoo",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: oldStepTs,
+        tool_calls: [{ name: "browser_subagent", args: { url: "https://odoo.local" } }],
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+
+  const launchMcp = async () => {
+    const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+      env: {
+        ...process.env,
+        HOME: tempRoot,
+        BRAIN_DIR: brainDir,
+        SIDECARS_DIR: sidecarsDir,
+        AI_OFFICE_DISABLE_NET: "1",
+        AI_OFFICE_STALL_MS: "100",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const pending = new Map();
+    let buf = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (chunk) => {
+      buf += chunk;
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          pending.get(msg.id)(msg);
+          pending.delete(msg.id);
+        }
+      }
+    });
+    let nextId = 1;
+    const rpc = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+        pending.set(id, (res) => {
+          clearTimeout(t);
+          resolve(res);
+        });
+        proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      });
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "v150-mcp", version: "1.5.0" },
+    });
+    return { proc, rpc };
+  };
+
+  let srv1 = null;
+  let srv2 = null;
+  try {
+    srv1 = await launchMcp();
+    const prefRes = await srv1.rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: {
+        dataMode: "live",
+        ecoMode: false,
+        autoFollowCamera: false,
+        desktopNotifications: true,
+        ambientSound: true,
+        officePet: "cat",
+      },
+    });
+    const snap1 = prefRes.result.structuredContent;
+    assert.equal(snap1.preferences.ecoMode, false);
+    assert.equal(snap1.preferences.autoFollowCamera, false);
+    assert.equal(snap1.preferences.desktopNotifications, true);
+    assert.equal(snap1.preferences.ambientSound, true);
+    assert.equal(snap1.preferences.officePet, "cat");
+    assert.equal(snap1.pluginHealth?.version, "1.5.0");
+    assert.ok(snap1.stats?.weeklyByZone);
+
+    const activeAgent = snap1.agents.find((a) => a.conversationId === convId);
+    assert.ok(activeAgent, "Active transcript agent must appear");
+    assert.equal(activeAgent.workspaceLabel, "workspace-fruty");
+    assert.equal(activeAgent.isStalled, true);
+    assert.ok(Array.isArray(activeAgent.skills) && activeAgent.skills.length > 0);
+
+    const detailRes = await srv1.rpc("tools/call", {
+      name: "app_get_conversation_detail",
+      arguments: { agentId: activeAgent.id },
+    });
+    const detail = detailRes.result.structuredContent;
+    assert.ok(detail.contextHealth && ["green", "yellow", "orange"].includes(detail.contextHealth.level));
+    assert.ok(Array.isArray(detail.skills) && detail.skills.length > 0);
+
+    // Create & pause Annex automation
+    const createRes = await srv1.rpc("tools/call", {
+      name: "app_create_automation",
+      arguments: { name: "Resumen Diario", cron: "0 8 * * *", prompt: "Resumir correos" },
+    });
+    const createdAuto = (createRes.result.structuredContent.automations ?? []).find((a) =>
+      /Resumen Diario/i.test(a.name),
+    );
+    assert.ok(createdAuto, "Created automation should appear in snapshot.automations");
+    assert.ok(createdAuto.automationMeta?.nextRunInLabel);
+
+    const toggleRes = await srv1.rpc("tools/call", {
+      name: "app_toggle_automation",
+      arguments: { id: createdAuto.automationMeta.id, paused: true },
+    });
+    const toggledAuto = (toggleRes.result.structuredContent.automations ?? []).find(
+      (a) => a.automationMeta?.id === createdAuto.automationMeta.id,
+    );
+    assert.equal(toggledAuto.automationMeta?.paused, true);
+
+    // Finish turn so dailyLog & employeeOfTheMonth persist cleanly across restart
+    const doneTs = new Date().toISOString();
+    fs.appendFileSync(
+      path.join(logsDir, "transcript.jsonl"),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: doneTs,
+        content: "Auditoría de facturas Odoo completada.",
+      }) + "\n",
+      "utf8",
+    );
+    const snapDoneRes = await srv1.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snapDone = snapDoneRes.result.structuredContent;
+    assert.ok(snapDone.stats?.employeeOfTheMonth, "Employee of the month should be tracked after completion");
+    assert.ok(fs.existsSync(path.join(dataDir, "recent-history.json")));
+
+    srv1.proc.kill();
+    srv1 = null;
+
+    // Restart server and confirm history persists
+    srv2 = await launchMcp();
+    await srv2.rpc("tools/call", { name: "app_set_preferences", arguments: { dataMode: "live" } });
+    const snap2Res = await srv2.rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snap2 = snap2Res.result.structuredContent;
+    assert.ok((snap2.dailyLog ?? []).length > 0 || (snap2.recentEvents ?? []).length > 0);
+  } finally {
+    if (srv1) srv1.proc.kill();
+    if (srv2) srv2.proc.kill();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.5.0 live-web HTTP & SSE (/api/events, /api/automations)", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v150-sse-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const port = await new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const addr = s.address();
+      s.close((err) => (err ? reject(err) : resolve(addr.port)));
+    });
+  });
+
+  const webProc = spawn("node", [path.join(rootDir, "dist", "live-web.mjs")], {
+    env: {
+      ...process.env,
+      PORT: String(port),
+      PLUGIN_DATA: dataDir,
+      BRAIN_DIR: brainDir,
+      HOME: tempRoot,
+      AI_OFFICE_DISABLE_NET: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("live-web start timeout")), 5000);
+      webProc.stdout.setEncoding("utf8");
+      webProc.stdout.on("data", (chunk) => {
+        if (chunk.includes("Live 2D Pixel Office running")) {
+          clearTimeout(t);
+          resolve();
+        }
+      });
+    });
+
+    // Verify SSE /api/events delivers initial snapshot event
+    const sseSnapshot = await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("SSE timeout")), 5000);
+      const req = http.get(`http://127.0.0.1:${port}/api/events`, (res) => {
+        assert.equal(res.statusCode, 200);
+        assert.match(String(res.headers["content-type"]), /text\/event-stream/);
+        let buf = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          buf += chunk;
+          const m = /event: snapshot\ndata: ([^\n]+)\n/.exec(buf);
+          if (m) {
+            clearTimeout(t);
+            req.destroy();
+            resolve(JSON.parse(m[1]));
+          }
+        });
+      });
+      req.on("error", (err) => {
+        clearTimeout(t);
+        reject(err);
+      });
+    });
+    assert.equal(sseSnapshot.pluginHealth?.sseSupported, true);
+
+    // Verify POST /api/automations
+    const postRes = await fetch(`http://127.0.0.1:${port}/api/automations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Ping Core", cron: "*/15 * * * *", prompt: "Ping switch core" }),
+    });
+    assert.equal(postRes.status, 200);
+    const postSnap = await postRes.json();
+    assert.ok((postSnap.automations ?? []).some((a) => /Ping Core/i.test(a.name)));
+  } finally {
+    webProc.kill();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.5.0 /swarm workers, busy-desk overflow reinforcements, unique shared-prefix deskIds, and hook swarm_wait persistence", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v150-swarm-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const sidecarsDir = path.join(tempRoot, "sidecars");
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(sidecarsDir, { recursive: true });
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs - 1500).toISOString();
+  const oldMs = nowMs - 2 * 60 * 60 * 1000;
+  const oldIso = new Date(oldMs).toISOString();
+
+  const writeTranscript = (relFolders, lines, mtimeMs) => {
+    const logsDir = path.join(brainDir, ...relFolders, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const filePath = path.join(logsDir, "transcript.jsonl");
+    fs.writeFileSync(filePath, lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+    if (mtimeMs) {
+      const dt = new Date(mtimeMs);
+      fs.utimesSync(filePath, dt, dt);
+    }
+    return filePath;
+  };
+
+  // Nested 5-level folders (proves depth > 4) with shared 11-char prefix "conv-alpha-"
+  writeTranscript(["v1", "default", "org", "devbox", "conv-alpha-1111"], [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: nowIso,
+      content: "<USER_REQUEST>Planificar arquitectura del sistema principal</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      created_at: nowIso,
+      tool_calls: [{ name: "run_command", args: { CommandLine: "npm run typecheck" } }],
+    },
+  ]);
+
+  writeTranscript(["v1", "default", "org", "devbox", "conv-alpha-2222"], [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: nowIso,
+      content: "<USER_REQUEST>Revisar QA Odoo</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "RUNNING",
+      created_at: nowIso,
+      tool_calls: [{ name: "browser_subagent", args: { url: "https://odoo.local/web" } }],
+    },
+  ]);
+
+  // Old idle conversation bound to desk-odoo-finanzas (should NOT block active swarm worker!)
+  writeTranscript(
+    ["old-finanzas-chat"],
+    [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: oldIso,
+        content: "<USER_REQUEST>Revisar facturas y contabilidad Odoo</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: oldIso,
+        content: "Facturas revisadas y conciliadas.",
+      },
+    ],
+    oldMs,
+  );
+
+  // Active /swarm coordinator conversation launching 5 workers while Principal + Odoo QA desks are busy
+  const swarmTxPath = writeTranscript(["v1", "default", "org", "devbox", "conv-alpha-3333"], [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: nowIso,
+      content: "<USER_REQUEST>/swarm Coordinar ERP tickets, finanzas y QA general</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: nowIso,
+      tool_calls: [
+        {
+          name: "swarm",
+          args: {
+            action: "add",
+            name: "erp-finanzas",
+            brief: "Auditar reportes y facturas de Odoo",
+          },
+        },
+        {
+          name: "swarm",
+          args: {
+            action: "add",
+            name: "odoo-tickets",
+            tasks: ["Validar tickets Odoo", "Sincronizar issues ERP"],
+            brief: "Automatización soporte Odoo",
+          },
+        },
+        {
+          name: "swarm",
+          args: {
+            action: "add",
+            name: "coordinador-qa",
+            n: 2,
+            brief: "Verificar entregables generales",
+          },
+        },
+      ],
+    },
+    {
+      step_index: 2,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: nowIso,
+      tool_calls: [{ name: "swarm_wait", args: { since: 0 } }],
+    },
+  ]);
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: {
+      ...process.env,
+      HOME: tempRoot,
+      BRAIN_DIR: brainDir,
+      SIDECARS_DIR: sidecarsDir,
+      AI_OFFICE_DISABLE_NET: "1",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(t);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  const runHook = (payload) =>
+    new Promise((resolve, reject) => {
+      const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
+        env: { ...process.env, HOME: tempRoot },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      hp.stdout.on("data", (d) => (out += d.toString()));
+      hp.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`hook exit ${code}`))));
+      hp.stdin.write(JSON.stringify(payload));
+      hp.stdin.end();
+    });
+
+  try {
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "v150-swarm-test", version: "1.5.0" },
+    });
+    const prefRes = await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: { dataMode: "live" },
+    });
+    const snap1 = prefRes.result.structuredContent;
+
+    // 1. All deskIds across the office must be strictly unique
+    const deskIds = snap1.agents.map((a) => a.deskId);
+    assert.equal(new Set(deskIds).size, deskIds.length, `Duplicate deskIds found: ${deskIds.join(", ")}`);
+
+    // 2. Permanent desk-odoo-finanzas woke up from idle to run erp-finanzas!
+    const finanzasDesk = snap1.agents.find((a) => a.deskId === "desk-odoo-finanzas");
+    assert.ok(finanzasDesk, "desk-odoo-finanzas must exist");
+    assert.equal(finanzasDesk.status, "working");
+    assert.match(finanzasDesk.name, /erp-finanzas/i);
+    assert.equal(finanzasDesk.isSwarm, true);
+
+    // 3. Busy Odoo QA + Principal desks forced dynamic Swarm/clone spawning without overwriting
+    const workingNames = snap1.agents.filter((a) => a.status === "working").map((a) => a.name);
+    assert.ok(workingNames.some((n) => /odoo-tickets-1/i.test(n)), `Missing odoo-tickets-1 in: ${workingNames.join(", ")}`);
+    assert.ok(workingNames.some((n) => /odoo-tickets-2/i.test(n)), `Missing odoo-tickets-2 in: ${workingNames.join(", ")}`);
+    assert.ok(workingNames.some((n) => /coordinador-qa-1/i.test(n)), `Missing coordinador-qa-1 in: ${workingNames.join(", ")}`);
+    assert.ok(workingNames.some((n) => /coordinador-qa-2/i.test(n)), `Missing coordinador-qa-2 in: ${workingNames.join(", ")}`);
+    // 2 permanent (Antigravity, Browser QA) + Antigravity #2 + 5 swarm workers = 8 working agents
+    assert.ok(snap1.counts.working >= 8, `Expected >= 8 working agents, got ${snap1.counts.working}: ${workingNames.join(", ")}`);
+
+    // 4. Killing coordinador-qa-1 settles coordinador-qa-1 while others keep working during swarm_wait
+    fs.appendFileSync(
+      swarmTxPath,
+      JSON.stringify({
+        step_index: 3,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: new Date().toISOString(),
+        tool_calls: [
+          { name: "swarm", args: { action: "kill", name: "coordinador-qa-1" } },
+          { name: "swarm_wait", args: { since: 1 } },
+        ],
+      }) + "\n",
+      "utf8",
+    );
+    const snap2Res = await rpc("tools/call", { name: "app_get_office_snapshot", arguments: {} });
+    const snap2 = snap2Res.result.structuredContent;
+    const workingNamesAfterKill = snap2.agents.filter((a) => a.status === "working").map((a) => a.name);
+    assert.ok(!workingNamesAfterKill.some((n) => /coordinador-qa-1/i.test(n)), "coordinador-qa-1 should settle after kill");
+    assert.ok(workingNamesAfterKill.some((n) => /coordinador-qa-2/i.test(n)), "coordinador-qa-2 must remain working");
+    assert.ok(workingNamesAfterKill.some((n) => /odoo-tickets-1/i.test(n)), "odoo-tickets-1 must remain working");
+
+    // 5. Telemetry hook: parallel invoke_subagent (same TypeName & Role) + swarm n=2 + swarm_wait -> Stop -> PreInvocation
+    const hookConvId = "hook-swarm-parallel-1";
+    const hookLogs = path.join(brainDir, hookConvId, ".system_generated", "logs");
+    fs.mkdirSync(hookLogs, { recursive: true });
+    const hookTxPath = path.join(hookLogs, "transcript.jsonl");
+    fs.writeFileSync(
+      hookTxPath,
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          content: "<USER_REQUEST>/swarm Ejecutar en paralelo</USER_REQUEST>",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          tool_calls: [{ name: "swarm_wait", args: { since: 0 } }],
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    await runHook({
+      hookEventName: "PreInvocation",
+      conversationId: hookConvId,
+      transcriptPath: hookTxPath,
+      lastUserInput: "/swarm Ejecutar en paralelo",
+    });
+    await runHook({
+      hookEventName: "PreToolUse",
+      conversationId: hookConvId,
+      transcriptPath: hookTxPath,
+      stepIdx: 1,
+      toolCall: {
+        name: "swarm",
+        args: { action: "add", name: "helper", n: 2, brief: "Ayudar en paralelo" },
+      },
+    });
+    await runHook({
+      hookEventName: "PreToolUse",
+      conversationId: hookConvId,
+      transcriptPath: hookTxPath,
+      stepIdx: 1,
+      toolCall: {
+        name: "invoke_subagent",
+        args: {
+          Subagents: [
+            { TypeName: "research", Role: "Analista", Prompt: "Tarea A" },
+            { TypeName: "research", Role: "Analista", Prompt: "Tarea B" },
+          ],
+        },
+      },
+    });
+    await runHook({
+      hookEventName: "PreToolUse",
+      conversationId: hookConvId,
+      transcriptPath: hookTxPath,
+      stepIdx: 2,
+      toolCall: { name: "swarm_wait", args: { since: 0 } },
+    });
+    await runHook({
+      hookEventName: "Stop",
+      conversationId: hookConvId,
+      transcriptPath: hookTxPath,
+      terminationReason: "END_TURN",
+    });
+    await runHook({
+      hookEventName: "PreInvocation",
+      conversationId: hookConvId,
+      transcriptPath: hookTxPath,
+    });
+
+    const store = JSON.parse(
+      fs.readFileSync(path.join(tempRoot, ".gemini", "ai-office-telemetry", "live-sessions.json"), "utf8"),
+    );
+    const hookSession = store.sessions[hookConvId];
+    assert.ok(hookSession, "Hook session must exist");
+    assert.equal(hookSession.status, "working");
+    assert.equal(hookSession.isSwarm, true);
+    assert.equal(
+      hookSession.spawnedSubagents.length,
+      4,
+      `Expected all 4 subagents/swarm workers preserved, got: ${JSON.stringify(hookSession.spawnedSubagents)}`,
+    );
+  } finally {
+    proc.kill();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 
