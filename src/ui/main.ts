@@ -17,6 +17,7 @@ import type {
   ZoneId,
 } from "../server/types.js";
 import { buildDemoConversationDetail, buildDemoSnapshot } from "../server/demo-simulator.js";
+import { ZONE_METADATA } from "../server/zone-classifier.js";
 import { PixelOfficeSimulation } from "./office-sim.js";
 import type { ClickablePropId } from "./pixel-map.js";
 import { getAgentPixelPortraitUrl } from "./pixel-sprites.js";
@@ -608,6 +609,7 @@ async function updatePreferences(patch: Partial<OfficePreferences>): Promise<voi
   if (state.snapshot) {
     state.snapshot.preferences = { ...state.snapshot.preferences, ...patch };
   }
+  renderChrome(true);
 
   if (state.connectedToHost) {
     try {
@@ -760,8 +762,18 @@ async function attachAgentToPrompt(agentId: string): Promise<void> {
   );
 }
 
+function miniStatusLabel(agent: OfficeAgent): string {
+  if (agent.awaitingConfirmation && agent.status !== "canceled" && agent.status !== "error") {
+    return "👀 Confirmar";
+  }
+  if (agent.status === "working") return "⚡ Activo";
+  if (agent.status === "canceled") return "💥 Cancelado";
+  if (agent.status === "error") return "⚠ Alerta";
+  return "☕ Pausa";
+}
+
 function renderMiniWidget(snapshot: OfficeSnapshot): string {
-  const { counts, agents, dataMode } = snapshot;
+  const { counts, agents, dataMode, recentEvents } = snapshot;
   const highlighted = [
     ...agents.filter((a) => a.status === "error"),
     ...agents.filter((a) => a.status === "canceled"),
@@ -775,8 +787,8 @@ function renderMiniWidget(snapshot: OfficeSnapshot): string {
         <div class="brand-group">
           <div class="brand-mark">DM</div>
           <div>
-            <div class="brand-title">Antigravity AI Office</div>
-            <div class="brand-sub">${dataMode === "demo" ? "Dunder Mifflin Pixel Sim" : "En vivo · transcript.jsonl"}</div>
+            <div class="brand-title">AI Office · Modo Compacto</div>
+            <div class="brand-sub">${dataMode === "demo" ? "Simulador" : "En vivo"} · Mapa 2D en pausa (0% GPU)</div>
           </div>
         </div>
 
@@ -800,19 +812,53 @@ function renderMiniWidget(snapshot: OfficeSnapshot): string {
         </div>
       </div>
 
-      <div class="mini-agents">
+      <div class="mini-helper-note">
+        💡 Barra compacta para programar en panel angosto sin gastar GPU: mira qué está haciendo cada agente o haz clic en cualquiera para ver el detalle.
+      </div>
+
+      <div class="mini-agents-vertical">
         ${highlighted
           .map((a) => {
             const avatarUrl = getAgentPixelPortraitUrl(a.deskId, a.characterStyle);
+            const zoneMeta = ZONE_METADATA[a.zone];
             return `
-            <button class="mini-agent-pill ${a.status}" data-action="inspect-from-mini" data-agent-id="${escapeHtml(a.id)}">
-              <img src="${avatarUrl}" alt="" class="pixel-portrait" style="width:20px;height:22px;" />
-              <strong>${escapeHtml(a.name)}</strong>
-              <span style="color:var(--ao-muted);">${escapeHtml(a.currentAction.slice(0, 26))}${a.currentAction.length > 26 ? "…" : ""}</span>
+            <button class="mini-agent-row ${a.status}" data-action="inspect-from-mini" data-agent-id="${escapeHtml(a.id)}">
+              <img src="${avatarUrl}" alt="" class="pixel-portrait" style="width:24px;height:26px;" />
+              <div class="mini-agent-main">
+                <div class="mini-agent-head">
+                  <span class="mini-agent-name">${escapeHtml(a.name)}</span>
+                  <span class="mini-zone-tag">
+                    <span class="zone-dot" style="background:${zoneMeta.accent};"></span>
+                    ${escapeHtml(zoneMeta.name)}
+                  </span>
+                </div>
+                <div class="mini-agent-action">${escapeHtml(a.currentAction)}</div>
+              </div>
+              <span class="stat-chip ${a.status}" style="padding:2px 7px; font-size:10.5px; flex-shrink:0;">
+                ${miniStatusLabel(a)}
+              </span>
             </button>`;
           })
           .join("")}
       </div>
+
+      ${
+        recentEvents.length > 0
+          ? `<div class="mini-events">
+               <div class="section-label" style="margin-bottom:2px;">Actividad reciente</div>
+               ${recentEvents
+                 .slice(0, 3)
+                 .map(
+                   (ev) => `
+                   <div class="mini-event-line">
+                     <strong>${escapeHtml(ev.agentName)}:</strong>
+                     <span>${escapeHtml(ev.message)}</span>
+                   </div>`,
+                 )
+                 .join("")}
+             </div>`
+          : ""
+      }
     </section>
   `;
 }
@@ -1096,7 +1142,7 @@ function renderChrome(forceTopRender = true): void {
           <button class="btn" data-action="toggle-settings" title="Carpetas transcript.jsonl, clima y épocas">
             ⚙ Carpetas
           </button>
-          <button class="btn" data-action="set-view" data-view="mini">
+          <button class="btn" data-action="set-view" data-view="mini" title="Cambiar a barra compacta (pausa el mapa 2D para ahorrar GPU y espacio al programar)">
             Mini-Widget ⤡
           </button>
         </div>
@@ -1468,14 +1514,19 @@ root.addEventListener("click", (event) => {
   }
   if (action === "inspect-from-mini") {
     const id = actionEl.dataset.agentId;
-    void updatePreferences({ viewMode: "expanded" }).then(() => {
-      if (id) void openInspector(id);
-    });
+    if (id) void openInspector(id);
     return;
   }
   if (action === "set-view") {
     const view = actionEl.dataset.view as "mini" | "expanded" | undefined;
-    if (view) void updatePreferences({ viewMode: view });
+    if (view) {
+      showToast(
+        view === "mini"
+          ? "📌 Modo Compacto: mapa 2D en pausa (0% GPU) para programar con panel angosto"
+          : "🏢 Oficina 2D completa activada",
+      );
+      void updatePreferences({ viewMode: view });
+    }
     return;
   }
   if (action === "toggle-data-mode") {

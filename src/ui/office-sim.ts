@@ -238,14 +238,14 @@ const LOUNGE_OVERFLOW_POOL: GridPoint[] = [
 ];
 
 const DECORATOR_SPOTS: GridPoint[] = [
-  OFFICE_POIS.receptionFront,
-  { tx: 3, ty: 3, facing: "up" },
-  { tx: 12, ty: 3, facing: "up" },
-  OFFICE_POIS.confHead,
-  { tx: 2, ty: 11, facing: "left" },
-  { tx: 24, ty: 11, facing: "right" },
-  { tx: 14, ty: 22, facing: "left" },
-  { tx: 23, ty: 22, facing: "right" },
+  { tx: 3, ty: 16, facing: "up" },
+  { tx: 4, ty: 10, facing: "up" },
+  { tx: 11, ty: 10, facing: "up" },
+  { tx: 17, ty: 4, facing: "down" },
+  { tx: 29, ty: 10, facing: "up" },
+  { tx: 32, ty: 4, facing: "up" },
+  { tx: 6, ty: 15, facing: "up" },
+  { tx: 5, ty: 19, facing: "up" },
 ];
 
 // Hysteresis window (seconds) before a finished agent gets up to grab coffee
@@ -912,22 +912,34 @@ export class PixelOfficeSimulation {
       } else if (agent.status === "working") {
         actor.idleConfirmTimer = 0;
         if (agent.currentAction !== prevAction) {
-          this.setReaction(actor, agent.turnState === "thinking" ? "💭 Analizando..." : `⚡ ${agent.activeTool || "Ejecutando"}`, 2.4);
+          this.setReaction(actor, agent.turnState === "thinking" ? "💭 Analizando..." : `⚡ ${agent.currentAction}`, 2.4);
         }
       } else if (agent.status === "idle" && prevStatus === "working") {
         const workedMs = actor.workingStartedAtMs ? Date.now() - actor.workingStartedAtMs : 0;
         const isSwarmCompletion = Boolean(agent.isSwarm || actor.wasSwarmTurn);
+        const wasCanceledSettle = /cancelad/i.test(agent.currentAction);
+        const wasUnansweredSettle =
+          !wasCanceledSettle && (/sin respuesta/i.test(agent.currentAction) || agent.turnDeliveredFinalReply === false);
         actor.workingStartedAtMs = null;
         actor.wasSwarmTurn = false;
 
-        if (agent.zone === "odoo") {
-          this.odooFolders = (this.odooFolders % 4) + 1;
-          this.odooStampTimer = 4.0;
-        } else if (agent.zone === "creativo") {
-          this.creativeArtworkIndex = (this.creativeArtworkIndex + 1) % 4;
+        if (!wasCanceledSettle && !wasUnansweredSettle) {
+          if (agent.zone === "odoo") {
+            this.odooFolders = (this.odooFolders % 4) + 1;
+            this.odooStampTimer = 4.0;
+          } else if (agent.zone === "creativo") {
+            this.creativeArtworkIndex = (this.creativeArtworkIndex + 1) % 4;
+          }
         }
 
-        if (isSwarmCompletion) {
+        if (wasCanceledSettle) {
+          actor.idleConfirmTimer = 0;
+          this.setReaction(actor, "💥 Turno cancelado · en pausa", 3.0);
+          this.startCoffeeRun(actor);
+        } else if (wasUnansweredSettle) {
+          actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
+          this.setReaction(actor, "⏸ Sin respuesta · en pausa", 2.8);
+        } else if (isSwarmCompletion) {
           this.triggerSwarmCelebration(actor);
           actor.idleConfirmTimer = IDLE_COFFEE_HYSTERESIS_SEC;
         } else {
@@ -1021,22 +1033,42 @@ export class PixelOfficeSimulation {
 
   private pickDecoratorMessage(stepHint: number): string {
     if (this.seasonalEventId === "navidad") {
-      const msgs = ["🎄 ¡Más luces aquí!", "📦 Acomodando la ofi...", "✨ ¡Colgando guirnaldas!"];
+      const msgs = ["🎄 ¡Más luces aquí!", "🎁 Acomodando regalos...", "✨ ¡Colgando guirnaldas!"];
       return msgs[stepHint % msgs.length];
     }
     if (this.seasonalEventId === "santa_cruz_24sep") {
       const msgs = [
         "🌺 ¡Alistando tajibo pa' Santa Cruz!",
         "🎋 Colgando cintas cambas",
-        "📦 Acomodando la ofi...",
+        "🤠 Acomodando sombrero 'e saó",
       ];
       return msgs[stepHint % msgs.length];
     }
+    if (this.seasonalEventId === "patria_bo_6ago") {
+      const msgs = ["🇧🇴 ¡Colgando tricolor!", "🚩 Ajustando la bandera", "🎈 Inflando globos patrios"];
+      return msgs[stepHint % msgs.length];
+    }
+    if (this.seasonalEventId === "halloween") {
+      const msgs = ["🎃 ¡Encendiendo calabazas!", "🕸️ Poniendo telarañas", "🦇 Colgando adornos"];
+      return msgs[stepHint % msgs.length];
+    }
+    if (this.seasonalEventId === "carnaval_bo") {
+      const msgs = ["🎭 ¡Llenando de color!", "🎈 Inflando globos", "✨ Colgando serpentinas"];
+      return msgs[stepHint % msgs.length];
+    }
+    if (this.seasonalEventId === "ano_nuevo_andino") {
+      const msgs = ["☀️ ¡Alistando Inti Raymi!", "🟩 Colgando la Wiphala", "🔥 Preparando mesa ceremonial"];
+      return msgs[stepHint % msgs.length];
+    }
+    if (this.seasonalEventId === "ano_nuevo") {
+      const msgs = ["🎆 ¡Colgando luces doradas!", "🎈 Acomodando globos", "🥂 Listando brindis"];
+      return msgs[stepHint % msgs.length];
+    }
     const msgs = [
-      "🌺 ¡Alistando tajibo pa' Santa Cruz!",
-      "🎋 Colgando cintas cambas",
-      "🎄 ¡Más luces aquí!",
-      "📦 Acomodando la ofi...",
+      "🛠️ ¡Decorando la ofi!",
+      "🎋 Colgando banderines",
+      "✨ ¡Más luces aquí!",
+      "📦 Acomodando adornos...",
     ];
     return msgs[stepHint % msgs.length];
   }
@@ -2062,7 +2094,7 @@ export class PixelOfficeSimulation {
         } else if (dist > 0.5) {
           npc.facing = dy < 0 ? "up" : "down";
         }
-        const step = 46 * dt;
+        const step = 62 * dt;
         if (dist <= step) {
           npc.x = targetPx.x;
           npc.y = targetPx.y;
@@ -2076,9 +2108,9 @@ export class PixelOfficeSimulation {
             }
             const spot = DECORATOR_SPOTS[npc.targetIdx % DECORATOR_SPOTS.length];
             npc.facing = spot.facing ?? "down";
-            npc.routineTimer = 2.8 + Math.random() * 2.2;
+            npc.routineTimer = 3.2 + Math.random() * 1.8;
             npc.reaction = this.pickDecoratorMessage(npc.targetIdx + npc.id);
-            npc.reactionTimer = 3.2;
+            npc.reactionTimer = 3.6;
           }
         } else {
           npc.x += (dx / dist) * step;
@@ -2089,9 +2121,31 @@ export class PixelOfficeSimulation {
           this.decoratorNpcs.splice(i, 1);
           continue;
         }
+        // Emit lively festive work sparkles above their hands while actively hanging/fixing decor!
+        if (Math.random() < dt * 6) {
+          const sparkPalette =
+            this.seasonalEventId === "santa_cruz_24sep"
+              ? ["#16a34a", "#ffffff", "#ec4899"]
+              : this.seasonalEventId === "patria_bo_6ago"
+                ? ["#dc2626", "#facc15", "#16a34a"]
+                : this.seasonalEventId === "halloween"
+                  ? ["#f97316", "#a855f7", "#fef08a"]
+                  : ["#facc15", "#ef4444", "#38bdf8", "#4ade80"];
+          this.pushParticle({
+            x: npc.x + (Math.random() - 0.5) * 14,
+            y: npc.y - 21 + (Math.random() - 0.5) * 4,
+            vx: (Math.random() - 0.5) * 20,
+            vy: -14 - Math.random() * 12,
+            gravity: 34,
+            life: 0.4 + Math.random() * 0.35,
+            maxLife: 0.75,
+            color: sparkPalette[Math.floor(Math.random() * sparkPalette.length)],
+            size: 2,
+          });
+        }
         npc.routineTimer -= dt;
         if (npc.routineTimer <= 0) {
-          npc.targetIdx = (npc.targetIdx + 1) % DECORATOR_SPOTS.length;
+          npc.targetIdx = (npc.targetIdx + 2 + npc.id) % DECORATOR_SPOTS.length;
           npc.reaction = this.pickDecoratorMessage(npc.targetIdx + npc.id);
           npc.reactionTimer = 3.2;
           this.navigatePointEntity(npc, DECORATOR_SPOTS[npc.targetIdx]);
@@ -2204,7 +2258,9 @@ export class PixelOfficeSimulation {
           actor.idleConfirmTimer -= dt;
           if (actor.idleConfirmTimer <= 0) {
             actor.idleConfirmTimer = 0;
-            this.setReaction(actor, "✅ ¡Consulta lista! Voy por café", 3.4);
+            const settledWithoutReply =
+              /cancelad|sin respuesta/i.test(actor.agent.currentAction) || actor.agent.turnDeliveredFinalReply === false;
+            this.setReaction(actor, settledWithoutReply ? "☕ Volviendo a pausa" : "✅ ¡Consulta lista! Voy por café", 3.4);
             this.startCoffeeRun(actor);
           }
         }
@@ -2717,15 +2773,16 @@ export class PixelOfficeSimulation {
     for (const item of renderables) {
       if (item.kind === "decorator") {
         const npc = item.npc;
+        const isMoving = npc.path.length > 0;
         drawPixelCharacter({
           ctx,
           x: npc.x,
           y: npc.y,
           facing: npc.facing,
-          pose: npc.path.length > 0 ? "walk" : "idle",
+          pose: isMoving ? "walk" : "interact",
           animTime: this.elapsedSec,
           appearance: npc.appearance,
-          heldItem: "box",
+          heldItem: isMoving ? "box" : (npc.targetIdx + npc.id) % 2 === 0 ? "garland" : "wrench",
           selected: false,
           dimmed: false,
         });
@@ -2970,19 +3027,22 @@ export class PixelOfficeSimulation {
     }
 
     for (const npc of this.decoratorNpcs) {
-      if (!npc.reaction) continue;
       drawPixelReactionAndTag({
         ctx,
         x: npc.x,
         y: npc.y,
         name: npc.id === 0 ? "Decorador" : "Ayudante",
         reaction: npc.reaction,
-        statusTag: null,
+        statusTag: npc.exiting
+          ? "Saliendo · ¡Ofi lista!"
+          : npc.path.length > 0
+            ? "Llevando adornos"
+            : "Colocando decoración",
         isError: false,
-        isWorking: false,
+        isWorking: true,
         selected: false,
         animTime: this.elapsedSec,
-        hideIdleStatusTag: true,
+        hideIdleStatusTag: false,
       });
     }
 

@@ -56,12 +56,12 @@ function renderTurnTimeline(phases: TurnPhaseItem[] | undefined, totalTurnDurati
   return `
     <div class="inspector-section">
       <div class="timeline-header">
-        <div class="section-label">⏱ Línea de Tiempo del Turno</div>
+        <div class="section-label">⏱ Progreso de la consulta actual</div>
         ${totalMs > 0 ? `<span class="timeline-total">Total ${formatDurationMs(totalMs)}</span>` : ""}
       </div>
       ${
         items.length === 0
-          ? `<div class="info-box" style="color:var(--ao-muted);">Sin fases registradas en el turno actual.</div>`
+          ? `<div class="info-box" style="color:var(--ao-muted);">Sin movimientos registrados aún en esta consulta.</div>`
           : `<div class="timeline-list">
               ${items
                 .map((item) => {
@@ -71,6 +71,14 @@ function renderTurnTimeline(phases: TurnPhaseItem[] | undefined, totalTurnDurati
                     totalMs > 0 && dur > 0
                       ? Math.min(100, Math.max(4, Math.round((dur / totalMs) * 100)))
                       : 0;
+                  const durText =
+                    dur > 0
+                      ? formatDurationMs(dur)
+                      : kind === "canceled"
+                        ? "Cancelado"
+                        : kind === "error"
+                          ? "Con alerta"
+                          : "< 1s";
                   return `
                   <div class="timeline-row">
                     <div class="timeline-row-top">
@@ -78,7 +86,7 @@ function renderTurnTimeline(phases: TurnPhaseItem[] | undefined, totalTurnDurati
                         <span class="timeline-dot kind-${kind}" aria-hidden="true"></span>
                         <span class="timeline-label">${escapeHtml(item.label)}</span>
                       </span>
-                      <span class="timeline-duration">${formatDurationMs(dur)}</span>
+                      <span class="timeline-duration">${durText}</span>
                     </div>
                     <div class="timeline-bar-track" aria-hidden="true">
                       <div class="timeline-bar-fill kind-${kind}" style="width:${pct}%;"></div>
@@ -106,6 +114,53 @@ function statusLabel(agent: OfficeAgent): string {
   return "En espera / Café";
 }
 
+function describePlainNow(agent: OfficeAgent): string {
+  if (agent.status === "canceled") {
+    return "Cancelaste la última solicitud antes de terminar; su estación mostró el aviso de cancelación y volvió a esperar nuevas órdenes.";
+  }
+  if (agent.status === "error") {
+    return agent.errorMessage
+      ? `Se detuvo porque encontró este problema: ${agent.errorMessage}`
+      : "Se detuvo por un problema que necesita tu revisión.";
+  }
+  if (agent.awaitingConfirmation) {
+    return "Ya preparó una propuesta o pregunta y está esperando tu confirmación en el chat para seguir.";
+  }
+  if (agent.status === "working") {
+    return agent.currentAction || "Está atendiendo tu consulta paso a paso.";
+  }
+  if (agent.automationMeta) {
+    return agent.automationMeta.paused
+      ? "Esta tarea automática está en pausa por ahora."
+      : `Está lista y esperando su próximo horario (${agent.automationMeta.scheduleLabel}).`;
+  }
+  return "Ya terminó su última tarea y está en pausa tomando café hasta que le des una nueva orden.";
+}
+
+function friendlyStepType(type: string): string {
+  switch (type.toUpperCase()) {
+    case "USER_INPUT":
+      return "👤 Tu mensaje";
+    case "PLANNER_RESPONSE":
+      return "🤖 Respuesta del agente";
+    case "SYSTEM_MESSAGE":
+      return "🤝 Aviso del equipo";
+    case "ERROR_MESSAGE":
+      return "⚠️ Alerta";
+    case "GENERIC":
+    default:
+      return "⚙️ Revisión realizada";
+  }
+}
+
+function friendlyStepStatus(status: string): string {
+  const s = status.toUpperCase();
+  if (s === "RUNNING") return "En curso";
+  if (s === "ERROR" || s === "FAILED") return "Con alerta";
+  if (s === "CANCELLED" || s === "CANCELED" || s === "ABORTED" || s === "INTERRUPTED") return "Cancelado";
+  return "Listo";
+}
+
 export function renderInspectorDrawer(options: {
   detail: ConversationDetail | null;
   loading: boolean;
@@ -120,7 +175,7 @@ export function renderInspectorDrawer(options: {
           <div class="inspector-header">
             <div>
               <div class="brand-title">Cargando expediente…</div>
-              <div class="brand-sub">Leyendo transcript.jsonl</div>
+              <div class="brand-sub">Leyendo actividad del agente</div>
             </div>
             <button class="btn" data-action="close-inspector">Cerrar</button>
           </div>
@@ -151,10 +206,7 @@ export function renderInspectorDrawer(options: {
             ${statusLabel(agent)}
           </span>
           <span class="stat-chip" style="background: var(--ao-surface-alt); color: var(--ao-muted);">
-            ${escapeHtml(agent.sourceApp)}
-          </span>
-          <span class="stat-chip" style="background: var(--ao-surface-alt); color: var(--ao-muted);">
-            ${agent.stepsCount} pasos
+            ${agent.stepsCount} acciones
           </span>
           ${
             agent.awaitingConfirmation
@@ -166,6 +218,18 @@ export function renderInspectorDrawer(options: {
               ? `<span class="stat-chip swarm-badge">🔥 Swarm Activo</span>`
               : ""
           }
+        </div>
+
+        <div class="inspector-section">
+          <div class="section-label">🎯 Qué está haciendo ahora</div>
+          <div class="info-box">
+            <div style="font-weight:700; margin-bottom:4px;">${escapeHtml(describePlainNow(agent))}</div>
+            ${
+              agent.conversationTitle
+                ? `<div style="color: var(--ao-muted); font-size:12px;">Pedido actual: ${escapeHtml(agent.conversationTitle)}</div>`
+                : ""
+            }
+          </div>
         </div>
 
         ${
@@ -189,7 +253,7 @@ export function renderInspectorDrawer(options: {
                      </span>
                    </div>
                    <div class="brand-sub">
-                     Estación temática: <code>${escapeHtml(agent.automationMeta.propType)}</code> · Cron: <code>${escapeHtml(agent.automationMeta.cron)}</code>
+                     Estación: ${escapeHtml(agent.automationMeta.propType)} · Horario: <code>${escapeHtml(agent.automationMeta.scheduleLabel)}</code>
                    </div>
                  </div>
                </div>`
@@ -197,14 +261,14 @@ export function renderInspectorDrawer(options: {
         }
 
         <div class="inspector-section">
-          <div class="section-label">Conversación & Resumen</div>
+          <div class="section-label">Resumen de la conversación</div>
           <div class="info-box">
             <div style="font-weight:700; margin-bottom:4px;">${escapeHtml(agent.conversationTitle)}</div>
             <div style="color: var(--ao-muted);">${escapeHtml(agent.summary)}</div>
             ${
-              agent.activeTool
-                ? `<div style="margin-top:6px; font-family:var(--ao-mono); font-size:11px;">
-                     Herramienta actual: <strong>${escapeHtml(agent.activeTool)}</strong>
+              agent.status === "working"
+                ? `<div style="margin-top:6px; font-size:12px;">
+                     <strong>Tarea en curso:</strong> ${escapeHtml(agent.currentAction)}
                    </div>`
                 : ""
             }
@@ -234,15 +298,15 @@ export function renderInspectorDrawer(options: {
                        <div class="step-row">
                          <div class="step-meta">
                            <strong>${escapeHtml(sub.role)}</strong>
-                           <span>${escapeHtml(sub.typeName)} · ${escapeHtml(ZONE_METADATA[sub.zone].name)}</span>
+                           <span>${escapeHtml(ZONE_METADATA[sub.zone].name)}</span>
                          </div>
-                         <div style="color: var(--ao-muted);">${escapeHtml(sub.promptSnippet || "Subagente delegado")}</div>
+                         <div style="color: var(--ao-muted);">${escapeHtml(sub.promptSnippet || "Apoyando en esta tarea")}</div>
                        </div>`,
                      )
                      .join("")}
                    ${
                      definedSubagents.length > 0
-                       ? `<div class="brand-sub">Definidos con define_subagent: <code>${escapeHtml(definedSubagents.join(", "))}</code></div>`
+                       ? `<div class="brand-sub">Equipo disponible en la oficina: ${escapeHtml(definedSubagents.join(", "))}</div>`
                        : ""
                    }
                  </div>
@@ -251,11 +315,11 @@ export function renderInspectorDrawer(options: {
         }
 
         <div class="inspector-section">
-          <div class="section-label">Últimos pasos en transcript.jsonl</div>
+          <div class="section-label">📝 Actividad reciente (paso a paso)</div>
           <div class="step-list">
             ${
               steps.length === 0
-                ? `<div class="info-box" style="color:var(--ao-muted);">Sin pasos registrados todavía en este escritorio.</div>`
+                ? `<div class="info-box" style="color:var(--ao-muted);">Sin movimientos registrados todavía en este escritorio.</div>`
                 : steps
                     .slice(-8)
                     .reverse()
@@ -263,8 +327,8 @@ export function renderInspectorDrawer(options: {
                       (step) => `
                       <div class="step-row ${step.isError ? "error" : ""}">
                         <div class="step-meta">
-                          <span>#${step.stepIndex} · ${escapeHtml(step.type)}</span>
-                          <span>${escapeHtml(step.status)} · ${formatTime(step.createdAt)}</span>
+                          <span>#${step.stepIndex} · ${escapeHtml(friendlyStepType(step.type))}</span>
+                          <span>${escapeHtml(friendlyStepStatus(step.status))} · ${formatTime(step.createdAt)}</span>
                         </div>
                         <div>${escapeHtml(step.summary)}</div>
                       </div>`,
@@ -276,10 +340,10 @@ export function renderInspectorDrawer(options: {
 
         ${
           transcriptPath
-            ? `<div class="inspector-section">
-                 <div class="section-label">Archivo vigilado</div>
-                 <div class="path-badge">${escapeHtml(transcriptPath)}</div>
-               </div>`
+            ? `<details style="margin-top:4px;">
+                 <summary class="section-label" style="cursor:pointer;">Detalles técnicos (ruta de registro)</summary>
+                 <div class="path-badge" style="margin-top:6px;">${escapeHtml(transcriptPath)}</div>
+               </details>`
             : ""
         }
       </aside>

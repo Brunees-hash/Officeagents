@@ -18,8 +18,11 @@ import type {
   ZoneId,
 } from "./types.js";
 import {
+  buildHumanIdleAction,
+  buildHumanThinkingAction,
   classifyAgentZone,
   classifyAutomationProp,
+  cleanMarkdownForHumans,
   DEFAULT_OFFICE_ROSTER,
   formatCronSchedule,
   formatToolActionSpanish,
@@ -136,8 +139,8 @@ interface CacheEntry {
 
 // Keep agents visibly working during long LLM reasoning / tool execution turns (up to 3 minutes)
 const ACTIVE_RECENCY_MS = 180_000;
-const BARE_USER_INPUT_RECENCY_MS = 40_000;
-const HOOK_WORKING_STALE_MS = 45_000;
+const BARE_USER_INPUT_RECENCY_MS = 90_000;
+const HOOK_WORKING_STALE_MS = 180_000;
 const HOOK_CACHE_FALLBACK_TTL_MS = 10_000;
 const BETWEEN_STEPS_STALL_MS = 2_200;
 const SUBAGENT_TEMP_TTL_MS = 240_000;
@@ -247,17 +250,17 @@ export function buildTurnTimeline(
       /user[_\s-]*cancell?ed(?:\s+agent\s+execution)?/i.test(step.summary);
 
     let kind: TurnPhaseItem["kind"] = "thinking";
-    let label = "💭 Pensando";
+    let label = "💭 Analizando solución";
 
     if (
       upperType === "USER_INPUT" ||
       (step.source.toUpperCase() === "USER_EXPLICIT" && upperType === "GENERIC" && !isCancel)
     ) {
       kind = "thinking";
-      label = "📩 Consulta recibida";
+      label = "📩 Recibió tu mensaje";
     } else if (isCancel) {
       kind = "canceled";
-      label = "💥 Cancelado";
+      label = "💥 Solicitud cancelada";
     } else if (
       step.isError ||
       upperType === "ERROR_MESSAGE" ||
@@ -265,28 +268,31 @@ export function buildTurnTimeline(
       upperStatus === "FAILED"
     ) {
       kind = "error";
-      label = step.toolNames.length > 0 ? `❌ Error (${step.toolNames[0]})` : "❌ Error";
+      label =
+        step.toolNames.length > 0
+          ? `❌ Problema (${truncateText(formatToolActionSpanish(step.toolNames[0]), 28)})`
+          : "❌ Problema detectado";
     } else if (step.toolNames.includes("invoke_subagent")) {
       kind = "subagent";
-      label = "🤝 Subagentes";
+      label = "🤝 Coordinando con equipo";
     } else if (step.toolNames.length > 0) {
       kind = "tool";
-      label = `🔧 ${step.toolNames[0]}`;
+      label = `🔧 ${truncateText(formatToolActionSpanish(step.toolNames[0]), 36)}`;
     } else if (upperType === "PLANNER_RESPONSE") {
       const isFinalReply = i === steps.length - 1 && upperStatus === "DONE";
       if (isFinalReply) {
         kind = "reply";
-        label = "✅ Respuesta final";
+        label = "✅ Respuesta entregada";
       } else {
         kind = "thinking";
-        label = "💭 Pensando";
+        label = "💭 Analizando solución";
       }
     } else if (upperType !== "GENERIC" && upperType !== "SYSTEM_MESSAGE" && upperType !== "THINKING") {
       kind = "tool";
-      label = `🔧 ${upperType.toLowerCase()}`;
+      label = `🔧 ${truncateText(formatToolActionSpanish(upperType), 36)}`;
     } else {
       kind = "thinking";
-      label = "💭 Pensando";
+      label = "💭 Analizando solución";
     }
 
     turnTimeline.push({
@@ -366,6 +372,65 @@ function tempCharacterStyle(seed: number, fallback: CharacterStyle): CharacterSt
   };
 }
 
+function humanizeStepSummary(
+  type: string,
+  cleanedText: string,
+  stepToolNames: string[],
+  firstToolArgs?: Record<string, unknown>,
+  contextHint?: string,
+  wasCanceledRecord = false,
+): string {
+  if (wasCanceledRecord) {
+    return "Solicitud cancelada por el usuario";
+  }
+
+  if (
+    /^(?:Created At|Completed At):/i.test(cleanedText) ||
+    /^(?:File Path:|Terminal ID:|The command exited with code)/i.test(cleanedText)
+  ) {
+    const fileMatch =
+      cleanedText.match(/File Path:\s*[`'"]?(?:devbox:\/\/|file:\/\/)?([^\s\r\n`'"]+)/i) ||
+      cleanedText.match(/(?:Created file|Updated file|changes were made.*to:)\s*[`'"]?(?:devbox:\/\/|file:\/\/)?([^\s\r\n`'"]+)/i);
+    const rawFile = fileMatch?.[1]?.split("#")[0]?.replace(/\\/g, "/").replace(/^[`'"]+|[`'"]+$/g, "") ?? "";
+    const fileParts = rawFile.split("/").filter(Boolean);
+    const fn = fileParts[fileParts.length - 1] ?? "";
+
+    if (/changes were made|Created file|Updated file/i.test(cleanedText)) {
+      return fn ? `Cambios guardados en ${fn}` : "Cambios guardados correctamente";
+    }
+    if (/File Path:/i.test(cleanedText)) {
+      return fn ? `Revisó el contenido de ${fn}` : "Revisó archivo del proyecto";
+    }
+    if (/exited with code 0/i.test(cleanedText)) {
+      return "Verificación en el sistema completada sin errores";
+    }
+    if (/exited with code [1-9]/i.test(cleanedText)) {
+      return "La prueba o comando reportó un error para revisar";
+    }
+    if (/Plan mode is off/i.test(cleanedText)) {
+      return "Plan aprobado · iniciando ejecución";
+    }
+    const stripped = cleanMarkdownForHumans(
+      cleanedText
+        .replace(/Created At:\s*\S+/gi, "")
+        .replace(/Completed At:\s*\S+/gi, "")
+        .replace(/Terminal ID:\s*\S+/gi, "")
+        .replace(/Total Lines:\s*\d+/gi, "")
+        .replace(/Total Bytes:\s*\d+/gi, "")
+        .replace(/Showing lines \d+ to \d+/gi, "")
+        .replace(/The following code has been modified[\s\S]*/i, ""),
+    );
+    return stripped ? truncateText(stripped, 140) : "Revisión interna completada";
+  }
+
+  if (stepToolNames.length > 0 && !cleanedText) {
+    return formatToolActionSpanish(stepToolNames[0], firstToolArgs, contextHint);
+  }
+
+  const humanized = cleanMarkdownForHumans(cleanedText);
+  return humanized ? truncateText(humanized, 140) : type;
+}
+
 /**
  * Pure parser for Antigravity's transcript.jsonl / transcript_full.jsonl / chunked JSONL files.
  * Evaluates turn-level completion rather than flipping idle between individual mini-steps.
@@ -386,8 +451,10 @@ export function parseTranscriptContent(
 
   let title = "";
   let latestSummary = "";
+  let lastUserPromptClean = "";
   let activeTool: string | null = null;
-  let currentAction = "En espera";
+  let lastToolActionHuman: string | null = null;
+  let currentAction = "Tomando café · listo para ayudarte";
   let lastStatusRaw = "DONE";
   let errorMessage: string | null = null;
   let wasCanceled = false;
@@ -479,11 +546,14 @@ export function parseTranscriptContent(
       lastFinalReplyText = "";
       waitingOnSubagents = false;
       activeTool = null;
+      lastToolActionHuman = null;
       currentTurnSubagentStart = invokedSubagents.length;
       isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
       if (cleaned) {
         hasHumanTurn = true;
-        if (!title) title = truncateText(cleaned, 72);
+        const cleanHumanPrompt = cleanMarkdownForHumans(cleaned);
+        lastUserPromptClean = cleanHumanPrompt;
+        if (!title) title = truncateText(cleanHumanPrompt, 72);
         contentParts.push(cleaned.slice(0, 240));
       }
     } else if (cleaned && contentParts.length < 8) {
@@ -509,16 +579,21 @@ export function parseTranscriptContent(
 
     const toolCalls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
     const stepToolNames: string[] = [];
+    let firstToolArgs: Record<string, unknown> | undefined;
 
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
       if (!recordCanceled) {
         wasCanceled = false;
       }
+      if (!firstToolArgs && tc.args) {
+        firstToolArgs = tc.args;
+      }
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
       activeTool = tc.name;
-      currentAction = formatToolActionSpanish(tc.name, tc.args);
+      currentAction = formatToolActionSpanish(tc.name, tc.args, lastUserPromptClean);
+      lastToolActionHuman = currentAction;
       if (SWARM_TOOL_NAMES.has(tc.name.toLowerCase())) {
         isSwarmTurn = true;
       }
@@ -551,7 +626,7 @@ export function parseTranscriptContent(
           invokedSubagents.push({
             typeName,
             role,
-            promptSnippet: truncateText(prompt, 110),
+            promptSnippet: truncateText(cleanMarkdownForHumans(prompt), 110),
             zone: classified.zone,
             status: "working",
           });
@@ -592,7 +667,7 @@ export function parseTranscriptContent(
 
       if (isStepError) {
         errorMessage = truncateText(
-          extractedErr || cleaned || `Error en paso ${record.step_index ?? steps.length}`,
+          cleanMarkdownForHumans(extractedErr || cleaned) || `Problema en paso ${record.step_index ?? steps.length}`,
           140,
         );
       } else if (status === "RUNNING" || (type === "PLANNER_RESPONSE" && cleaned)) {
@@ -605,7 +680,7 @@ export function parseTranscriptContent(
       lastPlannerHadFinalText = toolCalls.length === 0 && Boolean(text.trim()) && !recordCanceled && !isStepError;
       lastFinalReplyText = lastPlannerHadFinalText ? stripEnvelopeTags(text) : "";
       if (text.trim() && !recordCanceled && !isStepError) {
-        latestSummary = truncateText(text.trim(), 180);
+        latestSummary = truncateText(cleanMarkdownForHumans(text.trim()), 190);
         const currentTurnSubs = invokedSubagents.slice(currentTurnSubagentStart);
         const allCurrentSubsDone = currentTurnSubs.every(
           (s) => s.conversationId && completedSubagentIds.has(s.conversationId.toLowerCase()),
@@ -622,12 +697,7 @@ export function parseTranscriptContent(
       source,
       status,
       createdAt,
-      summary:
-        cleaned
-          ? truncateText(cleaned, 140)
-          : stepToolNames.length > 0
-            ? `Herramientas: ${stepToolNames.join(", ")}`
-            : type,
+      summary: humanizeStepSummary(type, cleaned, stepToolNames, firstToolArgs, lastUserPromptClean, recordCanceled),
       toolNames: stepToolNames,
       isError: isStepError,
     });
@@ -681,6 +751,12 @@ export function parseTranscriptContent(
   }
 
   const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
+  const zoneForAction = classifyAgentZone({
+    title,
+    activeTool,
+    recentTools,
+    contentSample: contentParts.join(" ").slice(0, 400),
+  }).zone;
 
   let computedStatus: AgentStatus = "idle";
   let turnState: TurnState = "idle";
@@ -693,7 +769,7 @@ export function parseTranscriptContent(
     } else {
       computedStatus = "idle";
       turnState = "idle";
-      currentAction = "En espera · último turno cancelado";
+      currentAction = "En pausa · última consulta cancelada";
     }
   } else if (errorMessage && lastStep?.isError) {
     computedStatus = "error";
@@ -705,16 +781,19 @@ export function parseTranscriptContent(
   } else if (anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS) {
     computedStatus = "working";
     turnState = "waiting_subagents";
-    currentAction = activeTool ? currentAction : "Esperando reporte de subagentes...";
+    currentAction = lastToolActionHuman ? lastToolActionHuman : "Esperando reporte del equipo...";
   } else if (turnStillInFlight) {
     // Between tool steps while the model is thinking/streaming next response -> stay attentive at desk!
     computedStatus = "working";
     turnState = "thinking";
-    currentAction = activeTool ? `💭 Analizando (${activeTool})...` : "💭 Pensando respuesta...";
+    currentAction = buildHumanThinkingAction(lastUserPromptClean, zoneForAction, lastToolActionHuman);
   } else {
     computedStatus = "idle";
     turnState = "idle";
-    currentAction = activeTool ? `En espera · último: ${activeTool}` : "Tomando café · en espera";
+    currentAction =
+      isBareUserInputTail && !turnDeliveredFinalReply
+        ? "En pausa · sin respuesta registrada"
+        : buildHumanIdleAction(lastToolActionHuman);
   }
 
   const isConfirmationTool = activeTool === "ask_question" || activeTool === "exit_plan_mode";
@@ -1357,7 +1436,14 @@ export class BrainWatcher {
         sib.mtimeMs >= item.transcriptMtimeMs - 500 &&
         sib.size > 0
       ) {
-        const titleSlice = parsed.title.slice(0, 20);
+        let lastUserAnchor = "";
+        for (let si = parsed.steps.length - 1; si >= 0; si--) {
+          if (parsed.steps[si].type === "USER_INPUT" && parsed.steps[si].summary) {
+            lastUserAnchor = parsed.steps[si].summary.slice(0, 20);
+            break;
+          }
+        }
+        const titleSlice = lastUserAnchor || parsed.title.slice(0, 20);
         const cachedTail = this.siblingTailCache.get(sib.path);
         let tailMatched = false;
 
@@ -1379,16 +1465,17 @@ export class BrainWatcher {
             } finally {
               fs.closeSync(fd);
             }
-            const tailText = buf.toString("latin1");
+            const tailText = buf.toString("latin1").replace(/\u0000/g, "");
             let titleIdx = -1;
-            if (parsed.title.length >= 6 && titleSlice) {
+            if (titleSlice.length >= 4) {
               const rawIdx = tailText.lastIndexOf(titleSlice);
               const utf8AsLatin1 = Buffer.from(titleSlice, "utf8").toString("latin1");
               const utf8Idx = tailText.lastIndexOf(utf8AsLatin1);
               titleIdx = Math.max(rawIdx, utf8Idx);
             }
 
-            const cancelRe = /User cancell?ed agent execution|USER_CANCELL?ED/gi;
+            const cancelRe =
+              /User cancell?ed agent execution|USER_CANCELL?ED|CORTEX_STEP_STATUS_CANCELL?ED|STEP_STATUS_CANCELL?ED|context cancell?ed/gi;
             let lastCancelIdx = -1;
             let m: RegExpExecArray | null;
             while ((m = cancelRe.exec(tailText)) !== null) {
@@ -1535,27 +1622,33 @@ export class BrainWatcher {
           this.applySiblingCancelCheck(refreshed, item, nowMs, matchingHook);
         }
         const lastStep = refreshed.steps[refreshed.steps.length - 1];
-        const recencyCapMs =
-          lastStep?.type === "USER_INPUT" ? BARE_USER_INPUT_RECENCY_MS : ACTIVE_RECENCY_MS;
+        const isBareUserTail =
+          lastStep?.type === "USER_INPUT" &&
+          refreshed.invokedSubagents.every((s) => s.status !== "working") &&
+          lastStep?.status !== "RUNNING";
+        const recencyCapMs = isBareUserTail ? BARE_USER_INPUT_RECENCY_MS : ACTIVE_RECENCY_MS;
 
-        if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
-          refreshed.status = "idle";
-          refreshed.turnState = "idle";
-          refreshed.awaitingConfirmation = false;
-          refreshed.currentAction = "En espera · último turno cancelado";
-          for (const sub of refreshed.invokedSubagents) {
-            if (sub.status === "canceled") sub.status = "idle";
+        if (refreshed.status === "canceled") {
+          if (nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
+            refreshed.status = "idle";
+            refreshed.turnState = "idle";
+            refreshed.awaitingConfirmation = false;
+            refreshed.currentAction = "En pausa · última consulta cancelada";
+            for (const sub of refreshed.invokedSubagents) {
+              if (sub.status === "canceled") sub.status = "idle";
+            }
           }
         } else if (
           refreshed.status === "working" &&
-          nowMs - item.mtimeMs > recencyCapMs &&
+          nowMs - item.mtimeMs >= recencyCapMs &&
           lastStep?.status !== "RUNNING"
         ) {
           refreshed.status = "idle";
           refreshed.turnState = "idle";
-          refreshed.currentAction = refreshed.activeTool
-            ? `En espera · último: ${refreshed.activeTool}`
-            : "Tomando café · en espera";
+          refreshed.currentAction =
+            isBareUserTail && !refreshed.turnDeliveredFinalReply
+              ? "En pausa · sin respuesta registrada"
+              : buildHumanIdleAction(refreshed.activeTool ? formatToolActionSpanish(refreshed.activeTool) : null);
           if (nowMs - item.mtimeMs > SUBAGENT_TEMP_TTL_MS) {
             for (const sub of refreshed.invokedSubagents) {
               if (sub.status === "working") sub.status = "idle";
@@ -1686,13 +1779,22 @@ export class BrainWatcher {
         }
       }
 
+      const existingZone = existing
+        ? classifyAgentZone({
+            title: existing.title,
+            activeTool: existing.activeTool,
+            recentTools: existing.recentTools,
+            contentSample: existing.contentSample,
+          }).zone
+        : "principal";
+      const cleanHookPrompt = hs.lastUserInput ? cleanMarkdownForHumans(stripEnvelopeTags(hs.lastUserInput)) : "";
       const hookAction = hs.activeTool
-        ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? undefined)
+        ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? undefined, cleanHookPrompt || existing?.title)
         : hs.status === "canceled"
           ? "💥 Solicitud cancelada"
           : hs.status === "working"
-            ? "💭 Procesando consulta..."
-            : "Tomando café · en espera";
+            ? buildHumanThinkingAction(cleanHookPrompt || existing?.title || "", existingZone)
+            : buildHumanIdleAction(null);
 
       const hookSubs: SubagentRef[] = (hs.spawnedSubagents ?? []).map((s) => {
         const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
@@ -1700,7 +1802,7 @@ export class BrainWatcher {
           conversationId: s.tempId,
           typeName: s.typeName,
           role: s.role,
-          promptSnippet: truncateText(s.prompt, 110),
+          promptSnippet: truncateText(cleanMarkdownForHumans(s.prompt), 110),
           zone: cl.zone,
           status: s.status,
         };
@@ -1709,13 +1811,17 @@ export class BrainWatcher {
       if (existing) {
         const hookIsFresh = hs.updatedAtMs >= existing.mtimeMs - 8000;
         const transcriptAlreadyFinished =
-          existing.status === "idle" && existing.mtimeMs >= hs.updatedAtMs;
+          existing.status === "idle" &&
+          Boolean(existing.turnDeliveredFinalReply) &&
+          existing.mtimeMs >= hs.updatedAtMs;
         const hookResumedAfterCancel =
-          hs.status === "working" && (hs.turnStartedAtMs || 0) > existing.mtimeMs + 1000;
+          hs.status === "working" &&
+          ((hs.turnStartedAtMs || 0) > existing.mtimeMs + 1000 || hs.updatedAtMs > existing.mtimeMs);
 
         if (hs.status === "canceled" && (hookIsFresh || existing.status !== "idle")) {
           existing.status = "canceled";
           existing.turnState = "canceled";
+          existing.turnDeliveredFinalReply = false;
           existing.activeTool = null;
           existing.awaitingConfirmation = false;
           existing.currentAction = "💥 Solicitud cancelada";
@@ -1731,6 +1837,7 @@ export class BrainWatcher {
           if (hookResumedAfterCancel) {
             existing.status = "working";
             existing.turnState = hs.activeTool ? "tool" : "thinking";
+            existing.turnDeliveredFinalReply = false;
             existing.activeTool = hs.activeTool;
             existing.awaitingConfirmation = Boolean(hs.awaitingConfirmation);
             existing.isSwarm = Boolean(hs.isSwarm ?? hs.isSwarmTurn);
@@ -1742,7 +1849,7 @@ export class BrainWatcher {
           }
         } else if (transcriptAlreadyFinished) {
           // Existing transcript already finished with final text at/after the last hook update;
-          // do not let stale hs.turnActive overwrite it with "💭 Procesando consulta..."
+          // do not let stale hs.turnActive overwrite it with thinking status
           if (hs.awaitingConfirmation === true) {
             existing.awaitingConfirmation = true;
           }
@@ -1756,13 +1863,16 @@ export class BrainWatcher {
                   ? "tool"
                   : "thinking"
                 : "idle";
+          if (hs.status === "working") {
+            existing.turnDeliveredFinalReply = false;
+          }
           if (hs.activeTool) existing.activeTool = hs.activeTool;
           if (hs.status === "working") {
             existing.currentAction = hookAction;
           } else if (hs.status === "idle") {
-            existing.currentAction = existing.activeTool
-              ? `En espera · último: ${existing.activeTool}`
-              : "Tomando café · en espera";
+            existing.currentAction = buildHumanIdleAction(
+              existing.activeTool ? formatToolActionSpanish(existing.activeTool, undefined, existing.title) : null,
+            );
           }
           if (hs.status === "error") {
             existing.awaitingConfirmation = false;
@@ -1788,10 +1898,11 @@ export class BrainWatcher {
           transcriptPath: hs.transcriptPath || "",
           mtimeMs: hs.updatedAtMs,
           fileSize: 0,
-          title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesión ${hs.conversationId.slice(0, 8)}`,
-          summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesión activa capturada por telemetría en vivo.",
+          title: cleanHookPrompt ? truncateText(cleanHookPrompt, 72) : `Sesión ${hs.conversationId.slice(0, 8)}`,
+          summary: cleanHookPrompt ? truncateText(cleanHookPrompt, 160) : "Sesión activa capturada en vivo.",
           status: hs.status,
           turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? (hs.activeTool ? "tool" : "thinking") : "idle",
+          turnDeliveredFinalReply: false,
           activeTool: hs.activeTool,
           currentAction: hookAction,
           recentTools: hs.activeTool ? [hs.activeTool] : [],
@@ -1945,6 +2056,7 @@ export class BrainWatcher {
         zone: "automatizaciones",
         status,
         turnState: matchingRun?.turnState ?? "idle",
+        turnDeliveredFinalReply: matchingRun?.turnDeliveredFinalReply,
         currentAction: auto.paused
           ? "⏸ Automatización pausada"
           : status === "working"
@@ -2060,6 +2172,7 @@ export class BrainWatcher {
         zone: classified.zone,
         status: t.status,
         turnState: t.turnState,
+        turnDeliveredFinalReply: t.turnDeliveredFinalReply,
         currentAction: t.currentAction,
         activeTool: t.activeTool,
         conversationId: t.conversationId,

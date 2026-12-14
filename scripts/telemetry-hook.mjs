@@ -336,7 +336,7 @@ function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
   try {
     const stat = fs.statSync(filePath);
     if (stat.size <= 0) return "missing";
-    const readSize = Math.min(32768, stat.size);
+    const readSize = Math.min(262144, stat.size);
     const startOffset = Math.max(0, stat.size - readSize);
     const buf = Buffer.alloc(readSize);
     let bytesRead = 0;
@@ -391,6 +391,9 @@ function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
 
     let hasError = false;
     let answered = false;
+    let modelStepsAfterUser = 0;
+    let sawAsyncParkTool = false;
+    let sawHandoffTool = false;
 
     for (let i = lastUserIdx + 1; i < records.length; i++) {
       const rec = records[i];
@@ -440,8 +443,33 @@ function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
         continue;
       }
 
+      const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+      if (type === "PLANNER_RESPONSE" || toolCalls.length > 0) {
+        modelStepsAfterUser++;
+      }
+
+      for (const tc of toolCalls) {
+        const tn = String(tc?.name ?? "").toLowerCase();
+        if (tn === "exit_plan_mode" || tn === "enter_plan_mode" || tn === "ask_question") {
+          sawHandoffTool = true;
+        } else if (
+          tn === "invoke_subagent" ||
+          tn === "send_message" ||
+          tn === "swarm" ||
+          tn === "swarm_wait" ||
+          tn === "post_message" ||
+          tn === "schedule" ||
+          (tn === "run_command" && tc?.args?.IsDaemon === true)
+        ) {
+          sawAsyncParkTool = true;
+        }
+      }
+
+      if (/running as a background task|sent to the background as a task/i.test(contentText)) {
+        sawAsyncParkTool = true;
+      }
+
       if (type === "PLANNER_RESPONSE") {
-        const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
         if (status === "DONE" && toolCalls.length === 0 && contentText.trim().length > 0) {
           answered = true;
           hasError = false;
@@ -453,7 +481,9 @@ function isTranscriptTurnUnanswered(transcriptPathHint, convId) {
 
     if (hasError) return "error";
     if (answered) return "answered";
-    return "unanswered";
+    if (sawHandoffTool) return "parked_handoff";
+    if (sawAsyncParkTool) return "parked_async";
+    return modelStepsAfterUser === 0 ? "bare_unanswered" : "mid_turn_unanswered";
   } catch {
     return "missing";
   }
@@ -754,6 +784,8 @@ async function main() {
         }
       } else if (eventName === "Stop") {
         const reason = extractPayloadReason(payload);
+        const priorPhase = prev.phase;
+        const wasAwaitingConfirmation = Boolean(prev.awaitingConfirmation);
         prev.turnActive = false;
         prev.stoppedAtMs = nowMs;
         prev.thinkingStartedAtMs = null;
@@ -766,13 +798,18 @@ async function main() {
           prev.activeTool = null;
           prev.awaitingConfirmation = false;
         } else if (payload.error || reason.toUpperCase() === "ERROR") {
-          prev.status = "error";
-          prev.phase = "stopped";
-          prev.activeTool = null;
-          prev.awaitingConfirmation = false;
-          prev.terminationReason = reason || "ERROR";
-          prev.error = (extractTextField(payload.error) || "Ejecución detenida con error").slice(0, 200);
-        } else if (payload.waitingForApproval === true) {
+          const errText = extractTextField(payload.error);
+          if (errText && (CANCEL_TEXT_RE.test(errText) || CANCEL_REASON_RE.test(errText))) {
+            markCanceled(prev, nowMs, payload);
+          } else {
+            prev.status = "error";
+            prev.phase = "stopped";
+            prev.activeTool = null;
+            prev.awaitingConfirmation = false;
+            prev.terminationReason = reason || "ERROR";
+            prev.error = (errText || "Ejecución detenida con error").slice(0, 200);
+          }
+        } else if (payload.waitingForApproval === true || wasAwaitingConfirmation) {
           prev.status = "idle";
           prev.phase = "stopped";
           prev.activeTool = null;
@@ -782,24 +819,97 @@ async function main() {
             ...s,
             status: "idle",
           }));
-        } else if (isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId) === "canceled") {
-          markCanceled(prev, nowMs, payload);
-        } else if (payload.fullyIdle === false) {
-          // Background tasks or subagents are still active — stay working, never explode!
-          prev.status = "working";
-          prev.turnActive = true;
-          prev.phase = "between_steps";
-          prev.lastPostAtMs = nowMs;
-          prev.activeTool = null;
         } else {
-          prev.status = "idle";
-          prev.phase = "stopped";
-          prev.activeTool = null;
-          prev.terminationReason = reason || null;
-          prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
-            ...s,
-            status: "idle",
-          }));
+          const interruptedMidStep = priorPhase === "in_invocation" || priorPhase === "in_tool";
+          const hasActiveSpawnedSubagents =
+            Array.isArray(prev.spawnedSubagents) && prev.spawnedSubagents.some((s) => s.status === "working");
+          const isExplicitNormalReason =
+            Boolean(reason) &&
+            /^(?:COMPLETE|COMPLETED|DONE|SUCCESS|END_TURN|STOP_SEQUENCE|NATURAL|FINISHED|OK|TOOL_HANDOFF|PLAN_HANDOFF)$/i.test(
+              reason.trim(),
+            );
+
+          let txState = isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId);
+          if (txState === "canceled") {
+            markCanceled(prev, nowMs, payload);
+          } else if (
+            payload.fullyIdle === false ||
+            (!interruptedMidStep &&
+              (txState === "parked_async" ||
+                hasActiveSpawnedSubagents ||
+                (prev.isSwarmTurn && txState !== "answered")))
+          ) {
+            // Background tasks or subagents are still active — stay working, never explode!
+            prev.status = "working";
+            prev.turnActive = true;
+            prev.phase = "between_steps";
+            prev.lastPostAtMs = nowMs;
+            prev.activeTool = null;
+          } else if (txState === "parked_handoff" || isExplicitNormalReason) {
+            prev.status = "idle";
+            prev.phase = "stopped";
+            prev.activeTool = null;
+            prev.terminationReason = reason || null;
+            if (txState === "parked_handoff") {
+              prev.awaitingConfirmation = true;
+            }
+            prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+              ...s,
+              status: "idle",
+            }));
+          } else if (txState === "error") {
+            prev.status = "error";
+            prev.phase = "stopped";
+            prev.activeTool = null;
+            prev.awaitingConfirmation = false;
+            prev.error = prev.error || "Ejecución detenida con error";
+          } else if (txState === "bare_unanswered" || (txState === "mid_turn_unanswered" && interruptedMidStep)) {
+            // Wait briefly for concurrent transcript.jsonl final flush before confirming abandonment/cancel
+            await new Promise((r) => setTimeout(r, 120));
+            txState = isTranscriptTurnUnanswered(payload.transcriptPath || prev.transcriptPath, convId);
+            if (
+              txState === "canceled" ||
+              txState === "bare_unanswered" ||
+              (txState === "mid_turn_unanswered" && interruptedMidStep)
+            ) {
+              markCanceled(prev, nowMs, payload);
+            } else if (txState === "parked_async" && !interruptedMidStep) {
+              prev.status = "working";
+              prev.turnActive = true;
+              prev.phase = "between_steps";
+              prev.lastPostAtMs = nowMs;
+              prev.activeTool = null;
+            } else if (txState === "error") {
+              prev.status = "error";
+              prev.phase = "stopped";
+              prev.activeTool = null;
+              prev.awaitingConfirmation = false;
+              prev.error = prev.error || "Ejecución detenida con error";
+            } else {
+              prev.status = "idle";
+              prev.phase = "stopped";
+              prev.activeTool = null;
+              prev.terminationReason = reason || null;
+              if (txState === "parked_handoff") {
+                prev.awaitingConfirmation = true;
+              }
+              prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+                ...s,
+                status: "idle",
+              }));
+            }
+          } else if (interruptedMidStep && txState === "missing" && (prev.completedInvocationsInTurn || 0) === 0) {
+            markCanceled(prev, nowMs, payload);
+          } else {
+            prev.status = "idle";
+            prev.phase = "stopped";
+            prev.activeTool = null;
+            prev.terminationReason = reason || null;
+            prev.spawnedSubagents = (prev.spawnedSubagents || []).map((s) => ({
+              ...s,
+              status: "idle",
+            }));
+          }
         }
       }
 

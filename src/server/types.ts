@@ -123,6 +123,7 @@ export interface OfficeAgent {
   zone: ZoneId;
   status: AgentStatus;
   turnState?: TurnState;
+  turnDeliveredFinalReply?: boolean;
   currentAction: string;
   activeTool: string | null;
   conversationId: string | null;

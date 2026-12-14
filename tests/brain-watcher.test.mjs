@@ -2205,5 +2205,355 @@ test("v1.4.0 Creative Corner: creador-videos skill & generador-imagenes route vi
   }
 });
 
+test("Windows Cancel Path G & Large-Job Safety Guards trigger cancel only on genuine interrupts, never on heavy thinking/async/large tasks", async () => {
+  const h = createIsolatedOfficeHarness("ai-office-win-path-g-");
+  const stopNoReasonConvId = "99990001-0000-0000-0000-000000000001";
+  const midTurnCancelConvId = "99990001-0000-0000-0000-000000000002";
+  const largeReplyConvId = "99990001-0000-0000-0000-000000000003";
+  const asyncSubagentConvId = "99990001-0000-0000-0000-000000000004";
+  const planHandoffConvId = "99990001-0000-0000-0000-000000000005";
+  const now = new Date().toISOString();
+  let srv = null;
+
+  const writeTx = (convId, lines) => {
+    const logsDir = path.join(h.brainDir, convId, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    const txPath = path.join(logsDir, "transcript.jsonl");
+    fs.writeFileSync(txPath, lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+    return txPath;
+  };
+
+  try {
+    const hooksJson = JSON.parse(fs.readFileSync(path.join(rootDir, "hooks.json"), "utf8"));
+    assert.match(hooksJson["ai-office-telemetry"].Stop[0].command, /\$\{PLUGIN_ROOT\}/);
+
+    // 1. Real Windows UI cancel: bare USER_INPUT "hola" -> PreInvocation -> Stop (no terminationReason) -> canceled
+    const txPath1 = writeTx(stopNoReasonConvId, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>hola</USER_REQUEST>",
+      },
+    ]);
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: stopNoReasonConvId,
+      lastUserInput: "hola",
+      transcriptPath: txPath1,
+    });
+    await h.runHook({
+      hookEventName: "Stop",
+      conversationId: stopNoReasonConvId,
+      transcriptPath: txPath1,
+    });
+
+    // 2. Real mid-turn cancel: USER_INPUT -> PLANNER_RESPONSE(view_file) -> PostInvocation -> PreInvocation -> Stop while in_invocation
+    const txPath2 = writeTx(midTurnCancelConvId, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Revisar archivo grande</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [{ name: "view_file", args: { AbsolutePath: "/tmp/big.ts" } }],
+      },
+    ]);
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: midTurnCancelConvId,
+      lastUserInput: "Revisar archivo grande",
+      transcriptPath: txPath2,
+    });
+    await h.runHook({
+      hookEventName: "PostInvocation",
+      conversationId: midTurnCancelConvId,
+      transcriptPath: txPath2,
+    });
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: midTurnCancelConvId,
+      transcriptPath: txPath2,
+    });
+    await h.runHook({
+      hookEventName: "Stop",
+      conversationId: midTurnCancelConvId,
+      transcriptPath: txPath2,
+    });
+
+    // 3. Large-Job Guard B: >45 KB final PLANNER_RESPONSE + PostInvocation + Stop (no reason) -> idle (ZERO explosion)
+    const hugeReply = "Detalle completo del análisis arquitectónico.\n" + "x".repeat(48 * 1024);
+    const txPath3 = writeTx(largeReplyConvId, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Reportes finanzas contabilidad balance mayor</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        content: hugeReply,
+      },
+    ]);
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: largeReplyConvId,
+      lastUserInput: "Reportes finanzas contabilidad balance mayor",
+      transcriptPath: txPath3,
+    });
+    await h.runHook({
+      hookEventName: "PostInvocation",
+      conversationId: largeReplyConvId,
+      transcriptPath: txPath3,
+    });
+    await h.runHook({
+      hookEventName: "Stop",
+      conversationId: largeReplyConvId,
+      transcriptPath: txPath3,
+    });
+
+    // 4. Large-Job Guard C: invoke_subagent async delegation + PostToolUse + PostInvocation + Stop -> working (ZERO explosion)
+    const txPath4 = writeTx(asyncSubagentConvId, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Auditar módulos en paralelo</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [
+          {
+            name: "invoke_subagent",
+            args: { Subagents: [{ TypeName: "research", Role: "Auditor paralelo", Prompt: "Auditar código" }] },
+          },
+        ],
+      },
+    ]);
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: asyncSubagentConvId,
+      lastUserInput: "Auditar módulos en paralelo",
+      transcriptPath: txPath4,
+    });
+    await h.runHook({
+      hookEventName: "PostToolUse",
+      conversationId: asyncSubagentConvId,
+      toolCall: {
+        name: "invoke_subagent",
+        args: { Subagents: [{ TypeName: "research", Role: "Auditor paralelo", Prompt: "Auditar código" }] },
+      },
+      transcriptPath: txPath4,
+    });
+    await h.runHook({
+      hookEventName: "PostInvocation",
+      conversationId: asyncSubagentConvId,
+      transcriptPath: txPath4,
+    });
+    await h.runHook({
+      hookEventName: "Stop",
+      conversationId: asyncSubagentConvId,
+      transcriptPath: txPath4,
+    });
+
+    // 5. Large-Job Guard D: exit_plan_mode handoff + PostToolUse + PostInvocation + Stop -> idle (ZERO explosion)
+    const txPath5 = writeTx(planHandoffConvId, [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: now,
+        content: "<USER_REQUEST>Diseñar plan complejo</USER_REQUEST>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: now,
+        tool_calls: [{ name: "exit_plan_mode", args: { plan: "# Plan" } }],
+      },
+    ]);
+    await h.runHook({
+      hookEventName: "PreInvocation",
+      conversationId: planHandoffConvId,
+      lastUserInput: "Diseñar plan complejo",
+      transcriptPath: txPath5,
+    });
+    await h.runHook({
+      hookEventName: "PostToolUse",
+      conversationId: planHandoffConvId,
+      toolCall: { name: "exit_plan_mode", args: { plan: "# Plan" } },
+      transcriptPath: txPath5,
+    });
+    await h.runHook({
+      hookEventName: "PostInvocation",
+      conversationId: planHandoffConvId,
+      transcriptPath: txPath5,
+    });
+    await h.runHook({
+      hookEventName: "Stop",
+      conversationId: planHandoffConvId,
+      transcriptPath: txPath5,
+    });
+
+    const store = h.readTelemetryStore();
+    assert.equal(store.sessions[stopNoReasonConvId]?.status, "canceled");
+    assert.equal(store.sessions[stopNoReasonConvId]?.turnActive, false);
+    assert.equal(store.sessions[midTurnCancelConvId]?.status, "canceled");
+    assert.equal(store.sessions[midTurnCancelConvId]?.turnActive, false);
+    assert.equal(store.sessions[largeReplyConvId]?.status, "idle");
+    assert.notEqual(store.sessions[largeReplyConvId]?.status, "canceled");
+    assert.equal(store.sessions[asyncSubagentConvId]?.status, "working");
+    assert.equal(store.sessions[asyncSubagentConvId]?.turnActive, true);
+    assert.equal(store.sessions[planHandoffConvId]?.status, "idle");
+    assert.notEqual(store.sessions[planHandoffConvId]?.status, "canceled");
+
+    srv = await h.startServer("win-path-g");
+    const snap = await srv.getSnapshot();
+    const canceledAgent = snap.agents.find((a) => a.conversationId === stopNoReasonConvId);
+    assert.ok(canceledAgent, "Expected Path G Stop-unanswered agent in snapshot");
+    assert.equal(canceledAgent.status, "canceled");
+    assert.equal(canceledAgent.currentAction, "💥 Solicitud cancelada");
+
+    const largeAgent = snap.agents.find((a) => a.conversationId === largeReplyConvId);
+    assert.ok(largeAgent, "Expected >45KB reply agent in snapshot");
+    assert.equal(largeAgent.status, "idle");
+
+    // 6. Large-Job Guard A: 60s heavy initial thinking on bare USER_INPUT stays working, and at 120s settles quietly to idle (NO false explosion!)
+    const { parseTranscriptContent } = await loadServerTsModule(
+      "src/server/brain-watcher.ts",
+      h.tempRoot,
+      "brain-watcher-path-g.mjs",
+    );
+    const mtimeMs = Date.now() - 120_000;
+    const bareRaw = JSON.stringify({
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: new Date(mtimeMs).toISOString(),
+      content: "<USER_REQUEST>Analiza arquitectura completa de ERP y redes</USER_REQUEST>",
+    });
+    const parsed60s = parseTranscriptContent(
+      bareRaw,
+      {
+        conversationId: "heavy-think-60s",
+        sourceApp: "antigravity",
+        transcriptPath: "/tmp/bare.jsonl",
+        mtimeMs,
+        fileSize: bareRaw.length,
+      },
+      mtimeMs + 60_000,
+    );
+    assert.equal(parsed60s.status, "working");
+    assert.equal(parsed60s.turnState, "thinking");
+
+    const parsed120s = parseTranscriptContent(
+      bareRaw,
+      {
+        conversationId: "heavy-think-120s",
+        sourceApp: "antigravity",
+        transcriptPath: "/tmp/bare.jsonl",
+        mtimeMs,
+        fileSize: bareRaw.length,
+      },
+      mtimeMs + 120_000,
+    );
+    assert.equal(parsed120s.status, "idle");
+    assert.equal(parsed120s.turnDeliveredFinalReply, false);
+    assert.notEqual(parsed120s.status, "canceled");
+  } finally {
+    if (srv) srv.proc.kill("SIGTERM");
+    h.cleanup();
+  }
+});
+
+test("Humanized Spanish step & tool summaries hide raw metadata envelopes and technical tool names", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-humanize-"));
+  try {
+    const { parseTranscriptContent } = await loadServerTsModule(
+      "src/server/brain-watcher.ts",
+      tempRoot,
+      "brain-watcher-humanize.mjs",
+    );
+    const nowMs = Date.now();
+    const raw = [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: new Date(nowMs - 4000).toISOString(),
+        content: "<USER_REQUEST># Revisar Odoo y corregir [reporte](file:///C:/odoo_invoice.py)</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "SYSTEM",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: new Date(nowMs - 3000).toISOString(),
+        content:
+          "Created At: 2026-12-13T22:36:46-04:00 Completed At: 2026-12-13T22:36:47-04:00 File Path: `file:///home/antigravity/odoo_invoice.py`",
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: new Date(nowMs - 1000).toISOString(),
+        tool_calls: [
+          {
+            name: "replace_file_content",
+            args: { TargetFile: "/home/antigravity/odoo_invoice.py" },
+          },
+        ],
+      }),
+    ].join("\n");
+
+    const parsed = parseTranscriptContent(
+      raw,
+      {
+        conversationId: "humanize-1",
+        sourceApp: "antigravity",
+        transcriptPath: "/tmp/humanize.jsonl",
+        mtimeMs: nowMs - 1000,
+        fileSize: raw.length,
+      },
+      nowMs,
+    );
+
+    assert.equal(parsed.steps[1].summary, "Revisó el contenido de odoo_invoice.py");
+    assert.ok(!/Created At:/i.test(parsed.steps[1].summary));
+    assert.match(parsed.currentAction, /Odoo|odoo_invoice\.py/i);
+    assert.ok(!/replace_file_content/.test(parsed.currentAction));
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 
 

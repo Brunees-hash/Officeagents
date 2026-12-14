@@ -265,24 +265,60 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
   return { zone: "principal", preferredDeskId: "desk-principal-boss" };
 }
 
-export function formatToolActionSpanish(toolName: string | null | undefined, args?: Record<string, unknown>): string {
-  if (!toolName) return "Pensando siguiente paso...";
+function shortFileName(rawPath: unknown): string {
+  if (typeof rawPath !== "string" || !rawPath.trim()) return "";
+  const noQuery = rawPath.split("#")[0].split("?")[0].trim();
+  const normalized = noQuery.replace(/^(?:file|devbox):\/+/i, "").replace(/\\/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+export function cleanMarkdownForHumans(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/```[\s\S]*?```/g, " [código] ")
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/|devbox:\/\/)[^)]+\)/gi, (_m, label: string) => {
+      const cleanLabel = String(label || "").trim();
+      if (/^(?:file|devbox):\/\//i.test(cleanLabel)) {
+        return shortFileName(cleanLabel) || "archivo";
+      }
+      return cleanLabel;
+    })
+    .replace(/(?:file|devbox):\/\/\/[^\s)>\]]+/gi, (uri) => shortFileName(uri) || "archivo")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/<\/?[A-Z_]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatToolActionSpanish(
+  toolName: string | null | undefined,
+  args?: Record<string, unknown>,
+  contextHint?: string,
+): string {
+  if (!toolName) return "Preparando siguiente paso...";
   const t = toolName.toLowerCase();
+  const ctxLower = (contextHint ?? "").toLowerCase();
 
   if (t === "invoke_subagent") {
     const subs = Array.isArray(args?.Subagents) ? args.Subagents : [];
     const roles = subs
-      .map((s) => (typeof s === "object" && s !== null ? String((s as Record<string, unknown>).Role ?? (s as Record<string, unknown>).TypeName ?? "") : ""))
+      .map((s) =>
+        typeof s === "object" && s !== null
+          ? String((s as Record<string, unknown>).Role ?? (s as Record<string, unknown>).TypeName ?? "")
+          : "",
+      )
       .filter(Boolean);
-    return roles.length > 0 ? `Delegando a ${roles.slice(0, 2).join(", ")}` : "Invocando subagente...";
+    return roles.length > 0 ? `Coordinando con ${roles.slice(0, 2).join(", ")}` : "Pidiendo apoyo a un agente del equipo";
   }
   if (t === "define_subagent") {
-    const name = typeof args?.name === "string" ? args.name : "nuevo subagente";
-    return `Definiendo agente ${name}`;
+    return "Preparando especialista del equipo";
   }
   if (t === "generate_image") {
-    const imgName = typeof args?.ImageName === "string" ? args.ImageName : "asset visual";
-    return `Generando imagen: ${imgName}`;
+    return "Diseñando imagen en el Rincón Creativo";
   }
   if (t === "generate_video") {
     return "🎬 Generando video...";
@@ -292,10 +328,43 @@ export function formatToolActionSpanish(toolName: string | null | undefined, arg
     if (/\b(ffmpeg|remotion|moviepy)\b/i.test(rawCmd)) {
       return "🎬 Renderizando video...";
     }
-    const cmd = rawCmd ? rawCmd.slice(0, 34) : "comando";
-    return `Terminal: ${cmd}${rawCmd.length > 34 ? "…" : ""}`;
+    if (/\bgit\s+(?:push|pull|commit)\b/i.test(rawCmd)) {
+      return "Guardando y sincronizando cambios en GitHub";
+    }
+    if (/\bgit\s+(?:status|diff|log|show|rev-parse)\b/i.test(rawCmd)) {
+      return "Revisando últimos cambios del proyecto";
+    }
+    if (/\b(?:npm\s+test|pytest|vitest|node\s+--test)\b/i.test(rawCmd)) {
+      return "Probando que todo funcione sin errores";
+    }
+    if (/\b(?:npm\s+run\s+build|typecheck|tsc|vite)\b/i.test(rawCmd)) {
+      return "Preparando y compilando la actualización";
+    }
+    if (/\b(?:npm\s+install|pip\s+install|pnpm|yarn)\b/i.test(rawCmd)) {
+      return "Instalando componentes necesarios";
+    }
+    if (/\b(?:rg|grep|find|ls|dir)\b/i.test(rawCmd)) {
+      return "Buscando información en tus archivos";
+    }
+    if (/\b(?:odoo|psql|xmlrpc)\b/i.test(rawCmd) || ctxLower.includes("odoo")) {
+      return "Consultando datos de Odoo";
+    }
+    if (/\b(?:ping|traceroute|bgp|ospf|vlan|netmiko|ssh)\b/i.test(rawCmd) || ctxLower.includes("cisco")) {
+      return "Verificando conexión de la red Cisco";
+    }
+    if (/\.(?:docx|pdf|xlsx|pptx)\b/i.test(rawCmd)) {
+      return "Generando y verificando tu documento";
+    }
+    return "Ejecutando verificación automática en el sistema";
   }
-  if (t === "view_file" || t === "read_file") return "Leyendo archivo del proyecto";
+  if (t === "view_file" || t === "read_file") {
+    const fn = shortFileName(args?.AbsolutePath ?? args?.file_path ?? args?.path);
+    const isOdoo = fn.toLowerCase().includes("odoo") || ctxLower.includes("odoo");
+    if (isOdoo) {
+      return fn ? `Revisando ${fn} de Odoo` : "Revisando archivos de Odoo";
+    }
+    return fn ? `Revisando el archivo ${fn}` : "Revisando archivos del proyecto";
+  }
   if (
     t === "write_to_file" ||
     t === "write_file" ||
@@ -303,14 +372,79 @@ export function formatToolActionSpanish(toolName: string | null | undefined, arg
     t === "multi_replace_file_content" ||
     t === "edit_file"
   ) {
-    return "Editando código fuente";
+    const fn = shortFileName(args?.TargetFile ?? args?.file_path ?? args?.path);
+    if (/\.(?:docx|pdf|xlsx|pptx)$/i.test(fn)) {
+      return `Actualizando documento ${fn}`;
+    }
+    const isOdoo = fn.toLowerCase().includes("odoo") || ctxLower.includes("odoo");
+    if (isOdoo) {
+      return fn ? `Aplicando correcciones de Odoo en ${fn}` : "Aplicando correcciones en Odoo";
+    }
+    return fn ? `Aplicando mejoras en ${fn}` : "Aplicando mejoras en el proyecto";
   }
-  if (t === "google_search" || t === "search_web") return "Buscando documentación en web";
-  if (t.includes("browser")) return "Navegando UI web en vivo";
-  if (t === "send_message") return "Coordinando con subagente";
-  if (t === "schedule") return "Programando automatización";
+  if (t === "grep_search" || t === "find_by_name" || t === "list_dir" || t === "glob") {
+    return "Buscando archivos relacionados en tu carpeta";
+  }
+  if (t === "google_search" || t === "search_web" || t === "browse" || t === "google:browse") {
+    return "Buscando información actualizada en internet";
+  }
+  if (t.includes("browser")) {
+    const urlText = typeof args?.url === "string" ? args.url : "";
+    const promptText = typeof args?.Prompt === "string" ? args.Prompt : "";
+    const combinedBrowser = `${urlText} ${promptText} ${ctxLower}`.toLowerCase();
+    return combinedBrowser.includes("odoo")
+      ? "Revisando Odoo en el navegador para verificar datos"
+      : "Revisando página web en el navegador";
+  }
+  if (t === "ask_question") return "Esperando tu respuesta para continuar";
+  if (t === "exit_plan_mode") return "Plan listo · pasando a aplicar los cambios";
+  if (t === "send_message") return "Coordinando avances con el equipo";
+  if (t === "schedule") return "Configurando tarea automática";
+  if (t.includes("odoo")) return "Consultando y revisando datos en Odoo";
+  if (t.includes("github")) return "Consultando tu repositorio en GitHub";
 
-  return `Usando ${toolName}`;
+  const friendlyName = toolName
+    .replace(/^(?:mcp_|default_api:|google:)/i, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  return `Consultando ${friendlyName || "herramienta"}`;
+}
+
+export function buildHumanThinkingAction(
+  lastUserPrompt: string,
+  zone: ZoneId,
+  lastToolAction?: string | null,
+): string {
+  const cleanPrompt = cleanMarkdownForHumans(lastUserPrompt);
+  const lower = cleanPrompt.toLowerCase();
+
+  if (/\b(odoo|factura|facturas|erp|contabilidad|finanzas|ventas?|asientos?)\b/i.test(lower) || zone === "odoo") {
+    return "Voy a revisar Odoo para atender tu consulta...";
+  }
+  if (/\b(cisco|red|redes|router|switch|vlan|bgp|ospf|ping|firewall)\b/i.test(lower) || zone === "cisco") {
+    return "Analizando la red Cisco para diagnosticar...";
+  }
+  if (/\b(v[ií]deo|v[ií]deos|imagen|im[aá]genes|logo|banner|dise[ñn]o|mockup)\b/i.test(lower) || zone === "creativo") {
+    return "Preparando propuesta visual en Rincón Creativo...";
+  }
+  if (lastToolAction) {
+    const shortAction = lastToolAction.replace(/[….]$/, "").toLowerCase().slice(0, 36);
+    return `Analizando resultados (${shortAction})...`;
+  }
+  const bareGreeting = /^(?:hola|hello|hi|hey|ok|oka|dale|si|sí|buenas|gracias|perfecto)[!.,?]*$/i.test(lower);
+  if (cleanPrompt.length >= 4 && !bareGreeting) {
+    const snippet = cleanPrompt.length > 38 ? `${cleanPrompt.slice(0, 38)}…` : cleanPrompt;
+    return `Analizando: «${snippet}»`;
+  }
+  return "Preparando respuesta a tu mensaje...";
+}
+
+export function buildHumanIdleAction(lastToolAction: string | null): string {
+  if (lastToolAction) {
+    const trimmed = lastToolAction.slice(0, 40);
+    return `En pausa · último: ${trimmed}${lastToolAction.length > 40 ? "…" : ""}`;
+  }
+  return "Tomando café · listo para ayudarte";
 }
 
 export function classifyAutomationProp(text: string): AutomationPropType {

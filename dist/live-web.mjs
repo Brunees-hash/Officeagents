@@ -212,21 +212,39 @@ function classifyAgentZone(input) {
   }
   return { zone: "principal", preferredDeskId: "desk-principal-boss" };
 }
-function formatToolActionSpanish(toolName, args) {
-  if (!toolName) return "Pensando siguiente paso...";
+function shortFileName(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.trim()) return "";
+  const noQuery = rawPath.split("#")[0].split("?")[0].trim();
+  const normalized = noQuery.replace(/^(?:file|devbox):\/+/i, "").replace(/\\/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+function cleanMarkdownForHumans(raw) {
+  if (!raw) return "";
+  return raw.replace(/```[\s\S]*?```/g, " [c\xF3digo] ").replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/|devbox:\/\/)[^)]+\)/gi, (_m, label) => {
+    const cleanLabel = String(label || "").trim();
+    if (/^(?:file|devbox):\/\//i.test(cleanLabel)) {
+      return shortFileName(cleanLabel) || "archivo";
+    }
+    return cleanLabel;
+  }).replace(/(?:file|devbox):\/\/\/[^\s)>\]]+/gi, (uri) => shortFileName(uri) || "archivo").replace(/^\s{0,3}#{1,6}\s+/gm, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/<\/?[A-Z_]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+function formatToolActionSpanish(toolName, args, contextHint) {
+  if (!toolName) return "Preparando siguiente paso...";
   const t = toolName.toLowerCase();
+  const ctxLower = (contextHint ?? "").toLowerCase();
   if (t === "invoke_subagent") {
     const subs = Array.isArray(args?.Subagents) ? args.Subagents : [];
-    const roles = subs.map((s) => typeof s === "object" && s !== null ? String(s.Role ?? s.TypeName ?? "") : "").filter(Boolean);
-    return roles.length > 0 ? `Delegando a ${roles.slice(0, 2).join(", ")}` : "Invocando subagente...";
+    const roles = subs.map(
+      (s) => typeof s === "object" && s !== null ? String(s.Role ?? s.TypeName ?? "") : ""
+    ).filter(Boolean);
+    return roles.length > 0 ? `Coordinando con ${roles.slice(0, 2).join(", ")}` : "Pidiendo apoyo a un agente del equipo";
   }
   if (t === "define_subagent") {
-    const name = typeof args?.name === "string" ? args.name : "nuevo subagente";
-    return `Definiendo agente ${name}`;
+    return "Preparando especialista del equipo";
   }
   if (t === "generate_image") {
-    const imgName = typeof args?.ImageName === "string" ? args.ImageName : "asset visual";
-    return `Generando imagen: ${imgName}`;
+    return "Dise\xF1ando imagen en el Rinc\xF3n Creativo";
   }
   if (t === "generate_video") {
     return "\u{1F3AC} Generando video...";
@@ -236,18 +254,104 @@ function formatToolActionSpanish(toolName, args) {
     if (/\b(ffmpeg|remotion|moviepy)\b/i.test(rawCmd)) {
       return "\u{1F3AC} Renderizando video...";
     }
-    const cmd = rawCmd ? rawCmd.slice(0, 34) : "comando";
-    return `Terminal: ${cmd}${rawCmd.length > 34 ? "\u2026" : ""}`;
+    if (/\bgit\s+(?:push|pull|commit)\b/i.test(rawCmd)) {
+      return "Guardando y sincronizando cambios en GitHub";
+    }
+    if (/\bgit\s+(?:status|diff|log|show|rev-parse)\b/i.test(rawCmd)) {
+      return "Revisando \xFAltimos cambios del proyecto";
+    }
+    if (/\b(?:npm\s+test|pytest|vitest|node\s+--test)\b/i.test(rawCmd)) {
+      return "Probando que todo funcione sin errores";
+    }
+    if (/\b(?:npm\s+run\s+build|typecheck|tsc|vite)\b/i.test(rawCmd)) {
+      return "Preparando y compilando la actualizaci\xF3n";
+    }
+    if (/\b(?:npm\s+install|pip\s+install|pnpm|yarn)\b/i.test(rawCmd)) {
+      return "Instalando componentes necesarios";
+    }
+    if (/\b(?:rg|grep|find|ls|dir)\b/i.test(rawCmd)) {
+      return "Buscando informaci\xF3n en tus archivos";
+    }
+    if (/\b(?:odoo|psql|xmlrpc)\b/i.test(rawCmd) || ctxLower.includes("odoo")) {
+      return "Consultando datos de Odoo";
+    }
+    if (/\b(?:ping|traceroute|bgp|ospf|vlan|netmiko|ssh)\b/i.test(rawCmd) || ctxLower.includes("cisco")) {
+      return "Verificando conexi\xF3n de la red Cisco";
+    }
+    if (/\.(?:docx|pdf|xlsx|pptx)\b/i.test(rawCmd)) {
+      return "Generando y verificando tu documento";
+    }
+    return "Ejecutando verificaci\xF3n autom\xE1tica en el sistema";
   }
-  if (t === "view_file" || t === "read_file") return "Leyendo archivo del proyecto";
+  if (t === "view_file" || t === "read_file") {
+    const fn = shortFileName(args?.AbsolutePath ?? args?.file_path ?? args?.path);
+    const isOdoo = fn.toLowerCase().includes("odoo") || ctxLower.includes("odoo");
+    if (isOdoo) {
+      return fn ? `Revisando ${fn} de Odoo` : "Revisando archivos de Odoo";
+    }
+    return fn ? `Revisando el archivo ${fn}` : "Revisando archivos del proyecto";
+  }
   if (t === "write_to_file" || t === "write_file" || t === "replace_file_content" || t === "multi_replace_file_content" || t === "edit_file") {
-    return "Editando c\xF3digo fuente";
+    const fn = shortFileName(args?.TargetFile ?? args?.file_path ?? args?.path);
+    if (/\.(?:docx|pdf|xlsx|pptx)$/i.test(fn)) {
+      return `Actualizando documento ${fn}`;
+    }
+    const isOdoo = fn.toLowerCase().includes("odoo") || ctxLower.includes("odoo");
+    if (isOdoo) {
+      return fn ? `Aplicando correcciones de Odoo en ${fn}` : "Aplicando correcciones en Odoo";
+    }
+    return fn ? `Aplicando mejoras en ${fn}` : "Aplicando mejoras en el proyecto";
   }
-  if (t === "google_search" || t === "search_web") return "Buscando documentaci\xF3n en web";
-  if (t.includes("browser")) return "Navegando UI web en vivo";
-  if (t === "send_message") return "Coordinando con subagente";
-  if (t === "schedule") return "Programando automatizaci\xF3n";
-  return `Usando ${toolName}`;
+  if (t === "grep_search" || t === "find_by_name" || t === "list_dir" || t === "glob") {
+    return "Buscando archivos relacionados en tu carpeta";
+  }
+  if (t === "google_search" || t === "search_web" || t === "browse" || t === "google:browse") {
+    return "Buscando informaci\xF3n actualizada en internet";
+  }
+  if (t.includes("browser")) {
+    const urlText = typeof args?.url === "string" ? args.url : "";
+    const promptText = typeof args?.Prompt === "string" ? args.Prompt : "";
+    const combinedBrowser = `${urlText} ${promptText} ${ctxLower}`.toLowerCase();
+    return combinedBrowser.includes("odoo") ? "Revisando Odoo en el navegador para verificar datos" : "Revisando p\xE1gina web en el navegador";
+  }
+  if (t === "ask_question") return "Esperando tu respuesta para continuar";
+  if (t === "exit_plan_mode") return "Plan listo \xB7 pasando a aplicar los cambios";
+  if (t === "send_message") return "Coordinando avances con el equipo";
+  if (t === "schedule") return "Configurando tarea autom\xE1tica";
+  if (t.includes("odoo")) return "Consultando y revisando datos en Odoo";
+  if (t.includes("github")) return "Consultando tu repositorio en GitHub";
+  const friendlyName = toolName.replace(/^(?:mcp_|default_api:|google:)/i, "").replace(/[_-]+/g, " ").trim();
+  return `Consultando ${friendlyName || "herramienta"}`;
+}
+function buildHumanThinkingAction(lastUserPrompt, zone, lastToolAction) {
+  const cleanPrompt = cleanMarkdownForHumans(lastUserPrompt);
+  const lower = cleanPrompt.toLowerCase();
+  if (/\b(odoo|factura|facturas|erp|contabilidad|finanzas|ventas?|asientos?)\b/i.test(lower) || zone === "odoo") {
+    return "Voy a revisar Odoo para atender tu consulta...";
+  }
+  if (/\b(cisco|red|redes|router|switch|vlan|bgp|ospf|ping|firewall)\b/i.test(lower) || zone === "cisco") {
+    return "Analizando la red Cisco para diagnosticar...";
+  }
+  if (/\b(v[ií]deo|v[ií]deos|imagen|im[aá]genes|logo|banner|dise[ñn]o|mockup)\b/i.test(lower) || zone === "creativo") {
+    return "Preparando propuesta visual en Rinc\xF3n Creativo...";
+  }
+  if (lastToolAction) {
+    const shortAction = lastToolAction.replace(/[….]$/, "").toLowerCase().slice(0, 36);
+    return `Analizando resultados (${shortAction})...`;
+  }
+  const bareGreeting = /^(?:hola|hello|hi|hey|ok|oka|dale|si|sí|buenas|gracias|perfecto)[!.,?]*$/i.test(lower);
+  if (cleanPrompt.length >= 4 && !bareGreeting) {
+    const snippet = cleanPrompt.length > 38 ? `${cleanPrompt.slice(0, 38)}\u2026` : cleanPrompt;
+    return `Analizando: \xAB${snippet}\xBB`;
+  }
+  return "Preparando respuesta a tu mensaje...";
+}
+function buildHumanIdleAction(lastToolAction) {
+  if (lastToolAction) {
+    const trimmed = lastToolAction.slice(0, 40);
+    return `En pausa \xB7 \xFAltimo: ${trimmed}${lastToolAction.length > 40 ? "\u2026" : ""}`;
+  }
+  return "Tomando caf\xE9 \xB7 listo para ayudarte";
 }
 function classifyAutomationProp(text) {
   const lower = text.toLowerCase();
@@ -295,8 +399,8 @@ function formatCronSchedule(cronRaw) {
 
 // src/server/brain-watcher.ts
 var ACTIVE_RECENCY_MS = 18e4;
-var BARE_USER_INPUT_RECENCY_MS = 4e4;
-var HOOK_WORKING_STALE_MS = 45e3;
+var BARE_USER_INPUT_RECENCY_MS = 9e4;
+var HOOK_WORKING_STALE_MS = 18e4;
 var HOOK_CACHE_FALLBACK_TTL_MS = 1e4;
 var BETWEEN_STEPS_STALL_MS = 2200;
 var SUBAGENT_TEMP_TTL_MS = 24e4;
@@ -380,37 +484,37 @@ function buildTurnTimeline(steps, nowMs = Date.now()) {
     const upperStatus = step.status.toUpperCase();
     const isCancel = upperStatus === "CANCELLED" || upperStatus === "CANCELED" || upperStatus === "ABORTED" || upperStatus === "INTERRUPTED" || upperStatus === "STOPPED" || upperStatus === "STEP_STATUS_CANCELED" || upperStatus === "STEP_STATUS_CANCELLED" || /(?:CANCEL|ABORT|INTERRUPT)/i.test(upperType) || /user[_\s-]*cancell?ed(?:\s+agent\s+execution)?/i.test(step.summary);
     let kind = "thinking";
-    let label = "\u{1F4AD} Pensando";
+    let label = "\u{1F4AD} Analizando soluci\xF3n";
     if (upperType === "USER_INPUT" || step.source.toUpperCase() === "USER_EXPLICIT" && upperType === "GENERIC" && !isCancel) {
       kind = "thinking";
-      label = "\u{1F4E9} Consulta recibida";
+      label = "\u{1F4E9} Recibi\xF3 tu mensaje";
     } else if (isCancel) {
       kind = "canceled";
-      label = "\u{1F4A5} Cancelado";
+      label = "\u{1F4A5} Solicitud cancelada";
     } else if (step.isError || upperType === "ERROR_MESSAGE" || upperStatus === "ERROR" || upperStatus === "FAILED") {
       kind = "error";
-      label = step.toolNames.length > 0 ? `\u274C Error (${step.toolNames[0]})` : "\u274C Error";
+      label = step.toolNames.length > 0 ? `\u274C Problema (${truncateText(formatToolActionSpanish(step.toolNames[0]), 28)})` : "\u274C Problema detectado";
     } else if (step.toolNames.includes("invoke_subagent")) {
       kind = "subagent";
-      label = "\u{1F91D} Subagentes";
+      label = "\u{1F91D} Coordinando con equipo";
     } else if (step.toolNames.length > 0) {
       kind = "tool";
-      label = `\u{1F527} ${step.toolNames[0]}`;
+      label = `\u{1F527} ${truncateText(formatToolActionSpanish(step.toolNames[0]), 36)}`;
     } else if (upperType === "PLANNER_RESPONSE") {
       const isFinalReply = i === steps.length - 1 && upperStatus === "DONE";
       if (isFinalReply) {
         kind = "reply";
-        label = "\u2705 Respuesta final";
+        label = "\u2705 Respuesta entregada";
       } else {
         kind = "thinking";
-        label = "\u{1F4AD} Pensando";
+        label = "\u{1F4AD} Analizando soluci\xF3n";
       }
     } else if (upperType !== "GENERIC" && upperType !== "SYSTEM_MESSAGE" && upperType !== "THINKING") {
       kind = "tool";
-      label = `\u{1F527} ${upperType.toLowerCase()}`;
+      label = `\u{1F527} ${truncateText(formatToolActionSpanish(upperType), 36)}`;
     } else {
       kind = "thinking";
-      label = "\u{1F4AD} Pensando";
+      label = "\u{1F4AD} Analizando soluci\xF3n";
     }
     turnTimeline.push({
       id: `phase-${step.stepIndex}-${i}`,
@@ -473,13 +577,50 @@ function tempCharacterStyle(seed, fallback) {
     accessory: "badge"
   };
 }
+function humanizeStepSummary(type, cleanedText, stepToolNames, firstToolArgs, contextHint, wasCanceledRecord = false) {
+  if (wasCanceledRecord) {
+    return "Solicitud cancelada por el usuario";
+  }
+  if (/^(?:Created At|Completed At):/i.test(cleanedText) || /^(?:File Path:|Terminal ID:|The command exited with code)/i.test(cleanedText)) {
+    const fileMatch = cleanedText.match(/File Path:\s*[`'"]?(?:devbox:\/\/|file:\/\/)?([^\s\r\n`'"]+)/i) || cleanedText.match(/(?:Created file|Updated file|changes were made.*to:)\s*[`'"]?(?:devbox:\/\/|file:\/\/)?([^\s\r\n`'"]+)/i);
+    const rawFile = fileMatch?.[1]?.split("#")[0]?.replace(/\\/g, "/").replace(/^[`'"]+|[`'"]+$/g, "") ?? "";
+    const fileParts = rawFile.split("/").filter(Boolean);
+    const fn = fileParts[fileParts.length - 1] ?? "";
+    if (/changes were made|Created file|Updated file/i.test(cleanedText)) {
+      return fn ? `Cambios guardados en ${fn}` : "Cambios guardados correctamente";
+    }
+    if (/File Path:/i.test(cleanedText)) {
+      return fn ? `Revis\xF3 el contenido de ${fn}` : "Revis\xF3 archivo del proyecto";
+    }
+    if (/exited with code 0/i.test(cleanedText)) {
+      return "Verificaci\xF3n en el sistema completada sin errores";
+    }
+    if (/exited with code [1-9]/i.test(cleanedText)) {
+      return "La prueba o comando report\xF3 un error para revisar";
+    }
+    if (/Plan mode is off/i.test(cleanedText)) {
+      return "Plan aprobado \xB7 iniciando ejecuci\xF3n";
+    }
+    const stripped = cleanMarkdownForHumans(
+      cleanedText.replace(/Created At:\s*\S+/gi, "").replace(/Completed At:\s*\S+/gi, "").replace(/Terminal ID:\s*\S+/gi, "").replace(/Total Lines:\s*\d+/gi, "").replace(/Total Bytes:\s*\d+/gi, "").replace(/Showing lines \d+ to \d+/gi, "").replace(/The following code has been modified[\s\S]*/i, "")
+    );
+    return stripped ? truncateText(stripped, 140) : "Revisi\xF3n interna completada";
+  }
+  if (stepToolNames.length > 0 && !cleanedText) {
+    return formatToolActionSpanish(stepToolNames[0], firstToolArgs, contextHint);
+  }
+  const humanized = cleanMarkdownForHumans(cleanedText);
+  return humanized ? truncateText(humanized, 140) : type;
+}
 function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   const sanitized = rawText.replace(/\u0000/g, "");
   const lines = sanitized.split(/\r?\n/);
   let title = "";
   let latestSummary = "";
+  let lastUserPromptClean = "";
   let activeTool = null;
-  let currentAction = "En espera";
+  let lastToolActionHuman = null;
+  let currentAction = "Tomando caf\xE9 \xB7 listo para ayudarte";
   let lastStatusRaw = "DONE";
   let errorMessage = null;
   let wasCanceled = false;
@@ -544,11 +685,14 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       lastFinalReplyText = "";
       waitingOnSubagents = false;
       activeTool = null;
+      lastToolActionHuman = null;
       currentTurnSubagentStart = invokedSubagents.length;
       isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
       if (cleaned) {
         hasHumanTurn = true;
-        if (!title) title = truncateText(cleaned, 72);
+        const cleanHumanPrompt = cleanMarkdownForHumans(cleaned);
+        lastUserPromptClean = cleanHumanPrompt;
+        if (!title) title = truncateText(cleanHumanPrompt, 72);
         contentParts.push(cleaned.slice(0, 240));
       }
     } else if (cleaned && contentParts.length < 8) {
@@ -563,15 +707,20 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     }
     const toolCalls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
     const stepToolNames = [];
+    let firstToolArgs;
     for (const tc of toolCalls) {
       if (!tc?.name) continue;
       if (!recordCanceled) {
         wasCanceled = false;
       }
+      if (!firstToolArgs && tc.args) {
+        firstToolArgs = tc.args;
+      }
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
       activeTool = tc.name;
-      currentAction = formatToolActionSpanish(tc.name, tc.args);
+      currentAction = formatToolActionSpanish(tc.name, tc.args, lastUserPromptClean);
+      lastToolActionHuman = currentAction;
       if (SWARM_TOOL_NAMES.has(tc.name.toLowerCase())) {
         isSwarmTurn = true;
       }
@@ -603,7 +752,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
           invokedSubagents.push({
             typeName,
             role,
-            promptSnippet: truncateText(prompt, 110),
+            promptSnippet: truncateText(cleanMarkdownForHumans(prompt), 110),
             zone: classified.zone,
             status: "working"
           });
@@ -633,7 +782,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       isStepError = !wasCanceled && (type === "ERROR_MESSAGE" || status === "ERROR" || status === "FAILED" || Boolean(recordError) || Boolean(errorMessageField) || type === "RUN_COMMAND" && /exited with code [1-9]/i.test(cleaned));
       if (isStepError) {
         errorMessage = truncateText(
-          extractedErr || cleaned || `Error en paso ${record.step_index ?? steps.length}`,
+          cleanMarkdownForHumans(extractedErr || cleaned) || `Problema en paso ${record.step_index ?? steps.length}`,
           140
         );
       } else if (status === "RUNNING" || type === "PLANNER_RESPONSE" && cleaned) {
@@ -645,7 +794,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       lastPlannerHadFinalText = toolCalls.length === 0 && Boolean(text.trim()) && !recordCanceled && !isStepError;
       lastFinalReplyText = lastPlannerHadFinalText ? stripEnvelopeTags(text) : "";
       if (text.trim() && !recordCanceled && !isStepError) {
-        latestSummary = truncateText(text.trim(), 180);
+        latestSummary = truncateText(cleanMarkdownForHumans(text.trim()), 190);
         const currentTurnSubs = invokedSubagents.slice(currentTurnSubagentStart);
         const allCurrentSubsDone = currentTurnSubs.every(
           (s) => s.conversationId && completedSubagentIds.has(s.conversationId.toLowerCase())
@@ -661,7 +810,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       source,
       status,
       createdAt,
-      summary: cleaned ? truncateText(cleaned, 140) : stepToolNames.length > 0 ? `Herramientas: ${stepToolNames.join(", ")}` : type,
+      summary: humanizeStepSummary(type, cleaned, stepToolNames, firstToolArgs, lastUserPromptClean, recordCanceled),
       toolNames: stepToolNames,
       isError: isStepError
     });
@@ -689,6 +838,12 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     }
   }
   const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
+  const zoneForAction = classifyAgentZone({
+    title,
+    activeTool,
+    recentTools,
+    contentSample: contentParts.join(" ").slice(0, 400)
+  }).zone;
   let computedStatus = "idle";
   let turnState = "idle";
   if (wasCanceled) {
@@ -699,7 +854,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     } else {
       computedStatus = "idle";
       turnState = "idle";
-      currentAction = "En espera \xB7 \xFAltimo turno cancelado";
+      currentAction = "En pausa \xB7 \xFAltima consulta cancelada";
     }
   } else if (errorMessage && lastStep?.isError) {
     computedStatus = "error";
@@ -711,15 +866,15 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   } else if (anySubagentStillWorking && ageMs < SUBAGENT_TEMP_TTL_MS) {
     computedStatus = "working";
     turnState = "waiting_subagents";
-    currentAction = activeTool ? currentAction : "Esperando reporte de subagentes...";
+    currentAction = lastToolActionHuman ? lastToolActionHuman : "Esperando reporte del equipo...";
   } else if (turnStillInFlight) {
     computedStatus = "working";
     turnState = "thinking";
-    currentAction = activeTool ? `\u{1F4AD} Analizando (${activeTool})...` : "\u{1F4AD} Pensando respuesta...";
+    currentAction = buildHumanThinkingAction(lastUserPromptClean, zoneForAction, lastToolActionHuman);
   } else {
     computedStatus = "idle";
     turnState = "idle";
-    currentAction = activeTool ? `En espera \xB7 \xFAltimo: ${activeTool}` : "Tomando caf\xE9 \xB7 en espera";
+    currentAction = isBareUserInputTail && !turnDeliveredFinalReply ? "En pausa \xB7 sin respuesta registrada" : buildHumanIdleAction(lastToolActionHuman);
   }
   const isConfirmationTool = activeTool === "ask_question" || activeTool === "exit_plan_mode";
   const isWaitingStatus = /^(WAITING|WAITING_FOR_USER|WAITING_FOR_INPUT|PENDING_APPROVAL)$/.test(lastStatusRaw);
@@ -1203,7 +1358,14 @@ var BrainWatcher = class {
     if (parsed.status !== "working" || item.siblings.length === 0) return;
     for (const sib of item.siblings) {
       if (nowMs - sib.mtimeMs < CANCELED_DISPLAY_TTL_MS && sib.mtimeMs >= item.transcriptMtimeMs - 500 && sib.size > 0) {
-        const titleSlice = parsed.title.slice(0, 20);
+        let lastUserAnchor = "";
+        for (let si = parsed.steps.length - 1; si >= 0; si--) {
+          if (parsed.steps[si].type === "USER_INPUT" && parsed.steps[si].summary) {
+            lastUserAnchor = parsed.steps[si].summary.slice(0, 20);
+            break;
+          }
+        }
+        const titleSlice = lastUserAnchor || parsed.title.slice(0, 20);
         const cachedTail = this.siblingTailCache.get(sib.path);
         let tailMatched = false;
         if (cachedTail && cachedTail.mtimeMs === sib.mtimeMs && cachedTail.size === sib.size && cachedTail.titlePrefix === titleSlice) {
@@ -1219,15 +1381,15 @@ var BrainWatcher = class {
             } finally {
               fs.closeSync(fd);
             }
-            const tailText = buf.toString("latin1");
+            const tailText = buf.toString("latin1").replace(/\u0000/g, "");
             let titleIdx = -1;
-            if (parsed.title.length >= 6 && titleSlice) {
+            if (titleSlice.length >= 4) {
               const rawIdx = tailText.lastIndexOf(titleSlice);
               const utf8AsLatin1 = Buffer.from(titleSlice, "utf8").toString("latin1");
               const utf8Idx = tailText.lastIndexOf(utf8AsLatin1);
               titleIdx = Math.max(rawIdx, utf8Idx);
             }
-            const cancelRe = /User cancell?ed agent execution|USER_CANCELL?ED/gi;
+            const cancelRe = /User cancell?ed agent execution|USER_CANCELL?ED|CORTEX_STEP_STATUS_CANCELL?ED|STEP_STATUS_CANCELL?ED|context cancell?ed/gi;
             let lastCancelIdx = -1;
             let m;
             while ((m = cancelRe.exec(tailText)) !== null) {
@@ -1343,19 +1505,22 @@ var BrainWatcher = class {
           this.applySiblingCancelCheck(refreshed, item, nowMs, matchingHook);
         }
         const lastStep = refreshed.steps[refreshed.steps.length - 1];
-        const recencyCapMs = lastStep?.type === "USER_INPUT" ? BARE_USER_INPUT_RECENCY_MS : ACTIVE_RECENCY_MS;
-        if (refreshed.status === "canceled" && nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
-          refreshed.status = "idle";
-          refreshed.turnState = "idle";
-          refreshed.awaitingConfirmation = false;
-          refreshed.currentAction = "En espera \xB7 \xFAltimo turno cancelado";
-          for (const sub of refreshed.invokedSubagents) {
-            if (sub.status === "canceled") sub.status = "idle";
+        const isBareUserTail = lastStep?.type === "USER_INPUT" && refreshed.invokedSubagents.every((s) => s.status !== "working") && lastStep?.status !== "RUNNING";
+        const recencyCapMs = isBareUserTail ? BARE_USER_INPUT_RECENCY_MS : ACTIVE_RECENCY_MS;
+        if (refreshed.status === "canceled") {
+          if (nowMs - item.mtimeMs > CANCELED_DISPLAY_TTL_MS) {
+            refreshed.status = "idle";
+            refreshed.turnState = "idle";
+            refreshed.awaitingConfirmation = false;
+            refreshed.currentAction = "En pausa \xB7 \xFAltima consulta cancelada";
+            for (const sub of refreshed.invokedSubagents) {
+              if (sub.status === "canceled") sub.status = "idle";
+            }
           }
-        } else if (refreshed.status === "working" && nowMs - item.mtimeMs > recencyCapMs && lastStep?.status !== "RUNNING") {
+        } else if (refreshed.status === "working" && nowMs - item.mtimeMs >= recencyCapMs && lastStep?.status !== "RUNNING") {
           refreshed.status = "idle";
           refreshed.turnState = "idle";
-          refreshed.currentAction = refreshed.activeTool ? `En espera \xB7 \xFAltimo: ${refreshed.activeTool}` : "Tomando caf\xE9 \xB7 en espera";
+          refreshed.currentAction = isBareUserTail && !refreshed.turnDeliveredFinalReply ? "En pausa \xB7 sin respuesta registrada" : buildHumanIdleAction(refreshed.activeTool ? formatToolActionSpanish(refreshed.activeTool) : null);
           if (nowMs - item.mtimeMs > SUBAGENT_TEMP_TTL_MS) {
             for (const sub of refreshed.invokedSubagents) {
               if (sub.status === "working") sub.status = "idle";
@@ -1459,25 +1624,33 @@ var BrainWatcher = class {
           };
         }
       }
-      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? void 0) : hs.status === "canceled" ? "\u{1F4A5} Solicitud cancelada" : hs.status === "working" ? "\u{1F4AD} Procesando consulta..." : "Tomando caf\xE9 \xB7 en espera";
+      const existingZone = existing ? classifyAgentZone({
+        title: existing.title,
+        activeTool: existing.activeTool,
+        recentTools: existing.recentTools,
+        contentSample: existing.contentSample
+      }).zone : "principal";
+      const cleanHookPrompt = hs.lastUserInput ? cleanMarkdownForHumans(stripEnvelopeTags(hs.lastUserInput)) : "";
+      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? void 0, cleanHookPrompt || existing?.title) : hs.status === "canceled" ? "\u{1F4A5} Solicitud cancelada" : hs.status === "working" ? buildHumanThinkingAction(cleanHookPrompt || existing?.title || "", existingZone) : buildHumanIdleAction(null);
       const hookSubs = (hs.spawnedSubagents ?? []).map((s) => {
         const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
         return {
           conversationId: s.tempId,
           typeName: s.typeName,
           role: s.role,
-          promptSnippet: truncateText(s.prompt, 110),
+          promptSnippet: truncateText(cleanMarkdownForHumans(s.prompt), 110),
           zone: cl.zone,
           status: s.status
         };
       });
       if (existing) {
         const hookIsFresh = hs.updatedAtMs >= existing.mtimeMs - 8e3;
-        const transcriptAlreadyFinished = existing.status === "idle" && existing.mtimeMs >= hs.updatedAtMs;
-        const hookResumedAfterCancel = hs.status === "working" && (hs.turnStartedAtMs || 0) > existing.mtimeMs + 1e3;
+        const transcriptAlreadyFinished = existing.status === "idle" && Boolean(existing.turnDeliveredFinalReply) && existing.mtimeMs >= hs.updatedAtMs;
+        const hookResumedAfterCancel = hs.status === "working" && ((hs.turnStartedAtMs || 0) > existing.mtimeMs + 1e3 || hs.updatedAtMs > existing.mtimeMs);
         if (hs.status === "canceled" && (hookIsFresh || existing.status !== "idle")) {
           existing.status = "canceled";
           existing.turnState = "canceled";
+          existing.turnDeliveredFinalReply = false;
           existing.activeTool = null;
           existing.awaitingConfirmation = false;
           existing.currentAction = "\u{1F4A5} Solicitud cancelada";
@@ -1493,6 +1666,7 @@ var BrainWatcher = class {
           if (hookResumedAfterCancel) {
             existing.status = "working";
             existing.turnState = hs.activeTool ? "tool" : "thinking";
+            existing.turnDeliveredFinalReply = false;
             existing.activeTool = hs.activeTool;
             existing.awaitingConfirmation = Boolean(hs.awaitingConfirmation);
             existing.isSwarm = Boolean(hs.isSwarm ?? hs.isSwarmTurn);
@@ -1509,11 +1683,16 @@ var BrainWatcher = class {
         } else if (hookIsFresh || hs.turnActive && hs.updatedAtMs > existing.mtimeMs) {
           existing.status = hs.status;
           existing.turnState = hs.status === "error" ? "error" : hs.turnActive ? hs.activeTool ? "tool" : "thinking" : "idle";
+          if (hs.status === "working") {
+            existing.turnDeliveredFinalReply = false;
+          }
           if (hs.activeTool) existing.activeTool = hs.activeTool;
           if (hs.status === "working") {
             existing.currentAction = hookAction;
           } else if (hs.status === "idle") {
-            existing.currentAction = existing.activeTool ? `En espera \xB7 \xFAltimo: ${existing.activeTool}` : "Tomando caf\xE9 \xB7 en espera";
+            existing.currentAction = buildHumanIdleAction(
+              existing.activeTool ? formatToolActionSpanish(existing.activeTool, void 0, existing.title) : null
+            );
           }
           if (hs.status === "error") {
             existing.awaitingConfirmation = false;
@@ -1539,10 +1718,11 @@ var BrainWatcher = class {
           transcriptPath: hs.transcriptPath || "",
           mtimeMs: hs.updatedAtMs,
           fileSize: 0,
-          title: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 72) : `Sesi\xF3n ${hs.conversationId.slice(0, 8)}`,
-          summary: hs.lastUserInput ? truncateText(stripEnvelopeTags(hs.lastUserInput), 160) : "Sesi\xF3n activa capturada por telemetr\xEDa en vivo.",
+          title: cleanHookPrompt ? truncateText(cleanHookPrompt, 72) : `Sesi\xF3n ${hs.conversationId.slice(0, 8)}`,
+          summary: cleanHookPrompt ? truncateText(cleanHookPrompt, 160) : "Sesi\xF3n activa capturada en vivo.",
           status: hs.status,
           turnState: hs.status === "canceled" ? "canceled" : hs.status === "error" ? "error" : hs.turnActive ? hs.activeTool ? "tool" : "thinking" : "idle",
+          turnDeliveredFinalReply: false,
           activeTool: hs.activeTool,
           currentAction: hookAction,
           recentTools: hs.activeTool ? [hs.activeTool] : [],
@@ -1665,6 +1845,7 @@ var BrainWatcher = class {
         zone: "automatizaciones",
         status,
         turnState: matchingRun?.turnState ?? "idle",
+        turnDeliveredFinalReply: matchingRun?.turnDeliveredFinalReply,
         currentAction: auto.paused ? "\u23F8 Automatizaci\xF3n pausada" : status === "working" ? matchingRun?.currentAction || `\u23F0 Ejecutando (${auto.scheduleLabel})` : status === "error" ? matchingRun?.currentAction || "Alerta en automatizaci\xF3n" : status === "canceled" ? "\u{1F4A5} Automatizaci\xF3n cancelada" : `\u23F0 ${auto.scheduleLabel} \xB7 en espera`,
         activeTool: matchingRun?.activeTool ?? null,
         conversationId: matchingRun?.conversationId ?? null,
@@ -1759,6 +1940,7 @@ var BrainWatcher = class {
         zone: classified.zone,
         status: t.status,
         turnState: t.turnState,
+        turnDeliveredFinalReply: t.turnDeliveredFinalReply,
         currentAction: t.currentAction,
         activeTool: t.activeTool,
         conversationId: t.conversationId,

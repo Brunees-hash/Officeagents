@@ -11,7 +11,7 @@ export type SpritePose =
   | "camera_look"
   | "celebrate";
 
-export type HeldItem = "none" | "coffee" | "folder" | "brush" | "extinguisher" | "wrench" | "box";
+export type HeldItem = "none" | "coffee" | "folder" | "brush" | "extinguisher" | "wrench" | "box" | "garland";
 
 export interface PixelAppearance {
   skin: string;
@@ -245,6 +245,7 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
   const isSitting = pose === "sit_type" || pose === "sit_idle";
   const isTyping = pose === "sit_type";
   const isPanic = pose === "panic";
+  const isInteract = pose === "interact";
   const isCameraLook = pose === "camera_look";
   const isCelebrate = pose === "celebrate";
   const effectiveFacing: Facing = isCameraLook ? "down" : facing;
@@ -261,7 +262,11 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
         : 0
       : isCelebrate
         ? Math.round(-Math.abs(Math.sin(animTime * 10)) * 2.4)
-        : 0;
+        : isInteract
+          ? Math.floor(animTime * 8) % 2 === 0
+            ? -1
+            : 0
+          : 0;
   const panicShakeX = isPanic ? (Math.floor(animTime * 18) % 2 === 0 ? -1 : 1) : 0;
 
   const cx = Math.round(x + panicShakeX);
@@ -351,6 +356,15 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, cx + 5, torsoTop + 1, 2, 4, appearance.jacket ?? appearance.shirt);
     px(ctx, cx - 5, lY, 2, 2, appearance.skin);
     px(ctx, cx + 3, rY, 2, 2, appearance.skin);
+  } else if (isInteract) {
+    // Active reaching & hanging/hammering alternating arms!
+    const workBeat = Math.floor(animTime * 9) % 4;
+    const leftLift = workBeat === 0 || workBeat === 1 ? -4 : -1;
+    const rightLift = workBeat === 2 || workBeat === 3 ? -4 : -1;
+    px(ctx, cx - 7, torsoTop + leftLift, 2, 5, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx - 7, torsoTop + leftLift - 1, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop + rightLift, 2, 5, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx + 5, torsoTop + rightLift - 1, 2, 2, appearance.skin);
   } else {
     const armSwing = isWalking ? (walkStep === 1 ? -1 : walkStep === 3 ? 1 : 0) : 0;
     px(ctx, cx - 7, torsoTop + 1 + armSwing, 2, 5, appearance.jacket ?? appearance.shirt);
@@ -489,12 +503,23 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, dir < 0 ? ex - 3 : ex + 4, ey, 3, 1, "#0f172a");
     px(ctx, dir < 0 ? ex - 4 : ex + 6, ey + 1, 2, 2, "#1e293b");
   } else if (heldItem === "wrench") {
+    const swing = isInteract ? (Math.floor(animTime * 9) % 2 === 0 ? -2 : 0) : 0;
     const wx = effectiveFacing === "left" ? cx - 9 : cx + 6;
-    const wy = torsoTop - 1;
+    const wy = (isInteract ? torsoTop - 7 : torsoTop - 1) + swing;
     px(ctx, wx + 1, wy + 2, 2, 6, "#cbd5e1");
     px(ctx, wx + 2, wy + 3, 1, 5, "#94a3b8");
     px(ctx, wx, wy, 4, 2, "#e2e8f0");
     px(ctx, wx + 1, wy, 2, 1, "#64748b");
+  } else if (heldItem === "garland") {
+    const wave = Math.floor(animTime * 8) % 2 === 0 ? 0 : 1;
+    const gx = cx - 7;
+    const gy = (isInteract ? torsoTop - 7 : torsoTop) + wave;
+    // Festive 3-color hanging ribbon strip held up high!
+    px(ctx, gx, gy, 14, 1, "#0f172a");
+    px(ctx, gx + 1, gy + 1, 4, 3, "#ef4444");
+    px(ctx, gx + 5, gy + 2, 4, 3, "#facc15");
+    px(ctx, gx + 9, gy + 1, 4, 3, "#22c55e");
+    px(ctx, gx + 2, gy + 2, 2, 2, "#ec4899");
   } else if (heldItem === "box") {
     if (effectiveFacing === "up") {
       px(ctx, cx - 6, torsoTop + 1, 2, 5, "#b45309");

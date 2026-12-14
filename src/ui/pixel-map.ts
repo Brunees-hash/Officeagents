@@ -1676,35 +1676,102 @@ export function drawSeasonalDecorations(
               ? ["#f97316", "#9333ea", "#facc15"]
               : ["#ec4899", "#38bdf8", "#facc15"];
 
-    // Open cardboard boxes full of festive decor across Reception, Hallway, Conference & Break Room
-    drawCardboardDecoBox(ctx, 2 * 16 + 2, 15 * 16 + 4, previewPalette);
+    const bannerLabel =
+      eventId === "santa_cruz_24sep"
+        ? "ALISTANDO 24 SEP CAMBA!"
+        : eventId === "patria_bo_6ago"
+          ? "ALISTANDO 6 DE AGOSTO!"
+          : eventId === "navidad"
+            ? "ARMANDO NAVIDAD!"
+            : eventId === "halloween"
+              ? "ARMANDO HALLOWEEN!"
+              : eventId === "carnaval_bo"
+                ? "PREPARANDO CARNAVAL!"
+                : eventId === "ano_nuevo_andino"
+                  ? "ALISTANDO INTI RAYMI!"
+                  : eventId === "ano_nuevo"
+                    ? "PREPARANDO ANO NUEVO!"
+                    : "DECORANDO LA OFI!";
+
+    // 1. Open overflowing cardboard decoration boxes across Reception, Hallway & Break Room
+    drawCardboardDecoBox(ctx, 2 * 16 + 10, 15 * 16 + 4, previewPalette);
     drawCardboardDecoBox(ctx, 4 * 16 + 4, 15 * 16 + 8, previewPalette);
     drawCardboardDecoBox(ctx, 13 * 16 + 2, 9 * 16 + 4, previewPalette);
     drawCardboardDecoBox(ctx, 27 * 16 + 4, 7 * 16 + 2, previewPalette);
 
-    // Wooden step-ladder propped up while decorators hang garlands
+    // 2. Two wooden step-ladders propped against Conference & Break Room partitions!
     drawStepLadder(ctx, 11 * 16 + 2, 9 * 16 - 4);
+    drawStepLadder(ctx, 28 * 16 + 6, 9 * 16 - 4);
 
-    // Half-strung drooping garlands + swaying loose streamer ends!
-    drawBuntingLine(ctx, 1 * 16 + 4, 9 * 16 + 2, 9, 8, previewPalette, 4);
-    drawBuntingLine(ctx, 14 * 16 + 6, 8 * 16 + 2, 9, 8, previewPalette, 5);
-    const sway = Math.round(Math.sin(animTime * 3.2) * 2);
-    pxRect(ctx, 14 * 16 + 78, 8 * 16 + 3, 2, 10, previewPalette[0]);
-    pxRect(ctx, 14 * 16 + 78 + sway, 8 * 16 + 13, 2, 8, previewPalette[1]);
+    // 3. Bold drooping garlands (~75% hung across Gerencia, Juntas, Cafetería, Recepción & Rincón Creativo)
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 14, 8, previewPalette, 3);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 14, 8, previewPalette, 5);
+    drawBuntingLine(ctx, 29 * 16 + 2, 9 * 16 + 2, 12, 8, previewPalette, 4);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 8, 8, previewPalette, 2);
+    drawBuntingLine(ctx, 2 * 16, 18 * 16 + 6, 10, 8, previewPalette, 3);
 
-    // "PREPARANDO FIESTA..." banner half-hung on Break Room back wall
+    // Swaying loose unpinned streamer tails + blinking test lights!
+    const sway = Math.round(Math.sin(animTime * 4.2) * 3);
+    const swayB = Math.round(Math.cos(animTime * 3.8) * 2);
+    pxRect(ctx, 14 * 16 + 114, 8 * 16 + 2, 2, 10, previewPalette[0]);
+    pxRect(ctx, 14 * 16 + 114 + sway, 8 * 16 + 12, 3, 9, previewPalette[1]);
+    pxRect(ctx, 2 * 16 + 82, 18 * 16 + 6, 2, 8, previewPalette[2]);
+    pxRect(ctx, 2 * 16 + 82 + swayB, 18 * 16 + 14, 3, 6, previewPalette[0]);
+
+    // 4. Event-specific centerpiece already unpacked in Reception & Conference Table!
+    if (eventId === "navidad") {
+      drawGrandChristmasTree(ctx, 1 * 16 + 10, 15 * 16 + 2, animTime);
+      drawConferenceTableRunner(ctx, "#b91c1c", "#facc15");
+      // Two Santa stockings already pinned on the kitchen counter
+      for (let i = 0; i < 2; i++) {
+        const sx = 30 * 16 + 12 + i * 22;
+        const sy = 3 * 16 + 10;
+        pxRect(ctx, sx, sy, 5, 2, "#f8fafc");
+        pxRect(ctx, sx + 1, sy + 2, 4, 5, "#dc2626");
+        pxRect(ctx, sx + 1, sy + 6, 6, 3, "#dc2626");
+      }
+    } else if (eventId === "santa_cruz_24sep") {
+      drawPottedTajiboTree(ctx, 1 * 16 + 10, 15 * 16 + 2, animTime);
+      drawSombreroSao(ctx, 5 * 16 + 6, 13 * 16 + 8);
+      drawStandingFlag(ctx, 1 * 16 + 9, 17 * 16 + 4, ["#16a34a", "#ffffff", "#16a34a"], animTime, 28);
+      drawBalloonCluster(ctx, 4 * 16 + 12, 16 * 16 + 10, previewPalette, animTime, 0);
+      drawConferenceTableRunner(ctx, "#16a34a", "#ffffff");
+    } else if (eventId === "patria_bo_6ago") {
+      drawStandingFlag(ctx, 1 * 16 + 10, 17 * 16 + 4, ["#dc2626", "#facc15", "#16a34a"], animTime, 30);
+      drawBalloonCluster(ctx, 3 * 16 + 12, 16 * 16 + 10, previewPalette, animTime, 0.5);
+      drawConferenceTableRunner(ctx, "#dc2626", "#facc15");
+    } else if (eventId === "halloween") {
+      drawJackOLantern(ctx, 1 * 16 + 6, 15 * 16 + 10, animTime, true);
+      drawJackOLantern(ctx, 17 * 16 + 8, 5 * 16 + 6, animTime + 1.1, false);
+      drawJackOLantern(ctx, 32 * 16 + 2, 6 * 16 + 1, animTime + 2.0, false);
+      drawSpiderWeb(ctx, "tl", 14, 8, animTime);
+      drawConferenceTableRunner(ctx, "#3b0764", "#f97316");
+    } else if (eventId === "ano_nuevo_andino") {
+      drawWiphalaGrid(ctx, 1 * 16 + 8, 15 * 16 + 6, 4);
+      drawConferenceTableRunner(ctx, "#d97706", "#facc15");
+    } else {
+      drawBalloonCluster(ctx, 2 * 16 + 8, 16 * 16 + 10, previewPalette, animTime, 0);
+      drawBalloonCluster(ctx, 38 * 16, 6 * 16 + 10, previewPalette, animTime, 1.9);
+      drawConferenceTableRunner(ctx, previewPalette[0], previewPalette[1]);
+    }
+
+    // 5. Wall banner actively being hung on Break Room wall with blinking golden pins
     drawWallBanner(
       ctx,
-      29 * 16 + 8,
+      29 * 16 + 4,
       10,
-      140,
-      20,
+      148,
+      21,
       "#1e293b",
       "#f59e0b",
       previewPalette[0],
-      "DECORANDO LA OFI...",
+      bannerLabel,
       "#fef08a",
     );
+    if (twinkle % 2 === 0) {
+      pxRect(ctx, 29 * 16 + 2, 9, 3, 3, "#fef08a");
+      pxRect(ctx, 29 * 16 + 151, 9, 3, 3, "#fef08a");
+    }
     return;
   }
 
