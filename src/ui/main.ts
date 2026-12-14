@@ -1174,13 +1174,15 @@ function renderChrome(forceTopRender = true): void {
                  <div class="settings-row">
                    <select id="seasonal-mode" class="settings-select" aria-label="Modo de decoración por épocas">
                      <option value="auto" ${seasonalMode === "auto" ? "selected" : ""}>Automática (Calendario BO + Camba)</option>
-                     <option value="preview_decorators" ${seasonalMode === "preview_decorators" ? "selected" : ""}>🎬 Previsualizar Decoradores</option>
-                     <option value="santa_cruz_24sep" ${seasonalMode === "santa_cruz_24sep" ? "selected" : ""}>24 Sep · Santa Cruz (Estilo Camba)</option>
-                     <option value="patria_bo_6ago" ${seasonalMode === "patria_bo_6ago" ? "selected" : ""}>6 Ago · Fiestas Patrias BO</option>
-                     <option value="navidad" ${seasonalMode === "navidad" ? "selected" : ""}>Navidad</option>
-                     <option value="carnaval_bo" ${seasonalMode === "carnaval_bo" ? "selected" : ""}>Carnaval Cruceño</option>
-                     <option value="halloween" ${seasonalMode === "halloween" ? "selected" : ""}>Halloween</option>
-                     <option value="ano_nuevo" ${seasonalMode === "ano_nuevo" ? "selected" : ""}>Año Nuevo</option>
+                     <option value="preview_decorators" ${seasonalMode === "preview_decorators" ? "selected" : ""}>🎬 Previsualizar Decoradores (2 días antes)</option>
+                     <option value="santa_cruz_24sep" ${seasonalMode === "santa_cruz_24sep" ? "selected" : ""}>🌴 24 Sep · Santa Cruz (Estilo Camba)</option>
+                     <option value="patria_bo_6ago" ${seasonalMode === "patria_bo_6ago" ? "selected" : ""}>🇧🇴 6 Ago · Fiestas Patrias BO</option>
+                     <option value="carnaval_bo" ${seasonalMode === "carnaval_bo" ? "selected" : ""}>🎭 Carnaval Cruceño</option>
+                     <option value="ano_nuevo_andino" ${seasonalMode === "ano_nuevo_andino" ? "selected" : ""}>☀️ 21 Jun · Año Nuevo Andino (Wiphala + Inti)</option>
+                     <option value="dia_trabajo" ${seasonalMode === "dia_trabajo" ? "selected" : ""}>🛠️ 1 May · Día del Trabajo</option>
+                     <option value="halloween" ${seasonalMode === "halloween" ? "selected" : ""}>🎃 Halloween</option>
+                     <option value="navidad" ${seasonalMode === "navidad" ? "selected" : ""}>🎄 Navidad</option>
+                     <option value="ano_nuevo" ${seasonalMode === "ano_nuevo" ? "selected" : ""}>🎆 Año Nuevo</option>
                      <option value="none" ${seasonalMode === "none" ? "selected" : ""}>Sin decoración</option>
                    </select>
                  </div>

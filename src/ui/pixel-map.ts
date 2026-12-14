@@ -1208,35 +1208,451 @@ function drawBuntingLine(
   count: number,
   step: number,
   palette: string[],
+  droop = 3,
 ): void {
-  pxRect(ctx, startX, y, count * step, 1, "rgba(30, 41, 59, 0.45)");
+  const totalW = count * step;
   for (let i = 0; i < count; i++) {
+    const t = count > 1 ? i / (count - 1) : 0.5;
+    const sag = Math.round(Math.sin(t * Math.PI) * droop);
     const bx = startX + i * step;
+    const by = y + sag;
     const color = palette[i % palette.length];
-    pxRect(ctx, bx, y + 1, Math.max(2, step - 2), 2, color);
-    pxRect(ctx, bx + 1, y + 3, Math.max(1, step - 4), 1, color);
+    const pw = Math.max(4, step - 1);
+
+    // String segment
+    pxRect(ctx, bx, by, step, 1, "#1e293b");
+    // Pennant drop shadow / dark outline
+    pxRect(ctx, bx, by + 1, pw, 3, "rgba(15, 23, 42, 0.55)");
+    pxRect(ctx, bx + 1, by + 4, Math.max(2, pw - 2), 2, "rgba(15, 23, 42, 0.55)");
+    pxRect(ctx, bx + Math.floor(pw / 2), by + 6, 1, 1, "rgba(15, 23, 42, 0.55)");
+    // Vivid pennant body
+    pxRect(ctx, bx, by + 1, pw - 1, 2, color);
+    pxRect(ctx, bx + 1, by + 3, Math.max(2, pw - 3), 2, color);
+    pxRect(ctx, bx + Math.floor((pw - 1) / 2), by + 5, 1, 1, color);
+    // Crisp highlight pixel
+    pxRect(ctx, bx + 1, by + 1, 1, 1, "rgba(255, 255, 255, 0.55)");
+  }
+  // End knots on wall
+  pxRect(ctx, startX - 1, y - 1, 2, 3, "#1e293b");
+  pxRect(ctx, startX + totalW, y - 1, 2, 3, "#1e293b");
+}
+
+function drawWallBanner(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  bg: string,
+  border: string,
+  stripeColor: string,
+  label: string,
+  textColor: string,
+): void {
+  // Hanging cords
+  pxRect(ctx, x + 6, y - 3, 1, 4, "#334155");
+  pxRect(ctx, x + w - 7, y - 3, 1, 4, "#334155");
+  // Drop shadow
+  pxRect(ctx, x + 2, y + 2, w, h, "rgba(15, 23, 42, 0.35)");
+  // Outer border + inner body
+  pxRect(ctx, x, y, w, h, border);
+  pxRect(ctx, x + 2, y + 2, w - 4, h - 4, bg);
+  // Decorative top & bottom accent trim
+  pxRect(ctx, x + 2, y + 2, w - 4, 2, stripeColor);
+  pxRect(ctx, x + 2, y + h - 4, w - 4, 2, stripeColor);
+  // Corner gold studs
+  pxRect(ctx, x + 2, y + 2, 2, 2, "#facc15");
+  pxRect(ctx, x + w - 4, y + 2, 2, 2, "#facc15");
+  pxRect(ctx, x + 2, y + h - 4, 2, 2, "#facc15");
+  pxRect(ctx, x + w - 4, y + h - 4, 2, 2, "#facc15");
+  // Crisp centered pixel banner text
+  ctx.save();
+  ctx.font = "bold 8px monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(15, 23, 42, 0.5)";
+  ctx.fillText(label, Math.round(x + w / 2) + 1, Math.round(y + h / 2) + 1);
+  ctx.fillStyle = textColor;
+  ctx.fillText(label, Math.round(x + w / 2), Math.round(y + h / 2));
+  ctx.restore();
+}
+
+function drawBalloonCluster(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  colors: string[],
+  animTime: number,
+  seed: number,
+): void {
+  const offsets = [
+    { dx: -6, dy: -16 },
+    { dx: 1, dy: -21 },
+    { dx: 7, dy: -14 },
+  ];
+  // Strings converging to tie point
+  for (let i = 0; i < offsets.length; i++) {
+    const bob = Math.round(Math.sin(animTime * 2.4 + seed + i * 1.4) * 1.5);
+    const bx = x + offsets[i].dx;
+    const by = y + offsets[i].dy + bob;
+    const c = colors[i % colors.length];
+    // Thin string down to anchor
+    const midX = Math.round((bx + 3 + x) / 2);
+    const midY = Math.round((by + 9 + y) / 2);
+    pxRect(ctx, bx + 3, by + 9, 1, Math.max(2, midY - (by + 9)), "rgba(226, 232, 240, 0.7)");
+    pxRect(ctx, midX, midY, 1, Math.max(2, y - midY), "rgba(226, 232, 240, 0.7)");
+    // Balloon silhouette with dark outline
+    pxRect(ctx, bx + 1, by, 5, 1, "#0f172a");
+    pxRect(ctx, bx, by + 1, 7, 6, "#0f172a");
+    pxRect(ctx, bx + 1, by + 7, 5, 1, "#0f172a");
+    // Balloon fill
+    pxRect(ctx, bx + 1, by + 1, 5, 6, c);
+    pxRect(ctx, bx + 2, by + 7, 3, 1, c);
+    // Knot
+    pxRect(ctx, bx + 3, by + 8, 1, 1, c);
+    // Specular highlight
+    pxRect(ctx, bx + 2, by + 2, 1, 2, "rgba(255, 255, 255, 0.78)");
+  }
+  // Ribbon anchor weight
+  pxRect(ctx, x - 1, y - 1, 3, 3, "#facc15");
+}
+
+function drawStandingFlag(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  stripes: [string, string, string],
+  animTime: number,
+  poleH = 28,
+): void {
+  const wave = Math.floor(animTime * 4) % 4;
+  // Weighted wood & gold base
+  pxRect(ctx, x - 4, y + 1, 9, 3, "#451a03");
+  pxRect(ctx, x - 3, y, 7, 2, "#92400e");
+  pxRect(ctx, x - 1, y - 1, 3, 2, "#facc15");
+  // Tall metallic pole + finial
+  pxRect(ctx, x, y - poleH, 2, poleH, "#cbd5e1");
+  pxRect(ctx, x, y - poleH, 1, poleH, "#f8fafc");
+  pxRect(ctx, x - 1, y - poleH - 3, 4, 3, "#facc15");
+  pxRect(ctx, x, y - poleH - 4, 2, 1, "#fef08a");
+  // Waving flag cloth (18x12)
+  const fx = x + 2;
+  const fy = y - poleH + 1;
+  for (let col = 0; col < 18; col++) {
+    const dy = col > 4 ? Math.round(Math.sin((col * 0.45) - wave * 1.1) * 1.1) : 0;
+    pxRect(ctx, fx + col, fy + dy - 1, 1, 14, "rgba(15, 23, 42, 0.35)");
+    pxRect(ctx, fx + col, fy + dy, 1, 4, stripes[0]);
+    pxRect(ctx, fx + col, fy + dy + 4, 1, 4, stripes[1]);
+    pxRect(ctx, fx + col, fy + dy + 8, 1, 4, stripes[2]);
+    // Fabric fold shading
+    if (dy < 0) {
+      pxRect(ctx, fx + col, fy + dy, 1, 12, "rgba(255, 255, 255, 0.14)");
+    } else if (dy > 0) {
+      pxRect(ctx, fx + col, fy + dy, 1, 12, "rgba(15, 23, 42, 0.14)");
+    }
   }
 }
 
 function drawTajiboCluster(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  pxRect(ctx, x, y + 1, 3, 2, "#ec4899");
-  pxRect(ctx, x + 1, y, 2, 2, "#f472b6");
-  pxRect(ctx, x + 2, y + 1, 1, 1, "#fdf2f8");
+  pxRect(ctx, x, y + 1, 7, 4, "#be185d");
+  pxRect(ctx, x + 1, y, 5, 5, "#ec4899");
+  pxRect(ctx, x + 2, y + 1, 4, 3, "#f472b6");
+  pxRect(ctx, x + 3, y + 1, 2, 1, "#fdf2f8");
+  pxRect(ctx, x + 1, y + 3, 1, 1, "#fbcfe8");
+}
+
+function drawPottedTajiboTree(ctx: CanvasRenderingContext2D, x: number, y: number, animTime: number): void {
+  const sway = Math.round(Math.sin(animTime * 1.8) * 1);
+  // Shadow
+  pxRect(ctx, x + 2, y + 24, 16, 4, "rgba(15, 23, 42, 0.28)");
+  // Terracotta pot
+  pxRect(ctx, x + 4, y + 17, 12, 9, "#9a3412");
+  pxRect(ctx, x + 3, y + 15, 14, 3, "#c2410c");
+  pxRect(ctx, x + 5, y + 18, 3, 6, "#ea580c");
+  // Gnarled trunk & branches
+  pxRect(ctx, x + 8, y + 7, 4, 9, "#5c3a21");
+  pxRect(ctx, x + 5, y + 8, 4, 2, "#5c3a21");
+  pxRect(ctx, x + 11, y + 6, 4, 2, "#5c3a21");
+  // Lush pink Tajibo canopy!
+  pxRect(ctx, x + 1 + sway, y + 1, 18, 9, "#be185d");
+  pxRect(ctx, x + 3 + sway, y - 3, 14, 11, "#db2777");
+  pxRect(ctx, x + 2 + sway, y + 1, 15, 7, "#ec4899");
+  pxRect(ctx, x + 5 + sway, y - 2, 10, 6, "#f472b6");
+  pxRect(ctx, x + 4 + sway, y + 2, 4, 3, "#f9a8d4");
+  pxRect(ctx, x + 12 + sway, y, 4, 3, "#fbcfe8");
+  pxRect(ctx, x + 8 + sway, y - 1, 3, 2, "#fdf2f8");
+}
+
+function drawSombreroSao(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  // Drop shadow
+  pxRect(ctx, x, y + 6, 16, 3, "rgba(15, 23, 42, 0.35)");
+  // Wide woven palm-straw brim
+  pxRect(ctx, x, y + 4, 16, 3, "#92400e");
+  pxRect(ctx, x + 1, y + 4, 14, 2, "#fde68a");
+  pxRect(ctx, x + 2, y + 5, 12, 1, "#f59e0b");
+  // Rounded woven crown
+  pxRect(ctx, x + 3, y + 1, 10, 4, "#d97706");
+  pxRect(ctx, x + 4, y, 8, 4, "#fef3c7");
+  pxRect(ctx, x + 5, y - 1, 6, 2, "#fde68a");
+  // Cruceño green ribbon band
+  pxRect(ctx, x + 4, y + 3, 8, 2, "#16a34a");
+  pxRect(ctx, x + 6, y + 3, 4, 1, "#ffffff");
+}
+
+function drawWreath(ctx: CanvasRenderingContext2D, cx: number, cy: number, animTime: number): void {
+  const twinkle = Math.floor(animTime * 4);
+  pxRect(ctx, cx - 7, cy - 7, 14, 14, "#14532d");
+  pxRect(ctx, cx - 6, cy - 6, 12, 12, "#16a34a");
+  pxRect(ctx, cx - 3, cy - 3, 6, 6, "#3b2f26"); // Hollow center
+  // Red holly bow on top
+  pxRect(ctx, cx - 4, cy - 7, 8, 3, "#dc2626");
+  pxRect(ctx, cx - 2, cy - 8, 4, 4, "#ef4444");
+  pxRect(ctx, cx - 3, cy - 4, 2, 3, "#dc2626");
+  pxRect(ctx, cx + 1, cy - 4, 2, 3, "#dc2626");
+  // Twinkling ornaments around wreath
+  pxRect(ctx, cx - 5, cy - 1, 2, 2, twinkle % 2 === 0 ? "#facc15" : "#ef4444");
+  pxRect(ctx, cx + 3, cy - 1, 2, 2, twinkle % 2 === 0 ? "#38bdf8" : "#facc15");
+  pxRect(ctx, cx - 1, cy + 4, 2, 2, twinkle % 2 === 1 ? "#ef4444" : "#f472b6");
+}
+
+function drawGrandChristmasTree(ctx: CanvasRenderingContext2D, x: number, y: number, animTime: number): void {
+  const twinkle = Math.floor(animTime * 3.5);
+  // Warm floor glow under tree
+  ctx.save();
+  const treeGlow = ctx.createRadialGradient(x + 14, y + 16, 4, x + 14, y + 16, 30);
+  treeGlow.addColorStop(0, "rgba(250, 204, 21, 0.22)");
+  treeGlow.addColorStop(0.6, "rgba(34, 197, 94, 0.12)");
+  treeGlow.addColorStop(1, "rgba(250, 204, 21, 0)");
+  ctx.fillStyle = treeGlow;
+  ctx.fillRect(x - 16, y - 14, 60, 60);
+  ctx.restore();
+
+  // Red circular tree skirt + shadow
+  pxRect(ctx, x + 2, y + 29, 24, 7, "rgba(15, 23, 42, 0.3)");
+  pxRect(ctx, x + 3, y + 28, 22, 6, "#b91c1c");
+  pxRect(ctx, x + 5, y + 29, 18, 4, "#dc2626");
+  pxRect(ctx, x + 3, y + 32, 22, 1, "#facc15");
+
+  // Sturdy wood trunk
+  pxRect(ctx, x + 11, y + 25, 6, 6, "#78350f");
+  pxRect(ctx, x + 12, y + 25, 2, 6, "#92400e");
+
+  // 4 lush layered pine tiers with depth shadows & snow tips
+  pxRect(ctx, x + 1, y + 20, 26, 7, "#14532d");
+  pxRect(ctx, x + 2, y + 19, 24, 6, "#15803d");
+  pxRect(ctx, x + 3, y + 14, 22, 6, "#14532d");
+  pxRect(ctx, x + 4, y + 13, 20, 6, "#16a34a");
+  pxRect(ctx, x + 6, y + 8, 16, 6, "#15803d");
+  pxRect(ctx, x + 7, y + 7, 14, 5, "#16a34a");
+  pxRect(ctx, x + 9, y + 2, 10, 6, "#16a34a");
+  pxRect(ctx, x + 11, y - 1, 6, 4, "#22c55e");
+
+  // Snow dust tufts on bough edges
+  pxRect(ctx, x + 2, y + 23, 3, 1, "#e2e8f0");
+  pxRect(ctx, x + 23, y + 23, 3, 1, "#e2e8f0");
+  pxRect(ctx, x + 4, y + 17, 3, 1, "#e2e8f0");
+  pxRect(ctx, x + 21, y + 17, 3, 1, "#e2e8f0");
+  pxRect(ctx, x + 7, y + 11, 2, 1, "#f8fafc");
+  pxRect(ctx, x + 19, y + 11, 2, 1, "#f8fafc");
+
+  // Golden tinsel swoops
+  pxRect(ctx, x + 8, y + 8, 12, 1, "#fde047");
+  pxRect(ctx, x + 5, y + 15, 18, 1, "#fde047");
+  pxRect(ctx, x + 3, y + 21, 22, 1, "#fde047");
+
+  // Glowing golden star topper
+  const starBright = twinkle % 2 === 0;
+  pxRect(ctx, x + 13, y - 8, 2, 8, starBright ? "#fef08a" : "#facc15");
+  pxRect(ctx, x + 10, y - 5, 8, 2, starBright ? "#fef08a" : "#facc15");
+  pxRect(ctx, x + 12, y - 6, 4, 4, "#ffffff");
+
+  // 8 bright twinkling ornaments
+  const baubles: Array<[number, number, string, string]> = [
+    [x + 6, y + 22, "#ef4444", "#fca5a5"],
+    [x + 13, y + 23, "#38bdf8", "#bae6fd"],
+    [x + 20, y + 22, "#facc15", "#fef08a"],
+    [x + 7, y + 16, "#f472b6", "#fbcfe8"],
+    [x + 14, y + 16, "#ef4444", "#facc15"],
+    [x + 19, y + 16, "#38bdf8", "#ffffff"],
+    [x + 10, y + 10, "#facc15", "#ef4444"],
+    [x + 16, y + 9, "#f472b6", "#38bdf8"],
+  ];
+  for (let i = 0; i < baubles.length; i++) {
+    const [bx, by, c1, c2] = baubles[i];
+    const lit = (twinkle + i) % 2 === 0;
+    pxRect(ctx, bx, by, 3, 3, lit ? c1 : c2);
+    if (lit) pxRect(ctx, bx, by, 1, 1, "#ffffff");
+  }
+
+  // Wrapped colorful Christmas gifts around the base!
+  // Gift 1 (red & gold)
+  pxRect(ctx, x - 1, y + 27, 8, 7, "#dc2626");
+  pxRect(ctx, x + 2, y + 27, 2, 7, "#facc15");
+  pxRect(ctx, x - 1, y + 30, 8, 1, "#facc15");
+  pxRect(ctx, x + 1, y + 26, 4, 1, "#fde047");
+  // Gift 2 (cyan & white)
+  pxRect(ctx, x + 20, y + 28, 8, 6, "#0284c7");
+  pxRect(ctx, x + 23, y + 28, 2, 6, "#f8fafc");
+  pxRect(ctx, x + 20, y + 30, 8, 1, "#f8fafc");
+  pxRect(ctx, x + 22, y + 27, 4, 1, "#e0f2fe");
+  // Gift 3 (emerald & magenta)
+  pxRect(ctx, x + 10, y + 30, 7, 5, "#16a34a");
+  pxRect(ctx, x + 13, y + 30, 1, 5, "#f472b6");
+  pxRect(ctx, x + 10, y + 32, 7, 1, "#f472b6");
+}
+
+function drawJackOLantern(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  animTime: number,
+  large: boolean,
+): void {
+  const flicker = Math.sin(animTime * 11 + x) > -0.35;
+  const glowColor = flicker ? "#fef08a" : "#f59e0b";
+  const w = large ? 15 : 11;
+  const h = large ? 12 : 9;
+
+  // Warm eerie orange aura halo
+  ctx.save();
+  const r = large ? 22 : 15;
+  const grad = ctx.createRadialGradient(x + w / 2, y + h / 2, 2, x + w / 2, y + h / 2, r);
+  grad.addColorStop(0, flicker ? "rgba(251, 146, 60, 0.38)" : "rgba(249, 115, 22, 0.22)");
+  grad.addColorStop(1, "rgba(249, 115, 22, 0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(x + w / 2 - r, y + h / 2 - r, r * 2, r * 2);
+  ctx.restore();
+
+  // Shadow & green curled stem
+  pxRect(ctx, x + 1, y + h - 1, w - 2, 3, "rgba(15, 23, 42, 0.35)");
+  pxRect(ctx, x + Math.floor(w / 2) - 1, y - 3, 3, 4, "#15803d");
+  pxRect(ctx, x + Math.floor(w / 2) + 1, y - 4, 2, 2, "#22c55e");
+
+  // Ribbed pumpkin body
+  pxRect(ctx, x + 1, y, w - 2, h, "#9a3412");
+  pxRect(ctx, x, y + 2, w, h - 4, "#c2410c");
+  pxRect(ctx, x + 1, y + 1, w - 2, h - 2, "#ea580c");
+  pxRect(ctx, x + 3, y + 1, w - 6, h - 2, "#f97316");
+
+  // Glowing carved face
+  if (large) {
+    pxRect(ctx, x + 3, y + 3, 3, 2, glowColor);
+    pxRect(ctx, x + 4, y + 2, 1, 1, glowColor);
+    pxRect(ctx, x + 9, y + 3, 3, 2, glowColor);
+    pxRect(ctx, x + 10, y + 2, 1, 1, glowColor);
+    pxRect(ctx, x + 7, y + 5, 1, 2, glowColor);
+    // Jagged grin
+    pxRect(ctx, x + 3, y + 8, 9, 2, glowColor);
+    pxRect(ctx, x + 5, y + 8, 1, 1, "#ea580c");
+    pxRect(ctx, x + 9, y + 9, 1, 1, "#ea580c");
+  } else {
+    pxRect(ctx, x + 2, y + 2, 2, 2, glowColor);
+    pxRect(ctx, x + 7, y + 2, 2, 2, glowColor);
+    pxRect(ctx, x + 2, y + 6, 7, 2, glowColor);
+    pxRect(ctx, x + 4, y + 6, 1, 1, "#ea580c");
+    pxRect(ctx, x + 6, y + 7, 1, 1, "#ea580c");
+  }
+}
+
+function drawSpiderWeb(
+  ctx: CanvasRenderingContext2D,
+  corner: "tl" | "tr",
+  x: number,
+  y: number,
+  animTime: number,
+): void {
+  const dir = corner === "tl" ? 1 : -1;
+  const web = "rgba(241, 245, 249, 0.72)";
+  const webSoft = "rgba(226, 232, 240, 0.45)";
+  // Spokes
+  pxRect(ctx, corner === "tl" ? x : x - 24, y, 24, 1, web);
+  pxRect(ctx, x, y, 1, 24, web);
+  for (let i = 0; i < 20; i += 2) {
+    pxRect(ctx, x + dir * i, y + i, 2, 1, web);
+    pxRect(ctx, x + dir * i, y + Math.floor(i * 0.45), 2, 1, webSoft);
+    pxRect(ctx, x + dir * Math.floor(i * 0.45), y + i, 1, 2, webSoft);
+  }
+  // Concentric arcs
+  for (const r of [7, 13, 19]) {
+    for (let step = 0; step <= r; step += 2) {
+      const ay = Math.round(Math.sqrt(Math.max(0, r * r - step * step)));
+      pxRect(ctx, x + dir * step, y + ay, 1, 1, webSoft);
+    }
+  }
+  // Bobbing pixel spider on silk thread!
+  const drop = 14 + Math.round(Math.sin(animTime * 2.2 + (corner === "tl" ? 0 : 2)) * 5);
+  const sx = x + dir * 13;
+  pxRect(ctx, sx, y + 1, 1, drop, "rgba(241, 245, 249, 0.55)");
+  pxRect(ctx, sx - 2, y + drop, 5, 4, "#0f172a");
+  pxRect(ctx, sx - 3, y + drop + 1, 1, 2, "#0f172a");
+  pxRect(ctx, sx + 3, y + drop + 1, 1, 2, "#0f172a");
+  pxRect(ctx, sx - 1, y + drop + 1, 1, 1, "#ef4444");
+  pxRect(ctx, sx + 1, y + drop + 1, 1, 1, "#ef4444");
+}
+
+function drawWiphalaGrid(ctx: CanvasRenderingContext2D, x: number, y: number, cell: number): void {
+  const wiphala = ["#ffffff", "#facc15", "#fb923c", "#dc2626", "#9333ea", "#2563eb", "#16a34a"];
+  pxRect(ctx, x - 1, y - 1, cell * 7 + 2, cell * 7 + 2, "#0f172a");
+  for (let row = 0; row < 7; row++) {
+    for (let col = 0; col < 7; col++) {
+      pxRect(ctx, x + col * cell, y + row * cell, cell, cell, wiphala[(col + row) % 7]);
+    }
+  }
 }
 
 function drawCardboardDecoBox(ctx: CanvasRenderingContext2D, x: number, y: number, accentPalette: string[]): void {
-  pxRect(ctx, x, y + 2, 12, 8, "#b45309");
-  pxRect(ctx, x + 1, y + 1, 10, 2, "#78350f"); // Open interior
-  pxRect(ctx, x - 1, y + 1, 3, 2, "#d97706"); // Left flap
-  pxRect(ctx, x + 10, y + 1, 3, 2, "#d97706"); // Right flap
-  // Festive ribbons peeking out of box
-  pxRect(ctx, x + 2, y, 3, 2, accentPalette[0] ?? "#22c55e");
-  pxRect(ctx, x + 6, y - 1, 3, 3, accentPalette[1] ?? "#facc15");
-  pxRect(ctx, x + 4, y + 4, 4, 2, "#fde68a");
+  // Shadow
+  pxRect(ctx, x + 1, y + 11, 15, 3, "rgba(15, 23, 42, 0.28)");
+  // Big open cardboard box
+  pxRect(ctx, x, y + 3, 15, 10, "#92400e");
+  pxRect(ctx, x + 1, y + 4, 13, 8, "#b45309");
+  pxRect(ctx, x + 1, y + 1, 13, 3, "#451a03"); // Open dark interior
+  // Open angled flaps
+  pxRect(ctx, x - 2, y + 1, 4, 3, "#d97706");
+  pxRect(ctx, x + 13, y + 1, 4, 3, "#d97706");
+  // Shipping tape + label
+  pxRect(ctx, x + 4, y + 6, 7, 3, "#fef3c7");
+  pxRect(ctx, x + 5, y + 7, 5, 1, "#92400e");
+  // Overflowing festive ribbons & ornaments peeking out!
+  pxRect(ctx, x + 2, y - 2, 4, 4, accentPalette[0] ?? "#22c55e");
+  pxRect(ctx, x + 7, y - 3, 4, 5, accentPalette[1] ?? "#facc15");
+  pxRect(ctx, x + 10, y - 1, 3, 3, accentPalette[2] ?? "#ec4899");
+  pxRect(ctx, x + 3, y - 1, 1, 1, "#ffffff");
+}
+
+function drawStepLadder(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  pxRect(ctx, x + 1, y + 19, 13, 3, "rgba(15, 23, 42, 0.25)");
+  // Left & right wooden A-frame rails
+  pxRect(ctx, x + 1, y, 2, 20, "#92400e");
+  pxRect(ctx, x + 10, y, 2, 20, "#92400e");
+  pxRect(ctx, x + 12, y + 2, 2, 18, "#78350f");
+  // Top platform
+  pxRect(ctx, x, y - 1, 14, 3, "#d97706");
+  // Steps
+  pxRect(ctx, x + 3, y + 5, 7, 2, "#f59e0b");
+  pxRect(ctx, x + 3, y + 10, 7, 2, "#f59e0b");
+  pxRect(ctx, x + 3, y + 15, 7, 2, "#f59e0b");
+}
+
+function drawConferenceTableRunner(
+  ctx: CanvasRenderingContext2D,
+  mainColor: string,
+  stripeColor: string,
+): void {
+  // Centered runner along mahogany conference table (15*16..21*16, y=5*16..6*16+10)
+  const rx = 15 * 16 + 8;
+  const ry = 5 * 16 + 8;
+  const rw = 6 * 16 - 16;
+  pxRect(ctx, rx, ry, rw, 10, mainColor);
+  pxRect(ctx, rx, ry + 1, rw, 1, stripeColor);
+  pxRect(ctx, rx, ry + 8, rw, 1, stripeColor);
+  // Decorative tassel ends
+  pxRect(ctx, rx - 3, ry + 2, 3, 6, stripeColor);
+  pxRect(ctx, rx + rw, ry + 2, 3, 6, stripeColor);
 }
 
 /**
- * Draws progressive decorating boxes/garlands or full Bolivian/Camba & international seasonal office decor.
+ * Draws progressive decorating boxes/garlands/ladders or full high-impact Bolivian/Camba & international seasonal office decor.
  */
 export function drawSeasonalDecorations(
   ctx: CanvasRenderingContext2D,
@@ -1251,173 +1667,543 @@ export function drawSeasonalDecorations(
   if (phase === "decorating") {
     const previewPalette =
       eventId === "santa_cruz_24sep"
-        ? ["#16a34a", "#ffffff", "#f472b6"]
+        ? ["#16a34a", "#ffffff", "#ec4899"]
         : eventId === "patria_bo_6ago"
           ? ["#dc2626", "#facc15", "#16a34a"]
           : eventId === "navidad"
             ? ["#ef4444", "#22c55e", "#facc15"]
-            : ["#38bdf8", "#facc15", "#f472b6"];
+            : eventId === "halloween"
+              ? ["#f97316", "#9333ea", "#facc15"]
+              : ["#ec4899", "#38bdf8", "#facc15"];
 
-    // Open cardboard decoration boxes near reception & hallway
-    drawCardboardDecoBox(ctx, 4 * 16 + 1, 13 * 16 + 2, previewPalette);
-    drawCardboardDecoBox(ctx, 13 * 16 + 2, 9 * 16 + 2, previewPalette);
+    // Open cardboard boxes full of festive decor across Reception, Hallway, Conference & Break Room
+    drawCardboardDecoBox(ctx, 2 * 16 + 2, 15 * 16 + 4, previewPalette);
+    drawCardboardDecoBox(ctx, 4 * 16 + 4, 15 * 16 + 8, previewPalette);
+    drawCardboardDecoBox(ctx, 13 * 16 + 2, 9 * 16 + 4, previewPalette);
+    drawCardboardDecoBox(ctx, 27 * 16 + 4, 7 * 16 + 2, previewPalette);
 
-    // Half-strung garlands while decorators are putting things up
-    drawBuntingLine(ctx, 1 * 16 + 6, 9 * 16 + 2, 7, 6, previewPalette);
-    drawBuntingLine(ctx, 14 * 16 + 6, 8 * 16 + 2, 6, 6, previewPalette);
+    // Wooden step-ladder propped up while decorators hang garlands
+    drawStepLadder(ctx, 11 * 16 + 2, 9 * 16 - 4);
+
+    // Half-strung drooping garlands + swaying loose streamer ends!
+    drawBuntingLine(ctx, 1 * 16 + 4, 9 * 16 + 2, 9, 8, previewPalette, 4);
+    drawBuntingLine(ctx, 14 * 16 + 6, 8 * 16 + 2, 9, 8, previewPalette, 5);
+    const sway = Math.round(Math.sin(animTime * 3.2) * 2);
+    pxRect(ctx, 14 * 16 + 78, 8 * 16 + 3, 2, 10, previewPalette[0]);
+    pxRect(ctx, 14 * 16 + 78 + sway, 8 * 16 + 13, 2, 8, previewPalette[1]);
+
+    // "PREPARANDO FIESTA..." banner half-hung on Break Room back wall
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      140,
+      20,
+      "#1e293b",
+      "#f59e0b",
+      previewPalette[0],
+      "DECORANDO LA OFI...",
+      "#fef08a",
+    );
     return;
   }
 
   // phase === "decorated"
   if (eventId === "santa_cruz_24sep") {
-    // Estilo Camba: Verde-Blanco-Verde Cruceño bunting banners
-    const camba = ["#16a34a", "#ffffff", "#16a34a"];
-    drawBuntingLine(ctx, 1 * 16 + 4, 9 * 16 + 1, 16, 6, camba);
-    drawBuntingLine(ctx, 14 * 16 + 4, 8 * 16 + 1, 22, 6, camba);
-    drawBuntingLine(ctx, 28 * 16 + 4, 9 * 16 + 1, 16, 6, camba);
+    // 🌴 ESTILO CAMBA — 24 DE SEPTIEMBRE SANTA CRUZ!
+    const camba = ["#16a34a", "#ffffff", "#16a34a", "#ec4899"];
+    const cambaFlag: [string, string, string] = ["#16a34a", "#ffffff", "#16a34a"];
 
-    // Mini Cruceño desk flag on reception counter
-    pxRect(ctx, 7 * 16 + 10, 14 * 16 - 9, 1, 9, "#94a3b8");
-    pxRect(ctx, 7 * 16 + 11, 14 * 16 - 9, 6, 2, "#16a34a");
-    pxRect(ctx, 7 * 16 + 11, 14 * 16 - 7, 6, 1, "#ffffff");
-    pxRect(ctx, 7 * 16 + 11, 14 * 16 - 6, 6, 2, "#16a34a");
+    // 1. Bold Verde-Blanco-Verde bunting across ALL glass partitions, Reception desk & studio rails!
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 14, 8, camba, 3);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 18, 8, camba, 4);
+    drawBuntingLine(ctx, 28 * 16 + 2, 9 * 16 + 1, 21, 8, camba, 4);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 8, 8, ["#16a34a", "#ffffff", "#16a34a"], 2);
+    drawBuntingLine(ctx, 2 * 16, 18 * 16 + 6, 14, 8, camba, 3);
+    drawBuntingLine(ctx, 26 * 16 + 2, 18 * 16 + 4, 24, 8, camba, 3);
 
-    // Tiny Sombrero de Saó on reception desk corner!
-    pxRect(ctx, 5 * 16 + 3, 12 * 16 + 3, 9, 2, "#fde68a");
-    pxRect(ctx, 5 * 16 + 5, 12 * 16, 5, 3, "#fef3c7");
-    pxRect(ctx, 5 * 16 + 5, 12 * 16 + 2, 5, 1, "#16a34a");
+    // 2. Big Festive Wall Banner above Break Room + Cruceño Shield Plaque on Conference Wall
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#15803d",
+      "#052e16",
+      "#ffffff",
+      "VIVA SANTA CRUZ!",
+      "#ffffff",
+    );
+    // Conference back wall Cruceño vertical tapestry (x=19*16+12..22*16+4)
+    pxRect(ctx, 20 * 16 + 2, 10, 34, 22, "#052e16");
+    pxRect(ctx, 20 * 16 + 4, 12, 30, 6, "#16a34a");
+    pxRect(ctx, 20 * 16 + 4, 18, 30, 6, "#ffffff");
+    pxRect(ctx, 20 * 16 + 4, 24, 30, 6, "#16a34a");
+    drawTajiboCluster(ctx, 20 * 16 + 15, 18);
 
-    // Vibrant pink Tajibo / Toborochi flower clusters on reception counter & hallway planters
-    pxRect(ctx, 8 * 16 + 3, 13 * 16 + 12, 4, 4, "#92400e");
-    drawTajiboCluster(ctx, 8 * 16 + 1, 13 * 16 + 9);
-    drawTajiboCluster(ctx, 8 * 16 + 5, 13 * 16 + 10);
-    drawTajiboCluster(ctx, 9 * 16 + 3, 3 * 16 + 1);
-    drawTajiboCluster(ctx, 9 * 16 + 7, 3 * 16);
-    drawTajiboCluster(ctx, 1 * 16 + 3, 11 * 16 + 1);
-    drawTajiboCluster(ctx, 25 * 16 + 3, 11 * 16 + 1);
-    drawTajiboCluster(ctx, 25 * 16 + 7, 11 * 16);
-    drawTajiboCluster(ctx, 24 * 16 + 3, 22 * 16 + 1);
-    drawTajiboCluster(ctx, 24 * 16 + 7, 22 * 16);
+    // 3. Standing waving Cruceño flags in Reception corner & Gerencia!
+    drawStandingFlag(ctx, 1 * 16 + 9, 17 * 16 + 4, cambaFlag, animTime, 30);
+    drawStandingFlag(ctx, 8 * 16 + 10, 4 * 16 + 8, cambaFlag, animTime, 24);
+
+    // 4. Lush Potted Blooming Pink Tajibo Tree in Reception corner + Blooms on every office plant!
+    drawPottedTajiboTree(ctx, 2 * 16 + 10, 15 * 16 + 2, animTime);
+    drawTajiboCluster(ctx, 9 * 16 + 3, 3 * 16 - 1);
+    drawTajiboCluster(ctx, 1 * 16 + 3, 11 * 16 - 1);
+    drawTajiboCluster(ctx, 25 * 16 + 3, 11 * 16 - 1);
+    drawTajiboCluster(ctx, 13 * 16 + 3, 22 * 16 - 1);
+    drawTajiboCluster(ctx, 24 * 16 + 3, 22 * 16 - 1);
+
+    // 5. Iconic Sombrero de Saó on Reception counter + Mini Saó on Michael's executive desk!
+    drawSombreroSao(ctx, 5 * 16 + 6, 13 * 16 + 8);
+    drawSombreroSao(ctx, 4 * 16 + 4, 5 * 16 - 1);
+
+    // 6. Conference Table Verde-Blanco-Verde runner + Tajibo floral centerpiece!
+    drawConferenceTableRunner(ctx, "#16a34a", "#ffffff");
+    drawTajiboCluster(ctx, 17 * 16 + 10, 5 * 16 + 10);
+    drawTajiboCluster(ctx, 18 * 16 + 6, 5 * 16 + 10);
+
+    // 7. Bobbing Camba Balloon Clusters (Reception & Break Room)
+    drawBalloonCluster(ctx, 4 * 16 + 12, 16 * 16 + 10, ["#16a34a", "#ffffff", "#ec4899"], animTime, 0);
+    drawBalloonCluster(ctx, 38 * 16, 6 * 16 + 10, ["#16a34a", "#ffffff", "#22c55e"], animTime, 2.1);
+
+    // 8. Break Room Horneao / Cuñapé & Coffee Feast on both round tables!
+    pxRect(ctx, 32 * 16 + 2, 6 * 16 + 3, 12, 8, "#fef3c7");
+    pxRect(ctx, 32 * 16 + 4, 6 * 16 + 5, 3, 3, "#d97706"); // Cuñapé
+    pxRect(ctx, 32 * 16 + 9, 6 * 16 + 5, 3, 3, "#b45309"); // Sonso/Empanada
+    pxRect(ctx, 36 * 16 + 2, 6 * 16 + 3, 12, 8, "#dcfce7");
+    pxRect(ctx, 36 * 16 + 4, 6 * 16 + 4, 4, 5, "#451a03"); // Café camba
+    pxRect(ctx, 36 * 16 + 9, 6 * 16 + 5, 3, 3, "#f59e0b");
+
+    // 9. Gently drifting pink Tajibo petals across the office!
+    for (let i = 0; i < 14; i++) {
+      const px = ((i * 47 + Math.floor(animTime * 11 + i * 9)) % (WORLD_W - 40)) + 20;
+      const py = ((i * 29 + Math.floor(animTime * 7 + Math.sin(animTime + i) * 6)) % (WORLD_H - 60)) + 36;
+      pxRect(ctx, px, py, 2, 2, i % 2 === 0 ? "#f472b6" : "#fbcfe8");
+    }
   } else if (eventId === "patria_bo_6ago") {
+    // 🇧🇴 6 DE AGOSTO — FIESTAS PATRIAS BOLIVIA!
     const tricolor = ["#dc2626", "#facc15", "#16a34a"];
-    drawBuntingLine(ctx, 1 * 16 + 4, 9 * 16 + 1, 16, 6, tricolor);
-    drawBuntingLine(ctx, 14 * 16 + 4, 8 * 16 + 1, 22, 6, tricolor);
-    drawBuntingLine(ctx, 28 * 16 + 4, 9 * 16 + 1, 16, 6, tricolor);
+    const boFlag: [string, string, string] = ["#dc2626", "#facc15", "#16a34a"];
 
-    // Mini Bolivian tricolor desk flag in reception
-    pxRect(ctx, 7 * 16 + 10, 14 * 16 - 9, 1, 9, "#94a3b8");
-    pxRect(ctx, 7 * 16 + 11, 14 * 16 - 9, 6, 2, "#dc2626");
-    pxRect(ctx, 7 * 16 + 11, 14 * 16 - 7, 6, 2, "#facc15");
-    pxRect(ctx, 7 * 16 + 11, 14 * 16 - 5, 6, 2, "#16a34a");
+    // Bold Tricolor bunting everywhere
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 14, 8, tricolor, 3);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 18, 8, tricolor, 4);
+    drawBuntingLine(ctx, 28 * 16 + 2, 9 * 16 + 1, 21, 8, tricolor, 4);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 8, 8, tricolor, 2);
+    drawBuntingLine(ctx, 2 * 16, 18 * 16 + 6, 14, 8, tricolor, 3);
+    drawBuntingLine(ctx, 26 * 16 + 2, 18 * 16 + 4, 24, 8, tricolor, 3);
+
+    // Big Festive Wall Banner + Tricolor Escarapela Rosette on Conference wall
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#991b1b",
+      "#450a0a",
+      "#facc15",
+      "VIVA BOLIVIA 6 AGO!",
+      "#fef08a",
+    );
+    // Big pixel Escarapela rosette (x=20*16+16, y=21)
+    const ex = 21 * 16;
+    const ey = 21;
+    pxRect(ctx, ex - 9, ey - 9, 18, 18, "#dc2626");
+    pxRect(ctx, ex - 6, ey - 6, 12, 12, "#facc15");
+    pxRect(ctx, ex - 3, ey - 3, 6, 6, "#16a34a");
+    pxRect(ctx, ex - 4, ey + 9, 3, 6, "#dc2626");
+    pxRect(ctx, ex + 1, ey + 9, 3, 6, "#16a34a");
+
+    // Tall waving standing Bolivian flags (Reception, Gerencia & Odoo corner)
+    drawStandingFlag(ctx, 1 * 16 + 10, 17 * 16 + 4, boFlag, animTime, 32);
+    drawStandingFlag(ctx, 8 * 16 + 10, 4 * 16 + 8, boFlag, animTime, 24);
+    drawStandingFlag(ctx, 37 * 16 + 12, 16 * 16 + 8, boFlag, animTime, 26);
+
+    // Conference table Tricolor runner + mini flag centerpiece
+    drawConferenceTableRunner(ctx, "#dc2626", "#facc15");
+    pxRect(ctx, 17 * 16 + 8, 5 * 16 + 12, 32, 3, "#16a34a");
+
+    // Tricolor Balloon Clusters
+    drawBalloonCluster(ctx, 3 * 16 + 12, 16 * 16 + 10, tricolor, animTime, 0.5);
+    drawBalloonCluster(ctx, 38 * 16, 6 * 16 + 10, tricolor, animTime, 1.8);
+    drawBalloonCluster(ctx, 12 * 16 + 6, 19 * 16 + 10, tricolor, animTime, 3.1);
+
+    // Salteñas & Mocochinchi spread in Break Room
+    pxRect(ctx, 32 * 16 + 2, 6 * 16 + 3, 12, 8, "#fef9c3");
+    pxRect(ctx, 32 * 16 + 4, 6 * 16 + 5, 4, 3, "#d97706");
+    pxRect(ctx, 32 * 16 + 9, 6 * 16 + 5, 3, 3, "#b45309");
+    pxRect(ctx, 36 * 16 + 3, 6 * 16 + 3, 10, 8, "#fee2e2");
+    pxRect(ctx, 36 * 16 + 5, 6 * 16 + 4, 3, 5, "#92400e");
+    pxRect(ctx, 36 * 16 + 9, 6 * 16 + 4, 3, 5, "#92400e");
   } else if (eventId === "carnaval_bo") {
-    const streamers = ["#ec4899", "#facc15", "#38bdf8", "#4ade80", "#fb923c"];
-    drawBuntingLine(ctx, 1 * 16 + 4, 9 * 16 + 1, 18, 5, streamers);
-    drawBuntingLine(ctx, 14 * 16 + 4, 8 * 16 + 1, 25, 5, streamers);
-    drawBuntingLine(ctx, 28 * 16 + 4, 9 * 16 + 1, 18, 5, streamers);
+    // 🎭 CARNAVAL CRUCEÑO — Explosión de color, globos y serpentinas!
+    const streamers = ["#ec4899", "#facc15", "#38bdf8", "#22c55e", "#fb923c", "#a855f7"];
 
-    // Confetti pixels in reception & break room
-    for (let i = 0; i < 16; i++) {
-      const cx = i < 8 ? 2 * 16 + ((i * 13) % 96) : 26 * 16 + ((i * 17) % 160);
-      const cy = i < 8 ? 11 * 16 + ((i * 11) % 64) : 4 * 16 + ((i * 9) % 56);
-      const drift = (twinkle + i) % 2;
-      pxRect(ctx, cx, cy + drift, 2, 1, streamers[i % streamers.length]);
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 16, 7, streamers, 4);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 20, 7, streamers, 5);
+    drawBuntingLine(ctx, 28 * 16 + 2, 9 * 16 + 1, 24, 7, streamers, 5);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 9, 7, streamers, 3);
+    drawBuntingLine(ctx, 2 * 16, 18 * 16 + 6, 16, 7, streamers, 4);
+    drawBuntingLine(ctx, 26 * 16 + 2, 18 * 16 + 4, 28, 7, streamers, 4);
+
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#7e22ce",
+      "#ec4899",
+      "#facc15",
+      "CARNAVAL CRUCENO!",
+      "#fef08a",
+    );
+
+    // Colorful Carnival Mask emblem on Conference back wall!
+    const mx = 21 * 16;
+    const my = 20;
+    pxRect(ctx, mx - 13, my - 5, 26, 10, "#ec4899");
+    pxRect(ctx, mx - 11, my - 4, 22, 8, "#facc15");
+    pxRect(ctx, mx - 9, my - 2, 6, 4, "#0f172a"); // Left eye
+    pxRect(ctx, mx + 3, my - 2, 6, 4, "#0f172a"); // Right eye
+    pxRect(ctx, mx - 2, my - 8, 4, 4, "#38bdf8"); // Plume
+    pxRect(ctx, mx - 7, my - 7, 3, 3, "#22c55e");
+    pxRect(ctx, mx + 4, my - 7, 3, 3, "#a855f7");
+
+    // 4 vibrant bobbing balloon clusters around the entire office!
+    drawBalloonCluster(ctx, 2 * 16 + 8, 16 * 16 + 10, ["#ec4899", "#facc15", "#38bdf8"], animTime, 0);
+    drawBalloonCluster(ctx, 4 * 16 + 6, 16 * 16 + 14, ["#22c55e", "#a855f7", "#fb923c"], animTime, 1.5);
+    drawBalloonCluster(ctx, 38 * 16, 6 * 16 + 10, ["#38bdf8", "#ec4899", "#facc15"], animTime, 2.7);
+    drawBalloonCluster(ctx, 25 * 16 + 8, 16 * 16 + 10, ["#fb923c", "#22c55e", "#ec4899"], animTime, 4.1);
+
+    // Conference table festive runner & carnival snacks
+    drawConferenceTableRunner(ctx, "#ec4899", "#facc15");
+    pxRect(ctx, 17 * 16 + 12, 5 * 16 + 10, 14, 6, "#38bdf8");
+    pxRect(ctx, 17 * 16 + 15, 5 * 16 + 11, 8, 4, "#fef08a");
+
+    // Lively animated falling multicolor confetti across the entire office!
+    for (let i = 0; i < 34; i++) {
+      const cx = 20 + ((i * 37 + Math.round(Math.sin(animTime * 2 + i) * 8)) % (WORLD_W - 40));
+      const cy = 36 + ((i * 23 + Math.floor(animTime * (16 + (i % 4) * 5))) % (WORLD_H - 56));
+      pxRect(ctx, cx, cy, i % 3 === 0 ? 3 : 2, 2, streamers[i % streamers.length]);
     }
   } else if (eventId === "ano_nuevo_andino") {
+    // ☀️ AÑO NUEVO ANDINO AMAZÓNICO CHAQUEÑO — Wiphala & Inti Sun!
     const wiphala = ["#ffffff", "#facc15", "#fb923c", "#dc2626", "#9333ea", "#2563eb", "#16a34a"];
-    // Wiphala checkerboard banner along conference & reception partitions
-    for (let row = 0; row < 2; row++) {
-      for (let col = 0; col < 14; col++) {
-        pxRect(ctx, 14 * 16 + 10 + col * 6, 8 * 16 + 1 + row * 3, 6, 3, wiphala[(col + row) % wiphala.length]);
-      }
-      for (let col = 0; col < 10; col++) {
-        pxRect(ctx, 1 * 16 + 8 + col * 6, 9 * 16 + 1 + row * 3, 6, 3, wiphala[(col + row) % wiphala.length]);
-      }
-    }
-    // Warm golden Inti sun medallion on top wall divider
-    const sx = 10 * 16 + 8;
-    const sy = 14;
-    pxRect(ctx, sx - 5, sy - 5, 10, 10, "#d97706");
-    pxRect(ctx, sx - 4, sy - 4, 8, 8, "#facc15");
-    pxRect(ctx, sx - 2, sy - 2, 4, 4, twinkle % 2 === 0 ? "#fef08a" : "#fde047");
-  } else if (eventId === "dia_trabajo") {
-    const workPalette = ["#2563eb", "#facc15", "#1d4ed8"];
-    drawBuntingLine(ctx, 14 * 16 + 4, 8 * 16 + 1, 22, 6, workPalette);
-    drawBuntingLine(ctx, 28 * 16 + 4, 9 * 16 + 1, 16, 6, workPalette);
-    // Mini coffee thermos + treat tray in break room
-    pxRect(ctx, 32 * 16 + 2, 6 * 16 + 3, 10, 6, "#e2e8f0");
-    pxRect(ctx, 32 * 16 + 3, 6 * 16 + 1, 4, 5, "#2563eb"); // Thermos
-    pxRect(ctx, 32 * 16 + 8, 6 * 16 + 4, 3, 3, "#f59e0b"); // Pastry
-    pxRect(ctx, 36 * 16 + 4, 6 * 16 + 4, 6, 4, "#fde68a");
-  } else if (eventId === "halloween") {
-    const glow = twinkle % 3 === 0 ? "#fef08a" : "#facc15";
-    // Carved glowing jack-o'-lantern pumpkins at reception & Cisco corner
-    const pumpkins = [
-      { x: 4 * 16 + 3, y: 14 * 16 + 3 },
-      { x: 21 * 16 + 6, y: 12 * 16 + 3 },
-    ];
-    for (const p of pumpkins) {
-      pxRect(ctx, p.x + 3, p.y - 2, 2, 2, "#15803d");
-      pxRect(ctx, p.x, p.y, 9, 7, "#f97316");
-      pxRect(ctx, p.x + 1, p.y + 1, 7, 5, "#ea580c");
-      pxRect(ctx, p.x + 2, p.y + 2, 2, 1, glow);
-      pxRect(ctx, p.x + 5, p.y + 2, 2, 1, glow);
-      pxRect(ctx, p.x + 2, p.y + 4, 5, 1, glow);
-    }
-    // Subtle corner cobwebs
-    pxRect(ctx, 14, 8, 10, 1, "rgba(241, 245, 249, 0.55)");
-    pxRect(ctx, 14, 8, 1, 10, "rgba(241, 245, 249, 0.55)");
-    pxRect(ctx, 15, 10, 6, 1, "rgba(241, 245, 249, 0.4)");
-    pxRect(ctx, 16, 12, 3, 1, "rgba(241, 245, 249, 0.35)");
-    pxRect(ctx, WORLD_W - 24, 8, 10, 1, "rgba(241, 245, 249, 0.55)");
-    pxRect(ctx, WORLD_W - 15, 8, 1, 10, "rgba(241, 245, 249, 0.55)");
-    pxRect(ctx, WORLD_W - 21, 11, 5, 1, "rgba(241, 245, 249, 0.4)");
-  } else if (eventId === "navidad") {
-    // Holly garlands with twinkling lights
-    const lights = ["#ef4444", "#facc15", "#38bdf8", "#f472b6"];
-    for (const seg of [
-      { sx: 1 * 16 + 4, y: 9 * 16 + 1, w: 6 * 16 },
-      { sx: 14 * 16 + 4, y: 8 * 16 + 1, w: 8 * 16 + 8 },
-      { sx: 28 * 16 + 4, y: 9 * 16 + 1, w: 7 * 16 },
+
+    // Bold Wiphala bunting strips along ALL partitions & rails!
+    for (const bar of [
+      { sx: 1 * 16 + 2, y: 9 * 16 + 1, cols: 16 },
+      { sx: 14 * 16 + 2, y: 8 * 16 + 1, cols: 21 },
+      { sx: 28 * 16 + 2, y: 9 * 16 + 1, cols: 24 },
+      { sx: 2 * 16, y: 18 * 16 + 6, cols: 16 },
     ]) {
-      pxRect(ctx, seg.sx, seg.y, seg.w, 3, "#15803d");
-      for (let lx = seg.sx + 2; lx < seg.sx + seg.w - 2; lx += 8) {
-        const idx = Math.floor(lx / 8);
-        pxRect(ctx, lx, seg.y + 1, 2, 2, (twinkle + idx) % 2 === 0 ? lights[idx % lights.length] : "#166534");
+      for (let row = 0; row < 2; row++) {
+        for (let col = 0; col < bar.cols; col++) {
+          pxRect(ctx, bar.sx + col * 7, bar.y + row * 4, 7, 4, wiphala[(col + row) % 7]);
+        }
       }
     }
 
-    // Pixel Christmas tree in reception corner (1*16+4, 15*16)
-    const tx = 1 * 16 + 4;
-    const ty = 15 * 16;
-    pxRect(ctx, tx + 4, ty + 11, 3, 4, "#78350f"); // Trunk
-    pxRect(ctx, tx, ty + 7, 11, 4, "#15803d");
-    pxRect(ctx, tx + 1, ty + 3, 9, 4, "#16a34a");
-    pxRect(ctx, tx + 3, ty - 1, 5, 4, "#22c55e");
-    pxRect(ctx, tx + 4, ty - 4, 3, 3, "#facc15"); // Star
-    // Twinkling tree lights
-    pxRect(ctx, tx + 2, ty + 8, 2, 2, twinkle % 2 === 0 ? "#ef4444" : "#facc15");
-    pxRect(ctx, tx + 7, ty + 8, 2, 2, twinkle % 2 === 0 ? "#38bdf8" : "#f472b6");
-    pxRect(ctx, tx + 3, ty + 4, 2, 2, twinkle % 2 === 1 ? "#facc15" : "#38bdf8");
-    pxRect(ctx, tx + 6, ty + 1, 2, 2, twinkle % 2 === 1 ? "#f472b6" : "#ef4444");
-  } else if (eventId === "ano_nuevo") {
-    const goldSilver = ["#facc15", "#e2e8f0", "#fef08a"];
-    drawBuntingLine(ctx, 1 * 16 + 4, 9 * 16 + 1, 16, 6, goldSilver);
-    drawBuntingLine(ctx, 14 * 16 + 4, 8 * 16 + 1, 22, 6, goldSilver);
-    drawBuntingLine(ctx, 28 * 16 + 4, 9 * 16 + 1, 16, 6, goldSilver);
+    // Wall Banner on Break Room wall
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#7c2d12",
+      "#facc15",
+      "#fb923c",
+      "INTI RAYMI 21 JUN",
+      "#fef08a",
+    );
 
-    // Sparkling midnight confetti stars
-    const stars = [
-      [3 * 16, 12 * 16],
-      [7 * 16, 15 * 16],
-      [15 * 16, 4 * 16],
-      [20 * 16, 7 * 16],
-      [29 * 16, 5 * 16],
-      [35 * 16, 7 * 16],
-      [12 * 16, 13 * 16],
+    // Big Wiphala tapestries in Reception corner & Gerencia left wall!
+    drawWiphalaGrid(ctx, 1 * 16 + 8, 15 * 16 + 6, 4);
+    drawWiphalaGrid(ctx, 1 * 16 + 6, 11, 3);
+
+    // Radiant Animated Golden Inti Sun on Conference back wall!
+    const sx = 21 * 16;
+    const sy = 21;
+    const pulse = twinkle % 2 === 0 ? 1 : 0;
+    ctx.save();
+    const sunGrad = ctx.createRadialGradient(sx, sy, 3, sx, sy, 24);
+    sunGrad.addColorStop(0, "rgba(250, 204, 21, 0.45)");
+    sunGrad.addColorStop(1, "rgba(251, 146, 60, 0)");
+    ctx.fillStyle = sunGrad;
+    ctx.fillRect(sx - 24, sy - 24, 48, 48);
+    ctx.restore();
+    // Sunbeams
+    pxRect(ctx, sx - 12 - pulse, sy - 1, 24 + pulse * 2, 2, "#fb923c");
+    pxRect(ctx, sx - 1, sy - 11 - pulse, 2, 22 + pulse * 2, "#fb923c");
+    pxRect(ctx, sx - 9, sy - 9, 18, 18, "#d97706");
+    pxRect(ctx, sx - 7, sy - 7, 14, 14, "#facc15");
+    pxRect(ctx, sx - 4, sy - 4, 8, 8, pulse ? "#fef08a" : "#fde047");
+    // Sun eyes/smile
+    pxRect(ctx, sx - 2, sy - 1, 1, 1, "#92400e");
+    pxRect(ctx, sx + 1, sy - 1, 1, 1, "#92400e");
+    pxRect(ctx, sx - 2, sy + 2, 4, 1, "#92400e");
+
+    // Conference table Wiphala runner + warm ceremonial brazier glow!
+    for (let col = 0; col < 10; col++) {
+      pxRect(ctx, 15 * 16 + 10 + col * 8, 5 * 16 + 8, 8, 5, wiphala[col % 7]);
+      pxRect(ctx, 15 * 16 + 10 + col * 8, 5 * 16 + 13, 8, 5, wiphala[(col + 1) % 7]);
+    }
+    pxRect(ctx, 17 * 16 + 13, 5 * 16 + 10, 8, 6, "#78350f");
+    pxRect(ctx, 17 * 16 + 15, 5 * 16 + 8 - pulse, 4, 4, "#fb923c");
+    pxRect(ctx, 17 * 16 + 16, 5 * 16 + 9 - pulse, 2, 2, "#fef08a");
+  } else if (eventId === "dia_trabajo") {
+    // 🛠️ 1 DE MAYO — DÍA DEL TRABAJO!
+    const workPalette = ["#2563eb", "#facc15", "#ffffff", "#1d4ed8"];
+
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 14, 8, workPalette, 3);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 18, 8, workPalette, 4);
+    drawBuntingLine(ctx, 28 * 16 + 2, 9 * 16 + 1, 21, 8, workPalette, 4);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 8, 8, workPalette, 2);
+
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#1e3a8a",
+      "#facc15",
+      "#38bdf8",
+      "FELIZ DIA TRABAJO!",
+      "#fef08a",
+    );
+
+    drawBalloonCluster(ctx, 2 * 16 + 10, 16 * 16 + 10, ["#2563eb", "#facc15", "#38bdf8"], animTime, 0);
+    drawBalloonCluster(ctx, 38 * 16, 6 * 16 + 10, ["#facc15", "#2563eb", "#ffffff"], animTime, 1.9);
+
+    drawConferenceTableRunner(ctx, "#1d4ed8", "#facc15");
+
+    // Generous Salteñas, Coffee Thermos & Pastries Banquet in Break Room!
+    pxRect(ctx, 32 * 16 + 1, 6 * 16 + 2, 14, 10, "#f8fafc");
+    pxRect(ctx, 32 * 16 + 2, 6 * 16 - 1, 5, 7, "#2563eb"); // Thermos
+    pxRect(ctx, 32 * 16 + 3, 6 * 16 - 2, 3, 2, "#facc15");
+    pxRect(ctx, 32 * 16 + 9, 6 * 16 + 4, 4, 3, "#f59e0b"); // Salteña
+    pxRect(ctx, 32 * 16 + 8, 6 * 16 + 8, 4, 3, "#d97706");
+    pxRect(ctx, 36 * 16 + 1, 6 * 16 + 2, 14, 10, "#fef3c7");
+    pxRect(ctx, 36 * 16 + 3, 6 * 16 + 4, 10, 6, "#b45309"); // Cake/cake tray
+    pxRect(ctx, 36 * 16 + 4, 6 * 16 + 5, 8, 3, "#fde68a");
+  } else if (eventId === "halloween") {
+    // 🎃 HALLOWEEN — Calabazas brillantes, telarañas, murciélagos y ambiente spooky!
+    const spooky = ["#f97316", "#7e22ce", "#1e1b4b", "#facc15"];
+
+    // Purple & orange bunting across ALL partitions & rails
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 14, 8, spooky, 4);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 18, 8, spooky, 5);
+    drawBuntingLine(ctx, 28 * 16 + 2, 9 * 16 + 1, 21, 8, spooky, 5);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 8, 8, ["#f97316", "#7e22ce"], 3);
+    drawBuntingLine(ctx, 2 * 16, 18 * 16 + 6, 14, 8, spooky, 3);
+
+    // Spooky Wall Banner
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#2e1065",
+      "#f97316",
+      "#9333ea",
+      "HAPPY HALLOWEEN!",
+      "#fdba74",
+    );
+
+    // Big corner spiderwebs with dangling animated spiders!
+    drawSpiderWeb(ctx, "tl", 14, 8, animTime);
+    drawSpiderWeb(ctx, "tr", WORLD_W - 15, 8, animTime);
+    drawSpiderWeb(ctx, "tl", 10 * 16 + 14, 8, animTime + 1.2);
+
+    // Subtle spooky violet tint over walls/floor
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(88, 28, 135, 0.06)");
+
+    // 5 Glowing Carved Jack-o'-Lanterns across the whole office!
+    // Big Pumpkin Patch in Reception corner
+    drawJackOLantern(ctx, 1 * 16 + 6, 15 * 16 + 10, animTime, true);
+    drawJackOLantern(ctx, 2 * 16 + 12, 16 * 16 + 4, animTime + 0.7, false);
+    // Conference Table centerpiece pumpkin + dark purple runner
+    drawConferenceTableRunner(ctx, "#3b0764", "#f97316");
+    drawJackOLantern(ctx, 17 * 16 + 8, 5 * 16 + 6, animTime + 1.4, true);
+    // Cisco Bullpen & Break Room pumpkins
+    drawJackOLantern(ctx, 21 * 16 + 4, 12 * 16 + 2, animTime + 2.1, false);
+    drawJackOLantern(ctx, 32 * 16 + 2, 6 * 16 + 1, animTime + 2.8, false);
+
+    // Orange & purple balloons in Reception & Break Room
+    drawBalloonCluster(ctx, 4 * 16 + 10, 16 * 16 + 8, ["#f97316", "#7e22ce", "#0f172a"], animTime, 0.4);
+
+    // 3 Tiny flapping pixel bats gliding across the upper rooms!
+    for (let i = 0; i < 3; i++) {
+      const bx = 40 + ((Math.floor(animTime * (18 + i * 5)) + i * 190) % (WORLD_W - 80));
+      const by = 44 + i * 18 + Math.round(Math.sin(animTime * 4 + i * 2) * 5);
+      const wingUp = Math.floor(animTime * 8 + i) % 2 === 0;
+      pxRect(ctx, bx, by, 3, 2, "#0f172a"); // Body
+      pxRect(ctx, bx - 3, by + (wingUp ? -2 : 1), 3, 2, "#1e1b4b");
+      pxRect(ctx, bx + 3, by + (wingUp ? -2 : 1), 3, 2, "#1e1b4b");
+      pxRect(ctx, bx + 1, by, 1, 1, "#f97316");
+    }
+  } else if (eventId === "navidad") {
+    // 🎄 NAVIDAD — Árbol gigante con regalos, guirnaldas con luces brillantes, coronas y nieve!
+    const lights = ["#ef4444", "#facc15", "#38bdf8", "#f472b6", "#4ade80"];
+
+    // 1. Thick Pine & Holly Garlands with glowing multicolored fairy lights across EVERY partition & rail!
+    for (const seg of [
+      { sx: 1 * 16 + 2, y: 9 * 16, w: 7 * 16 - 4 },
+      { sx: 14 * 16 + 2, y: 8 * 16, w: 9 * 16 - 4 },
+      { sx: 28 * 16 + 2, y: 9 * 16, w: 11 * 16 - 4 },
+      { sx: 5 * 16, y: 14 * 16 + 2, w: 4 * 16 },
+      { sx: 2 * 16, y: 18 * 16 + 5, w: 7 * 16 },
+      { sx: 26 * 16 + 2, y: 18 * 16 + 3, w: 12 * 16 },
+    ]) {
+      // Thick dark & bright pine garland with slight scalloped swag
+      for (let gx = seg.sx; gx < seg.sx + seg.w; gx += 4) {
+        const sag = Math.round(Math.abs(Math.sin((gx - seg.sx) * 0.12)) * 2);
+        pxRect(ctx, gx, seg.y + sag, 5, 5, "#14532d");
+        pxRect(ctx, gx + 1, seg.y + sag + 1, 3, 3, "#16a34a");
+      }
+      // Twinkling glowing fairy bulbs!
+      for (let lx = seg.sx + 3; lx < seg.sx + seg.w - 4; lx += 9) {
+        const idx = Math.floor(lx / 9);
+        const sag = Math.round(Math.abs(Math.sin((lx - seg.sx) * 0.12)) * 2);
+        const lit = (twinkle + idx) % 2 === 0;
+        const c = lights[idx % lights.length];
+        if (lit) {
+          pxRect(ctx, lx - 1, seg.y + sag + 1, 4, 4, "rgba(255, 255, 255, 0.25)");
+        }
+        pxRect(ctx, lx, seg.y + sag + 2, 2, 2, lit ? c : "#166534");
+      }
+    }
+
+    // 2. Festive Christmas Banner on Break Room Wall + Wreaths on Gerencia & Conference Walls!
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#991b1b",
+      "#15803d",
+      "#facc15",
+      "FELIZ NAVIDAD!",
+      "#fef08a",
+    );
+    drawWreath(ctx, 21 * 16, 21, animTime);
+    drawWreath(ctx, 2 * 16 - 2, 21, animTime + 1.1);
+
+    // 3. Red Santa Stockings hanging on the Kitchen Counter front!
+    for (let i = 0; i < 4; i++) {
+      const sx = 30 * 16 + 10 + i * 20;
+      const sy = 3 * 16 + 10;
+      pxRect(ctx, sx, sy, 5, 2, "#f8fafc"); // White cuff
+      pxRect(ctx, sx + 1, sy + 2, 4, 5, "#dc2626");
+      pxRect(ctx, sx + 1, sy + 6, 6, 3, "#dc2626"); // Foot
+      pxRect(ctx, sx + 5, sy + 6, 2, 3, "#f8fafc"); // Toe
+    }
+
+    // 4. GRAND 28x40px Pixel Christmas Tree + Wrapped Gifts in Reception Corner!
+    drawGrandChristmasTree(ctx, 1 * 16 + 10, 15 * 16 + 2, animTime);
+
+    // 5. Conference Table Red & Gold Runner + Mini Tabletop Christmas Tree!
+    drawConferenceTableRunner(ctx, "#b91c1c", "#facc15");
+    const mtx = 17 * 16 + 12;
+    const mty = 5 * 16 + 5;
+    pxRect(ctx, mtx + 4, mty + 11, 2, 3, "#78350f");
+    pxRect(ctx, mtx, mty + 7, 10, 4, "#15803d");
+    pxRect(ctx, mtx + 1, mty + 3, 8, 4, "#16a34a");
+    pxRect(ctx, mtx + 3, mty, 4, 3, "#22c55e");
+    pxRect(ctx, mtx + 4, mty - 2, 2, 2, "#facc15");
+    pxRect(ctx, mtx + 2, mty + 8, 2, 2, twinkle % 2 === 0 ? "#ef4444" : "#facc15");
+    pxRect(ctx, mtx + 6, mty + 5, 2, 2, twinkle % 2 === 1 ? "#38bdf8" : "#facc15");
+
+    // 6. Break Room Panetón & Hot Cocoa on Round Tables!
+    pxRect(ctx, 32 * 16 + 3, 6 * 16 + 2, 10, 10, "#92400e"); // Panetón
+    pxRect(ctx, 32 * 16 + 4, 6 * 16 + 1, 8, 4, "#d97706");
+    pxRect(ctx, 32 * 16 + 5, 6 * 16 + 2, 2, 1, "#ef4444"); // Candied fruit
+    pxRect(ctx, 32 * 16 + 9, 6 * 16 + 3, 2, 1, "#22c55e");
+    pxRect(ctx, 36 * 16 + 3, 6 * 16 + 4, 5, 6, "#dc2626"); // Hot cocoa mug
+    pxRect(ctx, 36 * 16 + 4, 6 * 16 + 5, 3, 2, "#451a03");
+    pxRect(ctx, 36 * 16 + 9, 6 * 16 + 5, 5, 5, "#fde68a"); // Cookies
+
+    // 7. Gentle falling pixel snowflakes / festive sparkles!
+    for (let i = 0; i < 18; i++) {
+      const fx = 18 + ((i * 39 + Math.round(Math.sin(animTime * 1.5 + i) * 7)) % (WORLD_W - 36));
+      const fy = 36 + ((i * 27 + Math.floor(animTime * (9 + (i % 3) * 3))) % (WORLD_H - 54));
+      pxRect(ctx, fx, fy, 2, 2, i % 4 === 0 ? "#fef08a" : "rgba(255, 255, 255, 0.78)");
+    }
+  } else if (eventId === "ano_nuevo") {
+    // 🎆 AÑO NUEVO — Dorado y plateado, globos festivos, brindis y fuegos artificiales pixelados!
+    const goldSilver = ["#facc15", "#f8fafc", "#fde047", "#38bdf8"];
+
+    drawBuntingLine(ctx, 1 * 16 + 2, 9 * 16 + 1, 14, 8, goldSilver, 4);
+    drawBuntingLine(ctx, 14 * 16 + 2, 8 * 16 + 1, 18, 8, goldSilver, 4);
+    drawBuntingLine(ctx, 28 * 16 + 2, 9 * 16 + 1, 21, 8, goldSilver, 4);
+    drawBuntingLine(ctx, 5 * 16, 14 * 16 + 3, 8, 8, goldSilver, 2);
+    drawBuntingLine(ctx, 2 * 16, 18 * 16 + 6, 14, 8, goldSilver, 3);
+    drawBuntingLine(ctx, 26 * 16 + 2, 18 * 16 + 4, 24, 8, goldSilver, 3);
+
+    drawWallBanner(
+      ctx,
+      29 * 16 + 8,
+      10,
+      142,
+      21,
+      "#0f172a",
+      "#facc15",
+      "#e2e8f0",
+      "FELIZ ANO NUEVO!",
+      "#fef08a",
+    );
+
+    // Metallic Gold & Silver Balloon Clusters!
+    drawBalloonCluster(ctx, 2 * 16 + 8, 16 * 16 + 10, ["#facc15", "#e2e8f0", "#38bdf8"], animTime, 0);
+    drawBalloonCluster(ctx, 4 * 16 + 8, 16 * 16 + 12, ["#fde047", "#f8fafc", "#facc15"], animTime, 1.8);
+    drawBalloonCluster(ctx, 38 * 16, 6 * 16 + 10, ["#facc15", "#f8fafc", "#38bdf8"], animTime, 2.9);
+
+    // Conference Table Midnight Gold Runner + Sparkling Toast Glasses
+    drawConferenceTableRunner(ctx, "#0f172a", "#facc15");
+    for (const gx of [16 * 16 + 14, 17 * 16 + 14, 18 * 16 + 14]) {
+      pxRect(ctx, gx, 5 * 16 + 9, 4, 5, "#fef08a");
+      pxRect(ctx, gx + 1, 5 * 16 + 14, 2, 3, "#cbd5e1");
+      pxRect(ctx, gx, 5 * 16 + 17, 4, 1, "#cbd5e1");
+    }
+
+    // Animated Pixel Starburst Fireworks on Conference Back Wall & Upper Office!
+    const bursts = [
+      { cx: 21 * 16, cy: 20, phaseOffset: 0, color: "#facc15" },
+      { cx: 6 * 16 + 6, cy: 22, phaseOffset: 1.4, color: "#38bdf8" },
+      { cx: 29 * 16 - 8, cy: 22, phaseOffset: 2.5, color: "#f472b6" },
     ];
-    for (let i = 0; i < stars.length; i++) {
-      if ((twinkle + i) % 3 !== 0) {
-        const [sx, sy] = stars[i];
+    for (const b of bursts) {
+      const cycle = (animTime * 1.4 + b.phaseOffset) % 2.2;
+      if (cycle < 1.3) {
+        const radius = Math.floor(cycle * 9) + 2;
+        const sparks = [
+          [0, -radius],
+          [0, radius],
+          [-radius, 0],
+          [radius, 0],
+          [-Math.round(radius * 0.7), -Math.round(radius * 0.7)],
+          [Math.round(radius * 0.7), -Math.round(radius * 0.7)],
+          [-Math.round(radius * 0.7), Math.round(radius * 0.7)],
+          [Math.round(radius * 0.7), Math.round(radius * 0.7)],
+        ];
+        for (const [dx, dy] of sparks) {
+          pxRect(ctx, b.cx + dx, b.cy + dy, 2, 2, cycle < 0.7 ? "#ffffff" : b.color);
+        }
+      }
+    }
+
+    // Shimmering gold & silver confetti drifting across the office
+    for (let i = 0; i < 24; i++) {
+      const sx = 20 + ((i * 41 + Math.round(Math.sin(animTime * 1.8 + i) * 6)) % (WORLD_W - 40));
+      const sy = 38 + ((i * 29 + Math.floor(animTime * (12 + (i % 3) * 4))) % (WORLD_H - 56));
+      if ((twinkle + i) % 4 !== 0) {
         pxRect(ctx, sx, sy, 2, 2, goldSilver[i % goldSilver.length]);
       }
     }
