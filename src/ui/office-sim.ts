@@ -526,23 +526,24 @@ export class PixelOfficeSimulation {
   public triggerDelivery(kind: "saltenas" | "pizza" = "saltenas"): void {
     if (this.courierNpc) return;
     const door = OFFICE_POIS.mainEntranceDoor;
+    const motoStart = tileCenterPx(-5, 21);
     const label = kind === "saltenas" ? "🥟 ¡Salteñas calentitas!" : "🍕 ¡Pizza de celebración!";
     const npc: CourierNpc = {
-      x: -82,
-      y: 344,
-      tx: door.tx,
-      ty: door.ty,
+      x: motoStart.x,
+      y: motoStart.y,
+      tx: -5,
+      ty: 21,
       facing: "right",
       path: [
-        { tx: -1, ty: 21 },
-        { tx: -1, ty: door.ty },
+        { tx: -1.5, ty: 21 },
+        { tx: -1.5, ty: door.ty },
         { tx: door.tx, ty: door.ty },
       ],
       kind,
       phase: "arriving_outside",
       waitTimer: 4.5,
       reaction: label,
-      reactionTimer: 4.2,
+      reactionTimer: 4.8,
       appearance: {
         skin: "#eab686",
         hair: "#27272a",
@@ -558,7 +559,6 @@ export class PixelOfficeSimulation {
         casual: true,
       },
     };
-    this.navigatePointEntity(npc, OFFICE_POIS.breakTableA);
     this.courierNpc = npc;
     this.deliveryKind = kind;
     this.calmIdleSec = 0;
@@ -2303,7 +2303,9 @@ export class PixelOfficeSimulation {
           if (c.path.length === 0) {
             if (c.phase === "arriving_outside") {
               c.phase = "arriving";
-              this.navigatePointEntity(c, OFFICE_POIS.breakTableB);
+              c.tx = OFFICE_POIS.mainEntranceDoor.tx;
+              c.ty = OFFICE_POIS.mainEntranceDoor.ty;
+              this.navigatePointEntity(c, OFFICE_POIS.breakTableA);
             } else if (c.phase === "arriving") {
               c.phase = "waiting";
               c.waitTimer = 3.5;
@@ -2313,8 +2315,8 @@ export class PixelOfficeSimulation {
             } else if (c.phase === "leaving") {
               c.phase = "leaving_outside";
               c.path = [
-                { tx: -1, ty: OFFICE_POIS.mainEntranceDoor.ty },
-                { tx: -1, ty: 21 },
+                { tx: -1.5, ty: OFFICE_POIS.mainEntranceDoor.ty },
+                { tx: -1.5, ty: 21 },
                 { tx: -5, ty: 21 },
               ];
             } else if (c.phase === "leaving_outside") {
@@ -3693,7 +3695,7 @@ export class PixelOfficeSimulation {
       });
     }
 
-    if (this.courierNpc) {
+    if (this.courierNpc && (this.parkingUnlocked || this.courierNpc.x >= -4)) {
       drawPixelReactionAndTag({
         ctx,
         x: this.courierNpc.x,

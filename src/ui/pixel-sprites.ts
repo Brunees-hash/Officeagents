@@ -802,7 +802,8 @@ export function drawPixelReactionAndTag(params: {
     ctx.font = "bold 7px monospace";
     const clipped = statusTag.length > 21 ? `${statusTag.slice(0, 20)}…` : statusTag;
     const tw = Math.ceil(ctx.measureText(clipped).width) + 8;
-    const tx = Math.max(4, Math.min(636 - tw, Math.round(cx - tw / 2)));
+    const minTx = cx < 0 ? -156 : 4;
+    const tx = Math.max(minTx, Math.min(636 - tw, Math.round(cx - tw / 2)));
 
     const bg = isError ? "#991b1b" : "#0f172a";
     const border = isError ? "#f87171" : "#38bdf8";
