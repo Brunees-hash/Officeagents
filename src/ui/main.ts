@@ -177,7 +177,12 @@ root.innerHTML = `
     <div id="canvas-mount" class="pixel-viewport"></div>
   </section>
   <div id="bottom-slot" style="display:flex; flex-direction:column; gap:9px;"></div>
-  <div id="overlay-slot"></div>
+  <div id="overlay-slot">
+    <div id="inspector-slot"></div>
+    <div id="dundies-slot"></div>
+    <div id="context-menu-slot"></div>
+    <div id="toast-slot"></div>
+  </div>
 `;
 
 const topSlot = document.getElementById("top-slot") as HTMLDivElement;
@@ -186,6 +191,10 @@ const stageToolbar = document.getElementById("stage-toolbar") as HTMLDivElement;
 const canvasMount = document.getElementById("canvas-mount") as HTMLDivElement;
 const bottomSlot = document.getElementById("bottom-slot") as HTMLDivElement;
 const overlaySlot = document.getElementById("overlay-slot") as HTMLDivElement;
+const inspectorSlot = document.getElementById("inspector-slot") as HTMLDivElement;
+const dundiesSlot = document.getElementById("dundies-slot") as HTMLDivElement;
+const contextMenuSlot = document.getElementById("context-menu-slot") as HTMLDivElement;
+const toastSlot = document.getElementById("toast-slot") as HTMLDivElement;
 
 function focusCameraOnWorldPoint(worldX: number, worldY: number): void {
   const autoFollow = state.snapshot?.preferences.autoFollowCamera === true;
@@ -1459,6 +1468,39 @@ function renderDundiesModalHtml(): string {
   `;
 }
 
+let lastInspectorHtml = "";
+let lastInspectorAgentId: string | null = null;
+let lastDundiesHtml = "";
+let lastContextMenuHtml = "";
+let lastToastHtml = "";
+let lastBottomHtml = "";
+
+function patchScrollableOverlay(
+  slot: HTMLElement,
+  html: string,
+  selector: string,
+  preserveInPlace: boolean,
+): void {
+  const existing = preserveInPlace ? slot.querySelector<HTMLElement>(selector) : null;
+  if (existing && html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const incoming = tpl.content.querySelector<HTMLElement>(selector);
+    if (
+      incoming &&
+      existing.hasAttribute("data-stop-propagation") === incoming.hasAttribute("data-stop-propagation")
+    ) {
+      const prevScrollTop = existing.scrollTop;
+      const ariaLabel = incoming.getAttribute("aria-label");
+      if (ariaLabel !== null) existing.setAttribute("aria-label", ariaLabel);
+      existing.innerHTML = incoming.innerHTML;
+      existing.scrollTop = prevScrollTop;
+      return;
+    }
+  }
+  slot.innerHTML = html;
+}
+
 function renderOverlay(): void {
   const inspectorHtml =
     state.selectedAgentId !== null
@@ -1470,14 +1512,32 @@ function renderOverlay(): void {
         })
       : "";
 
+  if (inspectorHtml !== lastInspectorHtml) {
+    const sameAgentOpen = state.selectedAgentId !== null && state.selectedAgentId === lastInspectorAgentId;
+    patchScrollableOverlay(inspectorSlot, inspectorHtml, ".inspector-drawer", sameAgentOpen);
+    lastInspectorHtml = inspectorHtml;
+  }
+  lastInspectorAgentId = state.selectedAgentId;
+
   const dundiesHtml = renderDundiesModalHtml();
+  if (dundiesHtml !== lastDundiesHtml) {
+    patchScrollableOverlay(dundiesSlot, dundiesHtml, ".dundies-modal", state.dundiesOpen);
+    lastDundiesHtml = dundiesHtml;
+  }
+
   const contextMenuHtml = renderContextMenuHtml();
+  if (contextMenuHtml !== lastContextMenuHtml) {
+    contextMenuSlot.innerHTML = contextMenuHtml;
+    lastContextMenuHtml = contextMenuHtml;
+  }
 
   const toastHtml = state.toast
     ? `<div style="position:fixed; bottom:12px; left:50%; transform:translateX(-50%); background:var(--ao-text); color:var(--ao-bg); padding:6px 13px; border-radius:999px; font-size:11.5px; font-weight:700; z-index:60; box-shadow:0 6px 20px rgba(0,0,0,0.3);">${escapeHtml(state.toast)}</div>`
     : "";
-
-  overlaySlot.innerHTML = `${inspectorHtml}${dundiesHtml}${contextMenuHtml}${toastHtml}`;
+  if (toastHtml !== lastToastHtml) {
+    toastSlot.innerHTML = toastHtml;
+    lastToastHtml = toastHtml;
+  }
 }
 
 function renderChrome(forceTopRender = true): void {
@@ -1486,6 +1546,7 @@ function renderChrome(forceTopRender = true): void {
     topSlot.innerHTML = `<div class="mini-bar"><div class="brand-title">Cargando Dunder Mifflin AI Office…</div></div>`;
     stageSlot.style.display = "none";
     bottomSlot.innerHTML = "";
+    lastBottomHtml = "";
     return;
   }
 
@@ -1501,6 +1562,7 @@ function renderChrome(forceTopRender = true): void {
     stageSlot.style.display = "none";
     topSlot.innerHTML = renderMiniWidget(snapshot);
     bottomSlot.innerHTML = "";
+    lastBottomHtml = "";
     renderOverlay();
     return;
   }
@@ -1903,7 +1965,7 @@ function renderChrome(forceTopRender = true): void {
   const dailyLog = snapshot.dailyLog ?? [];
   const qLower = state.searchQuery.trim().toLowerCase();
 
-  bottomSlot.innerHTML = `
+  const nextBottomHtml = `
     ${
       showRoster
         ? `<section class="roster-grid" aria-label="Personal en la oficina">
@@ -2039,6 +2101,11 @@ function renderChrome(forceTopRender = true): void {
       }
     </section>
   `;
+
+  if (nextBottomHtml !== lastBottomHtml) {
+    bottomSlot.innerHTML = nextBottomHtml;
+    lastBottomHtml = nextBottomHtml;
+  }
 
   renderOverlay();
 }
