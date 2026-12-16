@@ -25,7 +25,7 @@ import {
 } from "../server/demo-simulator.js";
 import { QUICK_SUMMON_TEMPLATES, ZONE_METADATA } from "../server/zone-classifier.js";
 import { PixelOfficeSimulation } from "./office-sim.js";
-import type { ClickablePropId } from "./pixel-map.js";
+import { PARKING_W, type ClickablePropId } from "./pixel-map.js";
 import { getAgentPixelPortraitUrl } from "./pixel-sprites.js";
 import { renderInspectorDrawer } from "./inspector.js";
 import { playOfficeSound, syncAmbientOfficeAudio } from "./sound-fx.js";
@@ -59,6 +59,7 @@ interface UiState {
   activityTab: "live" | "daily";
   searchQuery: string;
   sseConnected: boolean;
+  actionsMenuOpen: boolean;
   toast: string | null;
 }
 
@@ -160,6 +161,7 @@ const state: UiState = {
   activityTab: "live",
   searchQuery: "",
   sseConnected: false,
+  actionsMenuOpen: false,
   toast: null,
 };
 
@@ -192,7 +194,8 @@ function focusCameraOnWorldPoint(worldX: number, worldY: number): void {
   const vw = canvasMount.clientWidth;
   const vh = canvasMount.clientHeight;
   if (cw <= vw && ch <= vh) return;
-  const pxX = (worldX / sim.canvas.width) * cw;
+  const offsetX = sim.isParkingUnlocked() ? PARKING_W : 0;
+  const pxX = ((worldX + offsetX) / sim.canvas.width) * cw;
   const pxY = (worldY / sim.canvas.height) * ch;
   const targetLeft = Math.max(0, Math.min(cw - vw, pxX - vw / 2));
   const targetTop = Math.max(0, Math.min(ch - vh, pxY - vh / 2));
@@ -569,6 +572,16 @@ function openContextMenu(agentId: string, clientX: number, clientY: number): voi
 }
 
 function handlePropClick(propId: ClickablePropId): void {
+  if (propId === "main_entrance_door") {
+    const nextUnlocked = !sim.isParkingUnlocked();
+    sim.setParkingUnlocked(nextUnlocked);
+    try {
+      canvasMount.scrollTo({ left: 0, behavior: "smooth" });
+    } catch {
+      canvasMount.scrollLeft = 0;
+    }
+    return;
+  }
   if (
     propId === "dundie_shelf" ||
     propId === "explosion_sign" ||
@@ -1471,6 +1484,7 @@ function renderChrome(forceTopRender = true): void {
   const pluginHealth = snapshot.pluginHealth;
 
   if (forceTopRender || !editingTopControl || topSlot.children.length === 0) {
+    const prevZoneScrollLeft = topSlot.querySelector(".zone-strip")?.scrollLeft ?? 0;
     topSlot.innerHTML = `
       <header class="top-header">
         <div class="brand-group">
@@ -1750,36 +1764,45 @@ function renderChrome(forceTopRender = true): void {
           <button class="btn" data-action="toggle-automation-form" title="Crear automatización programada en el Anexo">
             ⏱ + Autom.
           </button>
-          <button class="btn" data-action="sim-task-all" title="Asigna tarea y míralos caminar desde la cafetería a sus escritorios">
-            ⚡ Tarea
-          </button>
-          <button class="btn" data-action="sim-coffee" title="Todos caminan a la cafetera, dispensador de agua o máquinas expendedoras">
-            ☕ Café
-          </button>
-          <button class="btn" data-action="sim-meeting" title="¡Sala de juntas en 5 minutos! Todos caminan a la sala de conferencias">
-            📣 Junta
-          </button>
-          <button class="btn" data-action="trigger-delivery" title="Pedir Salteñas al Break Room (o automáticamente a las 10:00 AM BO)">
-            🥟 Salteñas
-          </button>
-          <button class="btn" data-action="sim-alert" title="Simular error crítico con reacción de alerta">
-            🚨 Alerta
-          </button>
-          <button class="btn" data-action="sim-cancel" title="Simular cancelación de solicitud (¡computadora explota!)">
-            💥 Cancelar
-          </button>
-          <button class="btn ${autoFollow ? "active-sound" : ""}" data-action="toggle-follow" title="Auto-enfocar la cámara cuando un agente trabaja, falla o pide aprobación">
-            🎯 ${autoFollow ? "Seguir ON" : "Seguir OFF"}
-          </button>
-          <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
-            🔍 ${state.zoomed ? "1x" : "1.5x"}
+          <button class="btn ${state.actionsMenuOpen ? "active-sound" : ""}" data-action="toggle-actions-menu" title="Mostrar u ocultar controles de simulación y cámara">
+            ⚙️ Acciones ${state.actionsMenuOpen ? "▴" : "▾"}
           </button>
           <label class="office-search-wrap" title="Buscar agente, carpeta o tarea (Ctrl+K)">
             <span>🔎</span>
             <input id="office-search-input" class="office-search-input" type="search"
-              placeholder="Buscar agente/chat (Ctrl+K)" value="${escapeHtml(state.searchQuery)}" />
+              placeholder="Buscar (Ctrl+K)" value="${escapeHtml(state.searchQuery)}" />
           </label>
         </div>
+        ${
+          state.actionsMenuOpen
+            ? `<div class="controls-row" style="padding-top:6px; border-top:1px dashed var(--ao-border);">
+                <button class="btn" data-action="sim-task-all" title="Asigna tarea y míralos caminar desde la cafetería a sus escritorios">
+                  ⚡ Tarea
+                </button>
+                <button class="btn" data-action="sim-coffee" title="Todos caminan a la cafetera, dispensador de agua o máquinas expendedoras">
+                  ☕ Café
+                </button>
+                <button class="btn" data-action="sim-meeting" title="¡Sala de juntas en 5 minutos! Todos caminan a la sala de conferencias">
+                  📣 Junta
+                </button>
+                <button class="btn" data-action="trigger-delivery" title="Pedir Salteñas al Break Room (o automáticamente a las 10:00 AM BO)">
+                  🥟 Salteñas
+                </button>
+                <button class="btn" data-action="sim-alert" title="Simular error crítico con reacción de alerta">
+                  🚨 Alerta
+                </button>
+                <button class="btn" data-action="sim-cancel" title="Simular cancelación de solicitud (¡computadora explota!)">
+                  💥 Cancelar
+                </button>
+                <button class="btn ${autoFollow ? "active-sound" : ""}" data-action="toggle-follow" title="Auto-enfocar la cámara cuando un agente trabaja, falla o pide aprobación">
+                  🎯 ${autoFollow ? "Seguir ON" : "Seguir OFF"}
+                </button>
+                <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
+                  🔍 ${state.zoomed ? "1x" : "1.5x"}
+                </button>
+              </div>`
+            : ""
+        }
 
         <nav class="zone-strip" aria-label="Filtrar por sector">
           <button class="zone-tab ${effectiveFilter === "all" ? "active" : ""}" data-action="filter-zone" data-zone="all">
@@ -1805,6 +1828,10 @@ function renderChrome(forceTopRender = true): void {
         </nav>
       </div>
     `;
+    const nextZoneStrip = topSlot.querySelector(".zone-strip") as HTMLElement | null;
+    if (nextZoneStrip && prevZoneScrollLeft > 0) {
+      nextZoneStrip.scrollLeft = prevZoneScrollLeft;
+    }
   }
 
   stageToolbar.innerHTML = `
@@ -2063,6 +2090,11 @@ root.addEventListener("click", (event) => {
   if (action === "trigger-delivery") {
     sim.triggerDelivery("saltenas");
     showToast("🥟 ¡Delivery de Salteñas en camino al Break Room!");
+    return;
+  }
+  if (action === "toggle-actions-menu") {
+    state.actionsMenuOpen = !state.actionsMenuOpen;
+    renderChrome(true);
     return;
   }
   if (action === "toggle-automation-form") {

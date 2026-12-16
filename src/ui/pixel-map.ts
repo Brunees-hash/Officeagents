@@ -11,6 +11,7 @@ import type {
 export const TILE_SIZE = 16;
 export const GRID_COLS = 40;
 export const GRID_ROWS = 25;
+export const PARKING_W = 160; // 10 tiles wide exterior parking lot on the left of mainEntranceDoor
 export const WORLD_W = GRID_COLS * TILE_SIZE; // 640
 export const WORLD_H = GRID_ROWS * TILE_SIZE; // 400
 
@@ -28,7 +29,8 @@ export type ClickablePropId =
   | "whiteboard"
   | "dundie_showcase"
   | "wall_extinguisher"
-  | "employee_plaque";
+  | "employee_plaque"
+  | "main_entrance_door";
 
 export interface ClickablePropRect {
   id: ClickablePropId;
@@ -52,6 +54,7 @@ export const CLICKABLE_PROP_RECTS: ClickablePropRect[] = [
   { id: "plant_cisco", x: 25 * 16 + 2, y: 11 * 16, w: 14, h: 16, label: "Planta Pasillo Cisco" },
   { id: "plant_annex", x: 24 * 16 + 2, y: 22 * 16, w: 14, h: 16, label: "Planta Anexo" },
   { id: "explosion_sign", x: 24 * 16 + 4, y: 8, w: 72, h: 26, label: "Cartel Días Sin Explosiones" },
+  { id: "main_entrance_door", x: 0, y: 12 * 16, w: 24, h: 32, label: "Puerta Principal" },
 ];
 
 export interface GridPoint {
@@ -2531,6 +2534,155 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
     const st = Math.floor(opts.animTime * 4) % 2;
     pxRect(ctx, bx + 3 + st, by - 2, 1, 2, "rgba(255,255,255,0.8)");
     pxRect(ctx, bx + 7 - st, by - 3, 1, 2, "rgba(255,255,255,0.65)");
+  }
+}
+
+function drawPixelCar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  bodyColor: string,
+  roofColor: string,
+  nightOn: boolean,
+  alarmBlink: boolean,
+): void {
+  // Shadow
+  pxRect(ctx, x - 1, y + 2, 46, 20, "rgba(2, 6, 23, 0.35)");
+  // Wheels
+  pxRect(ctx, x + 5, y, 8, 3, "#0f172a");
+  pxRect(ctx, x + 31, y, 8, 3, "#0f172a");
+  pxRect(ctx, x + 5, y + 19, 8, 3, "#0f172a");
+  pxRect(ctx, x + 31, y + 19, 8, 3, "#0f172a");
+  // Car body
+  pxRect(ctx, x, y + 2, 44, 18, bodyColor);
+  pxRect(ctx, x + 1, y + 3, 42, 2, roofColor);
+  // Windshield & cabin
+  pxRect(ctx, x + 10, y + 4, 22, 14, roofColor);
+  pxRect(ctx, x + 12, y + 5, 6, 12, "#7dd3fc");
+  pxRect(ctx, x + 26, y + 5, 4, 12, "#38bdf8");
+  // Headlights (right-facing toward sidewalk) & taillights
+  pxRect(ctx, x + 42, y + 4, 2, 4, nightOn ? "#fef08a" : "#cbd5e1");
+  pxRect(ctx, x + 42, y + 14, 2, 4, nightOn ? "#fef08a" : "#cbd5e1");
+  pxRect(ctx, x, y + 4, 2, 4, alarmBlink ? "#ef4444" : "#991b1b");
+  pxRect(ctx, x, y + 14, 2, 4, alarmBlink ? "#ef4444" : "#991b1b");
+  if (nightOn) {
+    pxRect(ctx, x + 44, y + 2, 14, 7, "rgba(254, 240, 138, 0.16)");
+    pxRect(ctx, x + 44, y + 13, 14, 7, "rgba(254, 240, 138, 0.16)");
+  }
+  if (alarmBlink) {
+    pxRect(ctx, x + 42, y + 4, 3, 4, "#fb923c");
+    pxRect(ctx, x + 42, y + 14, 3, 4, "#fb923c");
+  }
+}
+
+export function renderParkingLot(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    dayPeriod: DayPeriod;
+    weather: WeatherCondition;
+    animTime: number;
+    alarmActive: boolean;
+  },
+): void {
+  const isNight = opts.dayPeriod === "night";
+  const isDusk = opts.dayPeriod === "afternoon";
+  const asphalt = isNight ? "#1e293b" : isDusk ? "#273449" : "#334155";
+  const asphaltDark = isNight ? "#0f172a" : "#1e293b";
+  const sidewalk = isNight ? "#475569" : "#94a3b8";
+  const curb = isNight ? "#334155" : "#64748b";
+
+  // 0. Outdoor Sky & Weather Band (y: 0..64) so sun, clouds, and rain are clearly visible!
+  const skyColor = isNight ? "#0f172a" : isDusk ? "#f97316" : opts.weather === "rain" || opts.weather === "storm" ? "#64748b" : "#38bdf8";
+  pxRect(ctx, 0, 0, PARKING_W, 56, skyColor);
+  if (isDusk) {
+    pxRect(ctx, 0, 26, PARKING_W, 30, "#fb923c");
+  }
+  if (isNight) {
+    // Moon & stars
+    pxRect(ctx, 22, 12, 10, 10, "#fef08a");
+    pxRect(ctx, 26, 12, 6, 6, skyColor);
+    pxRect(ctx, 64, 10, 2, 2, "#e2e8f0");
+    pxRect(ctx, 112, 16, 2, 2, "#e2e8f0");
+  } else if (opts.weather === "clear" || opts.weather === "cloudy") {
+    // Sun
+    const sunY = isDusk ? 24 : 10;
+    pxRect(ctx, 18, sunY, 14, 14, "#fde047");
+    pxRect(ctx, 20, sunY + 2, 10, 10, "#facc15");
+  }
+  // Drifting pixel clouds
+  const c1x = Math.round((opts.animTime * 4) % (PARKING_W + 30)) - 20;
+  const c2x = Math.round((opts.animTime * 2.5 + 75) % (PARKING_W + 30)) - 20;
+  const cloudColor = isNight ? "#334155" : opts.weather === "rain" || opts.weather === "storm" ? "#94a3b8" : "#f8fafc";
+  pxRect(ctx, c1x, 14, 24, 7, cloudColor);
+  pxRect(ctx, c1x + 5, 10, 12, 5, cloudColor);
+  pxRect(ctx, c2x, 26, 20, 6, cloudColor);
+  pxRect(ctx, c2x + 4, 23, 10, 4, cloudColor);
+
+  // Fence & green bushes separating sky from parking lot (y: 52..68)
+  pxRect(ctx, 0, 56, PARKING_W, 10, "#78350f");
+  for (let fx = 4; fx < PARKING_W; fx += 14) {
+    pxRect(ctx, fx, 52, 4, 14, "#92400e");
+  }
+  const bushXs = [10, 44, 82, 118];
+  for (const bx of bushXs) {
+    pxRect(ctx, bx, 52, 20, 12, "#15803d");
+    pxRect(ctx, bx + 3, 49, 14, 6, "#16a34a");
+    pxRect(ctx, bx + 6, 51, 4, 3, "#4ade80");
+  }
+
+  // 1. Asphalt base (below sky & fence)
+  pxRect(ctx, 0, 66, PARKING_W, WORLD_H - 66, asphalt);
+  // Subtle asphalt grain
+  for (let gy = 76; gy < WORLD_H; gy += 28) {
+    for (let gx = 8; gx < 126; gx += 34) {
+      pxRect(ctx, gx + ((gy * 7) % 11), gy, 2, 1, asphaltDark);
+    }
+  }
+
+  // 2. Concrete sidewalk along building exterior (x: 132..160)
+  pxRect(ctx, 132, 66, 28, WORLD_H - 66, sidewalk);
+  pxRect(ctx, 130, 66, 2, WORLD_H - 66, curb);
+  for (let sy = 66; sy < WORLD_H; sy += 24) {
+    pxRect(ctx, 132, sy, 28, 1, curb);
+  }
+  // Entrance welcome mat / ramp right outside mainEntranceDoor (y: 12*16..14*16)
+  pxRect(ctx, 132, 12 * 16 + 2, 28, 28, "#64748b");
+  pxRect(ctx, 142, 12 * 16 + 6, 16, 20, "#475569");
+
+  // 3. Yellow parking bay lines (shifted below fence)
+  const bayYs = [84, 140, 196, 266, 324];
+  for (const by of bayYs) {
+    pxRect(ctx, 18, by, 92, 2, "#eab308");
+  }
+  pxRect(ctx, 18, 84, 2, 296, "#eab308");
+
+  // 4. Parked cars & delivery moto
+  const alarmBlink = opts.alarmActive && Math.floor(opts.animTime * 6) % 2 === 0;
+  drawPixelCar(ctx, 38, 100, "#cbd5e1", "#94a3b8", isNight, alarmBlink); // Michael's Sebring
+  drawPixelCar(ctx, 38, 156, "#7f1d1d", "#991b1b", isNight, false); // Dwight's Trans Am
+  drawPixelCar(ctx, 38, 282, "#1d4ed8", "#3b82f6", isNight, false); // Jim/Pam's sedan
+
+  // Delivery moto in bay 4 (y: 332..360)
+  pxRect(ctx, 56, 344, 22, 8, "#0f172a");
+  pxRect(ctx, 60, 342, 14, 6, "#ef4444");
+  pxRect(ctx, 52, 342, 6, 8, "#b91c1c"); // red delivery box
+  pxRect(ctx, 76, 343, 3, 4, isNight ? "#fef08a" : "#e2e8f0");
+
+  // 5. Traffic cone & streetlamp
+  pxRect(ctx, 118, 236, 6, 6, "#f97316");
+  pxRect(ctx, 120, 234, 2, 2, "#fed7aa");
+  // Streetlamp on sidewalk
+  pxRect(ctx, 138, 152, 4, 28, "#1e293b");
+  pxRect(ctx, 132, 150, 10, 4, "#475569");
+  pxRect(ctx, 133, 154, 6, 3, isNight || isDusk ? "#fef08a" : "#cbd5e1");
+  if (isNight || isDusk) {
+    pxRect(ctx, 118, 157, 36, 44, "rgba(254, 240, 138, 0.14)");
+  }
+
+  // 6. Rain puddles when raining
+  if (opts.weather === "rain" || opts.weather === "storm") {
+    pxRect(ctx, 88, 210, 22, 8, "rgba(56, 189, 248, 0.28)");
+    pxRect(ctx, 26, 224, 18, 6, "rgba(56, 189, 248, 0.24)");
   }
 }
 

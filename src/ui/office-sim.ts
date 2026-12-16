@@ -27,6 +27,8 @@ import {
   drawWingDynamicProps,
   findGridPath,
   OFFICE_POIS,
+  PARKING_W,
+  renderParkingLot,
   TILE_SIZE,
   WORLD_H,
   WORLD_W,
@@ -155,7 +157,7 @@ interface CourierNpc {
   facing: Facing;
   path: GridPoint[];
   kind: "saltenas" | "pizza";
-  phase: "arriving" | "waiting" | "leaving";
+  phase: "arriving_outside" | "arriving" | "waiting" | "leaving" | "leaving_outside";
   waitTimer: number;
   reaction: string | null;
   reactionTimer: number;
@@ -380,6 +382,8 @@ export class PixelOfficeSimulation {
   private dvdVx = 9;
   private dvdVy = 6;
   private dvdColor = "#38bdf8";
+  private parkingUnlocked = false;
+  private hoveredPropId: ClickablePropId | null = null;
 
   constructor(options: PixelOfficeSimulationOptions) {
     this.isDark = options.isDark;
@@ -482,6 +486,16 @@ export class PixelOfficeSimulation {
     return this.ecoThrottled;
   }
 
+  public setParkingUnlocked(unlocked: boolean): void {
+    this.parkingUnlocked = unlocked;
+    this.canvas.width = unlocked ? PARKING_W + WORLD_W : WORLD_W;
+    this.draw();
+  }
+
+  public isParkingUnlocked(): boolean {
+    return this.parkingUnlocked;
+  }
+
   public setSearchSpotlight(ids: Iterable<string>): void {
     this.searchSpotlightIds = new Set(ids);
   }
@@ -512,17 +526,20 @@ export class PixelOfficeSimulation {
   public triggerDelivery(kind: "saltenas" | "pizza" = "saltenas"): void {
     if (this.courierNpc) return;
     const door = OFFICE_POIS.mainEntranceDoor;
-    const doorPx = tileCenterPx(door.tx, door.ty);
     const label = kind === "saltenas" ? "🥟 ¡Salteñas calentitas!" : "🍕 ¡Pizza de celebración!";
     const npc: CourierNpc = {
-      x: doorPx.x,
-      y: doorPx.y,
+      x: -82,
+      y: 344,
       tx: door.tx,
       ty: door.ty,
       facing: "right",
-      path: [],
+      path: [
+        { tx: -1, ty: 21 },
+        { tx: -1, ty: door.ty },
+        { tx: door.tx, ty: door.ty },
+      ],
       kind,
-      phase: "arriving",
+      phase: "arriving_outside",
       waitTimer: 4.5,
       reaction: label,
       reactionTimer: 4.2,
@@ -2284,13 +2301,23 @@ export class PixelOfficeSimulation {
           c.ty = nextTile.ty;
           c.path.shift();
           if (c.path.length === 0) {
-            if (c.phase === "arriving") {
+            if (c.phase === "arriving_outside") {
+              c.phase = "arriving";
+              this.navigatePointEntity(c, OFFICE_POIS.breakTableB);
+            } else if (c.phase === "arriving") {
               c.phase = "waiting";
               c.waitTimer = 3.5;
               this.deliveryTableTimer = 26;
               c.reaction = c.kind === "saltenas" ? "🥟 ¡En la mesa del break!" : "🍕 ¡Pizza servida!";
               c.reactionTimer = 3.2;
             } else if (c.phase === "leaving") {
+              c.phase = "leaving_outside";
+              c.path = [
+                { tx: -1, ty: OFFICE_POIS.mainEntranceDoor.ty },
+                { tx: -1, ty: 21 },
+                { tx: -5, ty: 21 },
+              ];
+            } else if (c.phase === "leaving_outside") {
               this.courierNpc = null;
             }
           }
@@ -3182,11 +3209,33 @@ export class PixelOfficeSimulation {
     const ctx = this.ctx;
     ctx.imageSmoothingEnabled = false;
 
+    const sortedActors = Array.from(this.actors.values()).sort((a, b) => a.y - b.y);
+    const alarmActive =
+      this.deskExplosions.size > 0 ||
+      sortedActors.some((a) => {
+        const st = this.effectiveStatus(a);
+        return st === "error" || st === "canceled";
+      });
+
+    // 0. Render exterior Parking Lot only when door is unlocked
+    if (this.parkingUnlocked) {
+      renderParkingLot(ctx, {
+        dayPeriod: this.dayPeriod,
+        weather: this.weatherCondition,
+        animTime: this.elapsedSec,
+        alarmActive,
+      });
+    }
+
+    ctx.save();
+    if (this.parkingUnlocked) {
+      ctx.translate(PARKING_W, 0);
+    }
+
     // 1. Blit static Dunder Mifflin Scranton background
     ctx.drawImage(this.bgCanvas, 0, 0);
 
     // 2. Draw dynamic Automation Annex stations ONLY for existing automations (zero clutter if 0!)
-    const sortedActors = Array.from(this.actors.values()).sort((a, b) => a.y - b.y);
     for (const actor of sortedActors) {
       if (actor.annexSlotIndex !== null && actor.agent.automationMeta) {
         const slot: AnnexSlot = ANNEX_SLOTS[actor.annexSlotIndex % ANNEX_SLOTS.length];
@@ -3537,8 +3586,11 @@ export class PixelOfficeSimulation {
       const isErr = status === "error" || status === "canceled";
       const isWork = status === "working";
       const reaction =
-        actor.reaction ??
-        (actor.agent.awaitingConfirmation && !isErr ? "👀 ¿Aprobamos?" : null);
+        actor.agent.awaitingConfirmation && !isErr
+          ? "👀 ¿Aprobamos?"
+          : isWork || isErr || selected
+            ? actor.reaction
+            : null;
       const priority =
         (selected ? 1000 : 0) +
         (isErr ? 400 : 0) +
@@ -3663,6 +3715,21 @@ export class PixelOfficeSimulation {
     for (const pr of this.propReactions) {
       this.drawPropSpeechBubble(ctx, pr.x, pr.y, pr.text);
     }
+
+    if (this.hoveredPropId === "main_entrance_door") {
+      ctx.save();
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+      ctx.fillRect(0, 12 * 16, 18, 32);
+      ctx.strokeRect(0.5, 12 * 16 + 0.5, 17, 31);
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(this.parkingUnlocked ? "🏢" : "🚗", 10, 12 * 16 - 4);
+      ctx.restore();
+    }
+
+    ctx.restore();
   }
 
   private drawPropSpeechBubble(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
@@ -3946,10 +4013,11 @@ export class PixelOfficeSimulation {
 
   private clientToWorld(event: MouseEvent): { wx: number; wy: number } {
     const rect = this.canvas.getBoundingClientRect();
-    const scaleX = WORLD_W / Math.max(1, rect.width);
+    const totalW = this.parkingUnlocked ? PARKING_W + WORLD_W : WORLD_W;
+    const scaleX = totalW / Math.max(1, rect.width);
     const scaleY = WORLD_H / Math.max(1, rect.height);
     return {
-      wx: (event.clientX - rect.left) * scaleX,
+      wx: (event.clientX - rect.left) * scaleX - (this.parkingUnlocked ? PARKING_W : 0),
       wy: (event.clientY - rect.top) * scaleY,
     };
   }
@@ -4097,7 +4165,6 @@ export class PixelOfficeSimulation {
           size: 2,
         });
       }
-      this.addPropReaction(prop.x + 7, prop.y - 8, "🌸 ¡Planta florecida!");
       this.onClickProp?.(prop.id);
       return;
     }
@@ -4131,7 +4198,8 @@ export class PixelOfficeSimulation {
       prop.id === "dundie_shelf" ||
       prop.id === "explosion_sign" ||
       prop.id === "employee_plaque" ||
-      prop.id === "dundie_showcase"
+      prop.id === "dundie_showcase" ||
+      prop.id === "main_entrance_door"
     ) {
       this.onClickProp?.(prop.id);
     }
@@ -4146,11 +4214,13 @@ export class PixelOfficeSimulation {
       const petHit = !hit && !jelloHit && this.hitTestPet(wx, wy);
       const propHit = !hit && !jelloHit && !petHit ? this.hitTestProp(wx, wy) : null;
       this.hoveredAgentId = hit ? hit.id : null;
+      this.hoveredPropId = propHit ? propHit.id : null;
       this.canvas.style.cursor = hit || jelloHit || petHit || propHit ? "pointer" : "default";
     });
 
     this.canvas.addEventListener("mouseleave", () => {
       this.hoveredAgentId = null;
+      this.hoveredPropId = null;
     });
 
     this.canvas.addEventListener("contextmenu", (event) => {
