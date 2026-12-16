@@ -30,6 +30,7 @@ interface DemoCustomAutomation {
 
 const customDemoAutomations: DemoCustomAutomation[] = [];
 const demoAutomationPausedOverrides = new Map<string, boolean>();
+const demoAutomationDeletedIds = new Set<string>();
 
 export function createDemoAutomation(input: { name: string; cron: string; prompt: string }): void {
   const name = input.name.trim() || "Automatización Demo";
@@ -52,6 +53,15 @@ export function toggleDemoAutomation(id: string, paused: boolean): void {
     custom.paused = paused;
   }
   demoAutomationPausedOverrides.set(id, paused);
+}
+
+export function deleteDemoAutomation(id: string): void {
+  const idx = customDemoAutomations.findIndex((a) => a.id === id);
+  if (idx >= 0) {
+    customDemoAutomations.splice(idx, 1);
+  }
+  demoAutomationPausedOverrides.delete(id);
+  demoAutomationDeletedIds.add(id);
 }
 
 interface DemoPhase {
@@ -457,9 +467,12 @@ export function buildDemoSnapshot(preferences: OfficePreferences, nowMs = Date.n
     ...customAutoAgents,
   ];
 
+  const activeRawAutomations = rawAutomations.filter(
+    (a) => !demoAutomationDeletedIds.has(a.automationMeta?.id ?? a.id),
+  );
   const automations = preferences.hidePausedAutomations
-    ? rawAutomations.filter((a) => !a.automationMeta?.paused)
-    : rawAutomations;
+    ? activeRawAutomations.filter((a) => !a.automationMeta?.paused)
+    : activeRawAutomations;
 
   const counts = {
     total: agents.length,

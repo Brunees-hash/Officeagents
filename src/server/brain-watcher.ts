@@ -1343,10 +1343,12 @@ export class BrainWatcher {
 
   private getCandidateSidecarDirs(preferences: OfficePreferences, overrideDataDir?: string): string[] {
     const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
+    if (customSidecarsDir) {
+      return [customSidecarsDir];
+    }
     const effectiveDataDir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
     return [
-      customSidecarsDir,
       effectiveDataDir ? path.join(effectiveDataDir, "sidecars") : "",
       ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
       ...(preferences.customBrainDir
@@ -1374,6 +1376,23 @@ export class BrainWatcher {
       // ignore corrupted override file
     }
     return {};
+  }
+
+  private loadDismissedAutomations(overrideDataDir?: string): Set<string> {
+    const dir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
+    if (!dir) return new Set();
+    const filePath = path.join(dir, "automation-dismissed.json");
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+        if (Array.isArray(raw)) {
+          return new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0));
+        }
+      }
+    } catch {
+      // ignore corrupted file
+    }
+    return new Set();
   }
 
   public createAutomation(
@@ -1471,6 +1490,79 @@ export class BrainWatcher {
     return updatedFile || Boolean(effectiveDir);
   }
 
+  public deleteAutomation(
+    id: string,
+    dataDir: string,
+    preferences: OfficePreferences,
+  ): boolean {
+    const cleanId = id.trim();
+    if (!cleanId || cleanId.includes("..") || cleanId.includes("/") || cleanId.includes("\\")) {
+      return false;
+    }
+
+    let removedFile = false;
+    const dirs = this.getCandidateSidecarDirs(preferences, dataDir);
+    for (const root of dirs) {
+      if (!fs.existsSync(root)) continue;
+      const directDir = path.join(root, cleanId);
+      const directJson = path.join(directDir, "sidecar.json");
+      if (fs.existsSync(directJson)) {
+        try {
+          fs.rmSync(directDir, { recursive: true, force: true });
+          removedFile = true;
+          continue;
+        } catch {
+          // try scanning below
+        }
+      }
+
+      try {
+        const entries = fs.readdirSync(root, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const entryDir = path.join(root, entry.name);
+          const jsonPath = path.join(entryDir, "sidecar.json");
+          if (!fs.existsSync(jsonPath)) continue;
+          const raw = readTextResilient(jsonPath);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (String(parsed.id ?? entry.name) === cleanId) {
+            fs.rmSync(entryDir, { recursive: true, force: true });
+            removedFile = true;
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const effectiveDir = dataDir || this.dataDir || "";
+    if (effectiveDir) {
+      try {
+        fs.mkdirSync(effectiveDir, { recursive: true });
+        const overrides = this.loadAutomationOverrides(effectiveDir);
+        if (cleanId in overrides) {
+          delete overrides[cleanId];
+          fs.writeFileSync(path.join(effectiveDir, "automation-overrides.json"), JSON.stringify(overrides, null, 2), "utf8");
+        }
+        if (!removedFile) {
+          const dismissed = this.loadDismissedAutomations(effectiveDir);
+          dismissed.add(cleanId);
+          fs.writeFileSync(
+            path.join(effectiveDir, "automation-dismissed.json"),
+            JSON.stringify(Array.from(dismissed), null, 2),
+            "utf8",
+          );
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    this.sidecarAutomationsCache = null;
+    return removedFile || Boolean(effectiveDir);
+  }
+
   /**
    * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
    * plus any active /schedule cron jobs from recent conversations.
@@ -1485,6 +1577,7 @@ export class BrainWatcher {
     const customBrainKey = preferences.customBrainDir?.trim() ?? "";
     const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}::${this.dataDir ?? ""}`;
     const overrides = this.loadAutomationOverrides();
+    const dismissed = this.loadDismissedAutomations();
 
     let sidecarItems: DiscoveredAutomation[];
     if (
@@ -1517,7 +1610,7 @@ export class BrainWatcher {
             if (!rawSidecar) continue;
             const data = JSON.parse(rawSidecar) as Record<string, unknown>;
             const id = String(data.id ?? entry.name);
-            if (seenSidecarIds.has(id)) continue;
+            if (seenSidecarIds.has(id) || dismissed.has(id)) continue;
 
             const rawCron = String(
               data.schedule ?? data.cron ?? (typeof data.trigger === "object" && data.trigger !== null ? (data.trigger as Record<string, unknown>).cron ?? "" : ""),
@@ -1562,9 +1655,11 @@ export class BrainWatcher {
     }
 
     const seen = new Set<string>(sidecarItems.map((item) => item.id));
-    const results: DiscoveredAutomation[] = sidecarItems.map((item) =>
-      overrides[item.id] !== undefined ? { ...item, paused: overrides[item.id] } : item,
-    );
+    const results: DiscoveredAutomation[] = sidecarItems
+      .filter((item) => !dismissed.has(item.id))
+      .map((item) =>
+        overrides[item.id] !== undefined ? { ...item, paused: overrides[item.id] } : item,
+      );
 
     // Also detect active/recent in-chat /schedule cron jobs from non-internal conversations
     for (const t of transcripts) {
@@ -1575,7 +1670,7 @@ export class BrainWatcher {
         const st = t.scheduledTasks[i];
         if (INTERNAL_TIMER_RE.test(st.prompt)) continue;
         const schedId = `sched-${t.conversationId.slice(0, 6)}-${i}`;
-        if (seen.has(schedId)) continue;
+        if (seen.has(schedId) || dismissed.has(schedId)) continue;
         seen.add(schedId);
         results.push({
           id: schedId,

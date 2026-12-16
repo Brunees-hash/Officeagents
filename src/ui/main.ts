@@ -21,6 +21,7 @@ import {
   buildDemoConversationDetail,
   buildDemoSnapshot,
   createDemoAutomation,
+  deleteDemoAutomation,
   toggleDemoAutomation,
 } from "../server/demo-simulator.js";
 import { QUICK_SUMMON_TEMPLATES, ZONE_METADATA } from "../server/zone-classifier.js";
@@ -336,6 +337,9 @@ function renderAutomationsPanel(automations: OfficeAgent[]): string {
                 <div class="controls-row" style="gap:4px;">
                   <button class="mini-task-btn" data-action="toggle-automation" data-auto-id="${escapeHtml(autoId)}" data-paused="${isPaused ? "true" : "false"}" title="${isPaused ? "Reactivar automatización" : "Pausar automatización"}">
                     ${isPaused ? "▶" : "⏸"}
+                  </button>
+                  <button class="mini-task-btn" data-action="delete-automation" data-auto-id="${escapeHtml(autoId)}" data-auto-name="${escapeHtml(auto.name)}" title="Eliminar automatización del Anexo">
+                    🗑️
                   </button>
                   <button class="mini-task-btn annex-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(auto.id)}" title="Probar ejecución en el Anexo">
                     ▶ Probar
@@ -838,6 +842,54 @@ async function submitToggleAutomation(autoId: string, nextPaused: boolean): Prom
     }
   }
   showToast(nextPaused ? "⏸ Automatización pausada" : "▶ Automatización reactivada");
+}
+
+async function submitDeleteAutomation(autoId: string, autoName?: string): Promise<void> {
+  let nextSnap: OfficeSnapshot | null = null;
+  if (state.connectedToHost) {
+    try {
+      const res = await app.callServerTool({
+        name: "app_delete_automation",
+        arguments: { id: autoId },
+      });
+      if (res.structuredContent) {
+        nextSnap = res.structuredContent as unknown as OfficeSnapshot;
+      }
+    } catch {
+      showToast("No se pudo eliminar la automatización");
+      return;
+    }
+  } else if (hasLocalHttpBridge()) {
+    try {
+      deleteDemoAutomation(autoId);
+      const res = await fetch("/api/automations/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: autoId }),
+      });
+      if (res.ok) {
+        nextSnap = (await res.json()) as OfficeSnapshot;
+      }
+    } catch {
+      deleteDemoAutomation(autoId);
+      nextSnap = buildDemoSnapshot(localFallbackPrefs);
+    }
+  } else {
+    deleteDemoAutomation(autoId);
+    nextSnap = buildDemoSnapshot(localFallbackPrefs);
+  }
+
+  if (state.selectedAgentId === autoId || state.selectedAgentId === `auto-${autoId}`) {
+    state.selectedAgentId = null;
+    state.inspectorDetail = null;
+    renderOverlay();
+  }
+  if (nextSnap) {
+    applyIncomingSnapshot(nextSnap, true);
+  } else {
+    renderChrome(true);
+  }
+  showToast(autoName ? `🗑️ "${autoName}" eliminada del Anexo` : "🗑️ Automatización eliminada");
 }
 
 async function copyTextWithFallback(text: string): Promise<boolean> {
@@ -2120,6 +2172,15 @@ root.addEventListener("click", (event) => {
     const wasPaused = actionEl.dataset.paused === "true";
     if (autoId) {
       void submitToggleAutomation(autoId, !wasPaused);
+    }
+    return;
+  }
+  if (action === "delete-automation") {
+    event.stopPropagation();
+    const autoId = actionEl.dataset.autoId;
+    const autoName = actionEl.dataset.autoName;
+    if (autoId) {
+      void submitDeleteAutomation(autoId, autoName);
     }
     return;
   }

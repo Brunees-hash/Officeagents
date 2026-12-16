@@ -458,6 +458,37 @@ async function main(): Promise<void> {
     },
   );
 
+  // 9. App-only helper: delete an Annex automation sidecar or dismiss a schedule item
+  registerAppTool(
+    server,
+    "app_delete_automation",
+    {
+      title: "Delete Annex Automation",
+      description: "Deletes a scheduled automation sidecar from disk or dismisses an Annex automation entry.",
+      inputSchema: {
+        id: z.string(),
+      },
+      _meta: {
+        ui: {
+          visibility: ["app"],
+        },
+      },
+    },
+    async (args) => {
+      watcher.deleteAutomation(args.id, dataDir, preferences);
+      const snapshot = getSnapshot();
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Automatización ${args.id} eliminada.`,
+          },
+        ],
+        structuredContent: snapshot as unknown as Record<string, unknown>,
+      };
+    },
+  );
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
 

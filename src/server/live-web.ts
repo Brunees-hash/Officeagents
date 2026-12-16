@@ -223,6 +223,20 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/automations/delete") {
+    const body = await readJsonBody(req);
+    const id = String(body.id ?? "").trim();
+    if (!id) {
+      sendJson(res, 400, { ok: false, error: "Falta ID de automatización" });
+      return;
+    }
+    watcher.deleteAutomation(id, dataDir, preferences);
+    const snap = getSnapshot();
+    sendJson(res, 200, snap);
+    broadcastSseSnapshot(true);
+    return;
+  }
+
   res.writeHead(404, { "Content-Type": "text/plain" });
   res.end("Not found");
 });

@@ -1528,10 +1528,12 @@ var BrainWatcher = class {
   }
   getCandidateSidecarDirs(preferences2, overrideDataDir) {
     const customSidecarsDir = process.env.SIDECARS_DIR?.trim() ?? "";
+    if (customSidecarsDir) {
+      return [customSidecarsDir];
+    }
     const effectiveDataDir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
     const homes = [os.homedir(), ...this.getWslWindowsHomes()];
     return [
-      customSidecarsDir,
       effectiveDataDir ? path.join(effectiveDataDir, "sidecars") : "",
       ...homes.map((h) => path.join(h, ".gemini", "config", "sidecars")),
       ...preferences2.customBrainDir ? [path.resolve(preferences2.customBrainDir, "..", "sidecars")] : []
@@ -1555,6 +1557,21 @@ var BrainWatcher = class {
     } catch {
     }
     return {};
+  }
+  loadDismissedAutomations(overrideDataDir) {
+    const dir = overrideDataDir || this.dataDir || process.env.PLUGIN_DATA?.trim() || "";
+    if (!dir) return /* @__PURE__ */ new Set();
+    const filePath = path.join(dir, "automation-dismissed.json");
+    try {
+      if (fs.existsSync(filePath)) {
+        const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        if (Array.isArray(raw)) {
+          return new Set(raw.filter((v) => typeof v === "string" && v.length > 0));
+        }
+      }
+    } catch {
+    }
+    return /* @__PURE__ */ new Set();
   }
   createAutomation(input, dataDir2, preferences2) {
     const rawName = input.name.trim() || "Automatizaci\xF3n";
@@ -1627,6 +1644,67 @@ var BrainWatcher = class {
     this.sidecarAutomationsCache = null;
     return updatedFile || Boolean(effectiveDir);
   }
+  deleteAutomation(id, dataDir2, preferences2) {
+    const cleanId = id.trim();
+    if (!cleanId || cleanId.includes("..") || cleanId.includes("/") || cleanId.includes("\\")) {
+      return false;
+    }
+    let removedFile = false;
+    const dirs = this.getCandidateSidecarDirs(preferences2, dataDir2);
+    for (const root of dirs) {
+      if (!fs.existsSync(root)) continue;
+      const directDir = path.join(root, cleanId);
+      const directJson = path.join(directDir, "sidecar.json");
+      if (fs.existsSync(directJson)) {
+        try {
+          fs.rmSync(directDir, { recursive: true, force: true });
+          removedFile = true;
+          continue;
+        } catch {
+        }
+      }
+      try {
+        const entries = fs.readdirSync(root, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const entryDir = path.join(root, entry.name);
+          const jsonPath = path.join(entryDir, "sidecar.json");
+          if (!fs.existsSync(jsonPath)) continue;
+          const raw = readTextResilient(jsonPath);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (String(parsed.id ?? entry.name) === cleanId) {
+            fs.rmSync(entryDir, { recursive: true, force: true });
+            removedFile = true;
+          }
+        }
+      } catch {
+      }
+    }
+    const effectiveDir = dataDir2 || this.dataDir || "";
+    if (effectiveDir) {
+      try {
+        fs.mkdirSync(effectiveDir, { recursive: true });
+        const overrides = this.loadAutomationOverrides(effectiveDir);
+        if (cleanId in overrides) {
+          delete overrides[cleanId];
+          fs.writeFileSync(path.join(effectiveDir, "automation-overrides.json"), JSON.stringify(overrides, null, 2), "utf8");
+        }
+        if (!removedFile) {
+          const dismissed = this.loadDismissedAutomations(effectiveDir);
+          dismissed.add(cleanId);
+          fs.writeFileSync(
+            path.join(effectiveDir, "automation-dismissed.json"),
+            JSON.stringify(Array.from(dismissed), null, 2),
+            "utf8"
+          );
+        }
+      } catch {
+      }
+    }
+    this.sidecarAutomationsCache = null;
+    return removedFile || Boolean(effectiveDir);
+  }
   /**
    * Discovers real Antigravity scheduled automations (~/.gemini/config/sidecars/<id>/sidecar.json)
    * plus any active /schedule cron jobs from recent conversations.
@@ -1637,6 +1715,7 @@ var BrainWatcher = class {
     const customBrainKey = preferences2.customBrainDir?.trim() ?? "";
     const sidecarCacheKey = `${customSidecarsDir}::${customBrainKey}::${this.dataDir ?? ""}`;
     const overrides = this.loadAutomationOverrides();
+    const dismissed = this.loadDismissedAutomations();
     let sidecarItems;
     if (this.sidecarAutomationsCache && this.sidecarAutomationsCache.key === sidecarCacheKey && nowMs - this.sidecarAutomationsCache.scannedAtMs < SIDECARS_SCAN_CACHE_TTL_MS) {
       sidecarItems = this.sidecarAutomationsCache.items;
@@ -1661,7 +1740,7 @@ var BrainWatcher = class {
             if (!rawSidecar) continue;
             const data = JSON.parse(rawSidecar);
             const id = String(data.id ?? entry.name);
-            if (seenSidecarIds.has(id)) continue;
+            if (seenSidecarIds.has(id) || dismissed.has(id)) continue;
             const rawCron = String(
               data.schedule ?? data.cron ?? (typeof data.trigger === "object" && data.trigger !== null ? data.trigger.cron ?? "" : "")
             ).trim();
@@ -1696,7 +1775,7 @@ var BrainWatcher = class {
       };
     }
     const seen = new Set(sidecarItems.map((item) => item.id));
-    const results = sidecarItems.map(
+    const results = sidecarItems.filter((item) => !dismissed.has(item.id)).map(
       (item) => overrides[item.id] !== void 0 ? { ...item, paused: overrides[item.id] } : item
     );
     for (const t of transcripts) {
@@ -1707,7 +1786,7 @@ var BrainWatcher = class {
         const st = t.scheduledTasks[i];
         if (INTERNAL_TIMER_RE.test(st.prompt)) continue;
         const schedId = `sched-${t.conversationId.slice(0, 6)}-${i}`;
-        if (seen.has(schedId)) continue;
+        if (seen.has(schedId) || dismissed.has(schedId)) continue;
         seen.add(schedId);
         results.push({
           id: schedId,
@@ -2881,6 +2960,7 @@ var BrainWatcher = class {
 // src/server/demo-simulator.ts
 var customDemoAutomations = [];
 var demoAutomationPausedOverrides = /* @__PURE__ */ new Map();
+var demoAutomationDeletedIds = /* @__PURE__ */ new Set();
 var DEMO_SCRIPTS = {
   "desk-principal-boss": [
     {
@@ -3255,7 +3335,10 @@ function buildDemoSnapshot(preferences2, nowMs = Date.now()) {
     },
     ...customAutoAgents
   ];
-  const automations = preferences2.hidePausedAutomations ? rawAutomations.filter((a) => !a.automationMeta?.paused) : rawAutomations;
+  const activeRawAutomations = rawAutomations.filter(
+    (a) => !demoAutomationDeletedIds.has(a.automationMeta?.id ?? a.id)
+  );
+  const automations = preferences2.hidePausedAutomations ? activeRawAutomations.filter((a) => !a.automationMeta?.paused) : activeRawAutomations;
   const counts = {
     total: agents.length,
     working: agents.filter((a) => a.status === "working").length,
@@ -4239,6 +4322,19 @@ data: ${JSON.stringify(initial)}
       return;
     }
     watcher.toggleAutomation(id, paused, dataDir, preferences);
+    const snap = getSnapshot();
+    sendJson(res, 200, snap);
+    broadcastSseSnapshot(true);
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/automations/delete") {
+    const body = await readJsonBody(req);
+    const id = String(body.id ?? "").trim();
+    if (!id) {
+      sendJson(res, 400, { ok: false, error: "Falta ID de automatizaci\xF3n" });
+      return;
+    }
+    watcher.deleteAutomation(id, dataDir, preferences);
     const snap = getSnapshot();
     sendJson(res, 200, snap);
     broadcastSseSnapshot(true);

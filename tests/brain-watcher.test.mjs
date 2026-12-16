@@ -12,6 +12,20 @@ import * as esbuild from "esbuild";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 
+function isolatedTestEnv(tempRoot, extra = {}) {
+  const env = { ...process.env };
+  delete env.HOMEDRIVE;
+  delete env.HOMEPATH;
+  return {
+    ...env,
+    HOME: tempRoot,
+    USERPROFILE: tempRoot,
+    SIDECARS_DIR: path.join(tempRoot, "sidecars"),
+    AI_OFFICE_DISABLE_NET: "1",
+    ...extra,
+  };
+}
+
 // Verify plugin.json and mcp_config.json strictly match Antigravity spec
 test("plugin.json and mcp_config.json follow Antigravity official schema", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin.json"), "utf8"));
@@ -164,7 +178,7 @@ test("MCP server watches local transcript.jsonl, classifies 4 wings, and exposes
   }
 
   const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-    env: { ...process.env, BRAIN_DIR: brainDir },
+    env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir }),
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -267,6 +281,7 @@ test("MCP server watches local transcript.jsonl, classifies 4 wings, and exposes
 });
 
 test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telemetry work end-to-end", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-clones-"));
   // 1. Validate hooks.json and telemetry-hook.mjs PreToolUse contract
   const hooksJson = JSON.parse(fs.readFileSync(path.join(rootDir, "hooks.json"), "utf8"));
   assert.ok(hooksJson["ai-office-telemetry"].PreToolUse);
@@ -274,6 +289,7 @@ test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telem
 
   const hookOut = await new Promise((resolve, reject) => {
     const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
+      env: isolatedTestEnv(tempRoot),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
@@ -302,7 +318,6 @@ test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telem
   assert.deepEqual(JSON.parse(hookOut), { decision: "allow" });
 
   // 2. Verify two simultaneous Odoo Finanzas chats spawn Browser Finanzas + Browser Finanzas #2 clone, AND temporary subagent appears!
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-clones-"));
   const brainDir = path.join(tempRoot, "brain");
   const dataDir = path.join(tempRoot, "data");
   const now = new Date().toISOString();
@@ -331,7 +346,7 @@ test("Multi-chat reinforcement clones, temporary subagents, and hooks.json telem
   );
 
   const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-    env: { ...process.env, BRAIN_DIR: brainDir },
+    env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir }),
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -477,7 +492,7 @@ test("v1.3.0: turn-level working stability, USER_CANCELLED status, and clean dyn
   const runHook = (payload) =>
     new Promise((resolve, reject) => {
       const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
-        env: { ...process.env, HOME: tempRoot },
+        env: isolatedTestEnv(tempRoot),
         stdio: ["pipe", "pipe", "pipe"],
       });
       let out = "";
@@ -512,7 +527,7 @@ test("v1.3.0: turn-level working stability, USER_CANCELLED status, and clean dyn
 
   const spawnRpc = (sidecarsDir) => {
     const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-      env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: sidecarsDir },
+      env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir, SIDECARS_DIR: sidecarsDir }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     const pending = new Map();
@@ -941,7 +956,7 @@ test("v1.3.0 regressions: transcript cancel text, hook teardown guard, and histo
   const runHook = (payload) =>
     new Promise((resolve, reject) => {
       const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
-        env: { ...process.env, HOME: tempRoot },
+        env: isolatedTestEnv(tempRoot),
         stdio: ["pipe", "pipe", "pipe"],
       });
       let out = "";
@@ -981,7 +996,7 @@ test("v1.3.0 regressions: transcript cancel text, hook teardown guard, and histo
   assert.equal(store.sessions[hookCancelId]?.activeTool, null);
 
   const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-    env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: emptySidecars },
+    env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir, SIDECARS_DIR: emptySidecars }),
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -1143,7 +1158,7 @@ test("v1.3.0: internal schedule tool calls with DurationSeconds produce 0 automa
   );
 
   const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-    env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: emptySidecars },
+    env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir, SIDECARS_DIR: emptySidecars }),
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -1209,7 +1224,7 @@ function createIsolatedOfficeHarness(prefix) {
   const runHook = (payload) =>
     new Promise((resolve, reject) => {
       const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
-        env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir },
+        env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir }),
         stdio: ["pipe", "pipe", "pipe"],
       });
       let out = "";
@@ -1224,7 +1239,7 @@ function createIsolatedOfficeHarness(prefix) {
 
   const startServer = async (clientName) => {
     const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-      env: { ...process.env, HOME: tempRoot, BRAIN_DIR: brainDir, SIDECARS_DIR: sidecarsDir },
+      env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir, SIDECARS_DIR: sidecarsDir }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     const pending = new Map();
@@ -1898,13 +1913,10 @@ test("v1.4.0 BrainWatcher & MCP: turnTimeline, awaitingConfirmation, strict isSw
 
   const spawnServer = () => {
     const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-      env: {
-        ...process.env,
-        HOME: tempRoot,
+      env: isolatedTestEnv(tempRoot, {
         BRAIN_DIR: brainDir,
         SIDECARS_DIR: sidecarsDir,
-        AI_OFFICE_DISABLE_NET: "1",
-      },
+      }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     const pending = new Map();
@@ -2619,14 +2631,11 @@ test("v1.5.0 MCP Server & Persistence: automations create/toggle, recent-history
 
   const launchMcp = async () => {
     const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-      env: {
-        ...process.env,
-        HOME: tempRoot,
+      env: isolatedTestEnv(tempRoot, {
         BRAIN_DIR: brainDir,
         SIDECARS_DIR: sidecarsDir,
-        AI_OFFICE_DISABLE_NET: "1",
         AI_OFFICE_STALL_MS: "100",
-      },
+      }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     const pending = new Map();
@@ -2722,6 +2731,18 @@ test("v1.5.0 MCP Server & Persistence: automations create/toggle, recent-history
     );
     assert.equal(toggledAuto.automationMeta?.paused, true);
 
+    const deleteRes = await srv1.rpc("tools/call", {
+      name: "app_delete_automation",
+      arguments: { id: createdAuto.automationMeta.id },
+    });
+    assert.equal(
+      (deleteRes.result.structuredContent.automations ?? []).some(
+        (a) => a.automationMeta?.id === createdAuto.automationMeta.id,
+      ),
+      false,
+      "Deleted automation must be removed from snapshot.automations and sidecarsDir",
+    );
+
     // Finish turn so dailyLog & employeeOfTheMonth persist cleanly across restart
     const doneTs = new Date().toISOString();
     fs.appendFileSync(
@@ -2761,8 +2782,10 @@ test("v1.5.0 live-web HTTP & SSE (/api/events, /api/automations)", async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-v150-sse-"));
   const brainDir = path.join(tempRoot, "brain");
   const dataDir = path.join(tempRoot, "data");
+  const sidecarsDir = path.join(tempRoot, "sidecars");
   fs.mkdirSync(brainDir, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(sidecarsDir, { recursive: true });
 
   const port = await new Promise((resolve, reject) => {
     const s = net.createServer();
@@ -2773,14 +2796,12 @@ test("v1.5.0 live-web HTTP & SSE (/api/events, /api/automations)", async () => {
   });
 
   const webProc = spawn("node", [path.join(rootDir, "dist", "live-web.mjs")], {
-    env: {
-      ...process.env,
+    env: isolatedTestEnv(tempRoot, {
       PORT: String(port),
       PLUGIN_DATA: dataDir,
       BRAIN_DIR: brainDir,
-      HOME: tempRoot,
-      AI_OFFICE_DISABLE_NET: "1",
-    },
+      SIDECARS_DIR: sidecarsDir,
+    }),
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -2821,7 +2842,7 @@ test("v1.5.0 live-web HTTP & SSE (/api/events, /api/automations)", async () => {
     });
     assert.equal(sseSnapshot.pluginHealth?.sseSupported, true);
 
-    // Verify POST /api/automations
+    // Verify POST /api/automations writes ONLY inside isolated sidecarsDir (never real USERPROFILE)
     const postRes = await fetch(`http://127.0.0.1:${port}/api/automations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2829,7 +2850,20 @@ test("v1.5.0 live-web HTTP & SSE (/api/events, /api/automations)", async () => {
     });
     assert.equal(postRes.status, 200);
     const postSnap = await postRes.json();
-    assert.ok((postSnap.automations ?? []).some((a) => /Ping Core/i.test(a.name)));
+    const createdPing = (postSnap.automations ?? []).find((a) => /Ping Core/i.test(a.name));
+    assert.ok(createdPing, "Ping Core automation should be created in isolated sidecarsDir");
+    assert.ok(fs.existsSync(path.join(sidecarsDir, createdPing.automationMeta.id, "sidecar.json")));
+
+    // Verify POST /api/automations/delete removes the sidecar cleanly
+    const delRes = await fetch(`http://127.0.0.1:${port}/api/automations/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: createdPing.automationMeta.id }),
+    });
+    assert.equal(delRes.status, 200);
+    const delSnap = await delRes.json();
+    assert.equal((delSnap.automations ?? []).length, 0);
+    assert.equal(fs.existsSync(path.join(sidecarsDir, createdPing.automationMeta.id)), false);
   } finally {
     webProc.kill();
     fs.rmSync(tempRoot, { recursive: true, force: true });
@@ -2981,13 +3015,10 @@ test("v1.5.0 /swarm workers, busy-desk overflow reinforcements, unique shared-pr
   ]);
 
   const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
-    env: {
-      ...process.env,
-      HOME: tempRoot,
+    env: isolatedTestEnv(tempRoot, {
       BRAIN_DIR: brainDir,
       SIDECARS_DIR: sidecarsDir,
-      AI_OFFICE_DISABLE_NET: "1",
-    },
+    }),
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -3022,7 +3053,7 @@ test("v1.5.0 /swarm workers, busy-desk overflow reinforcements, unique shared-pr
   const runHook = (payload) =>
     new Promise((resolve, reject) => {
       const hp = spawn("node", [path.join(rootDir, "scripts", "telemetry-hook.mjs")], {
-        env: { ...process.env, HOME: tempRoot },
+        env: isolatedTestEnv(tempRoot),
         stdio: ["pipe", "pipe", "pipe"],
       });
       let out = "";
