@@ -4148,7 +4148,7 @@ var DEFAULT_PREFERENCES = {
   weatherLocationMode: "auto",
   weatherCustomCity: null,
   seasonalMode: "auto",
-  autoFollowCamera: true,
+  autoFollowCamera: false,
   ecoMode: true,
   desktopNotifications: false,
   ambientSound: false,

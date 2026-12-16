@@ -78,7 +78,7 @@ const localFallbackPrefs: OfficePreferences = {
   weatherLocationMode: "auto",
   weatherCustomCity: null,
   seasonalMode: "auto",
-  autoFollowCamera: true,
+  autoFollowCamera: false,
   ecoMode: true,
   desktopNotifications: false,
   ambientSound: false,
@@ -188,7 +188,7 @@ const bottomSlot = document.getElementById("bottom-slot") as HTMLDivElement;
 const overlaySlot = document.getElementById("overlay-slot") as HTMLDivElement;
 
 function focusCameraOnWorldPoint(worldX: number, worldY: number): void {
-  const autoFollow = state.snapshot?.preferences.autoFollowCamera !== false;
+  const autoFollow = state.snapshot?.preferences.autoFollowCamera === true;
   if (!autoFollow || state.snapshot?.preferences.viewMode === "mini") return;
   const cw = sim.canvas.clientWidth || sim.canvas.width;
   const ch = sim.canvas.clientHeight || sim.canvas.height;
@@ -1529,7 +1529,7 @@ function renderChrome(forceTopRender = true): void {
       (activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT" || activeEl.tagName === "TEXTAREA"),
   );
   const petKind: OfficePetKind = preferences.officePet ?? "dog";
-  const autoFollow = preferences.autoFollowCamera !== false;
+  const autoFollow = preferences.autoFollowCamera === true;
   const ecoEnabled = preferences.ecoMode !== false;
   const ambientEnabled = Boolean(preferences.ambientSound);
   const notifEnabled = Boolean(preferences.desktopNotifications);
@@ -2133,7 +2133,7 @@ root.addEventListener("click", (event) => {
     return;
   }
   if (action === "toggle-follow") {
-    const cur = state.snapshot?.preferences.autoFollowCamera !== false;
+    const cur = state.snapshot?.preferences.autoFollowCamera === true;
     const next = !cur;
     void updatePreferences({ autoFollowCamera: next });
     showToast(next ? "🎯 Seguimiento automático de cámara ON" : "🎯 Seguimiento automático pausado");
