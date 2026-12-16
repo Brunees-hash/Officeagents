@@ -85,6 +85,9 @@ export interface ParsedTranscript {
   hasHumanTurn: boolean;
   lastUpdatedAt: string;
   contentSample: string;
+  lastUserPrompt?: string;
+  currentTurnSample?: string;
+  currentTurnTools?: string[];
   awaitingConfirmation: boolean;
   thinkingSinceMs?: number | null;
   isSwarm: boolean;
@@ -187,6 +190,17 @@ const GENERIC_WORKSPACE_NAMES = new Set([
   "d",
   "src",
   "dist",
+  "ui",
+  "server",
+  "tests",
+  "scripts",
+  "agents",
+  "skills",
+  "hooks",
+  ".plugin-data",
+  "sidecars",
+  "tasks",
+  "chunks",
   "config",
   "plugins",
 ]);
@@ -530,13 +544,34 @@ export function extractWorkspaceLabel(pathOrText: string | undefined | null): st
   const raw = String(pathOrText).trim();
   if (!raw) return null;
 
-  const winOrPosix = raw.match(/(?:file:\/\/\/|[A-Za-z]:[\\/]|\/(?:home|Users|mnt|workspace|repos?|projects?|opt)\/)[^\s"'`<>|\r\n]+/i);
-  const candidate = (winOrPosix ? winOrPosix[0] : raw).replace(/^file:\/\//i, "").replace(/\\/g, "/");
+  // Strip web URLs so hosts like http://localhost:8069/web never turn into folder labels
+  const withoutUrls = raw.replace(/https?:\/\/[^\s"'`<>|\r\n]+/gi, " ").trim();
+  if (!withoutUrls) return null;
+
+  const winOrPosix = withoutUrls.match(
+    /(?:(?:file|devbox):\/\/\/|[A-Za-z]:[\\/]|\/(?:home|Users|mnt|workspace|repos?|projects?|opt)\/)[^\s"'`<>|\r\n]+/i,
+  );
+  let candidate = "";
+  if (winOrPosix) {
+    candidate = winOrPosix[0];
+  } else if (
+    !/\s/.test(withoutUrls) &&
+    !/^[a-z][a-z0-9+.-]*:\/\//i.test(withoutUrls) &&
+    /[\\/]/.test(withoutUrls)
+  ) {
+    candidate = withoutUrls;
+  } else {
+    return null;
+  }
+
+  candidate = candidate.replace(/^(?:file|devbox):\/\//i, "").replace(/\\/g, "/");
   const segments = candidate.split("/").filter(Boolean);
   for (let i = segments.length - 1; i >= 0; i--) {
-    const seg = segments[i];
+    const seg = segments[i].replace(/[,.;:]+$/, "");
     if (!seg || seg.length < 2) continue;
     if (/^[A-Za-z]:$/.test(seg)) continue;
+    if (seg.includes(":") || /\s/.test(seg)) continue;
+    if (/^task-\d+$/i.test(seg)) continue;
     if (/^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(seg)) continue;
     if (seg.includes(".") && i === segments.length - 1) continue; // skip filenames like invoice.py
     if (GENERIC_WORKSPACE_NAMES.has(seg.toLowerCase())) continue;
@@ -619,6 +654,7 @@ export function parseTranscriptContent(
   let workspaceLabel: string | null = null;
 
   const recentTools: string[] = [];
+  const currentTurnTools: string[] = [];
   const definedSubagents = new Set<string>();
   const invokedSubagents: SubagentRef[] = [];
   const completedSubagentIds = new Set<string>();
@@ -627,6 +663,7 @@ export function parseTranscriptContent(
   const scheduledTasks: Array<{ prompt: string; cron: string; createdAt: string }> = [];
   const steps: AgentStepSummary[] = [];
   const contentParts: string[] = [];
+  const currentTurnParts: string[] = [];
 
   const upsertSwarmSubagentInCurrentTurn = (workerName: string, briefText: string, zone: ZoneId) => {
     const swarmConvId = `swarm-${shortConvKey(meta.conversationId)}-${workerName.toLowerCase()}`;
@@ -726,6 +763,8 @@ export function parseTranscriptContent(
       lastToolActionHuman = null;
       currentTurnSubagentStart = invokedSubagents.length;
       swarmRosterMaterializedInTurn = false;
+      currentTurnParts.length = 0;
+      currentTurnTools.length = 0;
       isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
       if (isSwarmTurn && activeSwarmWorkers.size > 0) {
         for (const worker of activeSwarmWorkers.values()) {
@@ -739,6 +778,9 @@ export function parseTranscriptContent(
         lastUserPromptClean = cleanHumanPrompt;
         if (!title) title = truncateText(cleanHumanPrompt, 72);
         contentParts.push(cleaned.slice(0, 240));
+        currentTurnParts.push(cleaned.slice(0, 320));
+        const promptWorkspace = extractWorkspaceLabel(cleaned);
+        if (promptWorkspace) workspaceLabel = promptWorkspace;
       }
     } else if (cleaned && contentParts.length < 8) {
       contentParts.push(cleaned.slice(0, 180));
@@ -774,19 +816,32 @@ export function parseTranscriptContent(
       if (!firstToolArgs && tc.args) {
         firstToolArgs = tc.args;
       }
-      if (!workspaceLabel && tc.args) {
+      if (tc.args) {
         const pathCandidate =
           (typeof tc.args.Cwd === "string" && tc.args.Cwd) ||
+          (typeof tc.args.cwd === "string" && tc.args.cwd) ||
           (typeof tc.args.TargetFile === "string" && tc.args.TargetFile) ||
           (typeof tc.args.AbsolutePath === "string" && tc.args.AbsolutePath) ||
           (typeof tc.args.SearchPath === "string" && tc.args.SearchPath) ||
+          (typeof tc.args.path === "string" && tc.args.path) ||
           "";
         if (pathCandidate) {
-          workspaceLabel = extractWorkspaceLabel(pathCandidate);
+          const detectedWs = extractWorkspaceLabel(pathCandidate);
+          if (detectedWs) workspaceLabel = detectedWs;
+        }
+        if (currentTurnParts.length < 6) {
+          const cmdOrPath =
+            (typeof tc.args.CommandLine === "string" && tc.args.CommandLine) ||
+            (typeof tc.args.command === "string" && tc.args.command) ||
+            pathCandidate;
+          if (cmdOrPath) {
+            currentTurnParts.push(cmdOrPath.slice(0, 140));
+          }
         }
       }
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
+      currentTurnTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args, lastUserPromptClean);
       lastToolActionHuman = currentAction;
@@ -1031,11 +1086,15 @@ export function parseTranscriptContent(
   }
 
   const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
+  const currentTurnSample = currentTurnParts.join(" ").slice(0, 600);
+  const currentTurnToolsSlice = currentTurnTools.slice(-10);
   const zoneForAction = classifyAgentZone({
     title,
     activeTool,
     recentTools,
     contentSample: contentParts.join(" ").slice(0, 400),
+    currentTurnText: currentTurnSample,
+    currentTurnTools: currentTurnToolsSlice,
   }).zone;
 
   let computedStatus: AgentStatus = "idle";
@@ -1087,7 +1146,10 @@ export function parseTranscriptContent(
   const lastTurnSteps = steps.slice(turnStartStepIndex);
 
   const fallbackWorkspace =
-    workspaceLabel || extractWorkspaceLabel(contentParts.join(" ")) || extractWorkspaceLabel(meta.transcriptPath);
+    workspaceLabel ||
+    extractWorkspaceLabel(currentTurnSample) ||
+    extractWorkspaceLabel(contentParts.join(" ")) ||
+    extractWorkspaceLabel(meta.transcriptPath);
 
   return {
     conversationId: meta.conversationId,
@@ -1113,6 +1175,9 @@ export function parseTranscriptContent(
     hasHumanTurn,
     lastUpdatedAt: lastCreatedAt,
     contentSample: contentParts.join(" ").slice(0, 600),
+    lastUserPrompt: lastUserPromptClean,
+    currentTurnSample,
+    currentTurnTools: currentTurnToolsSlice,
     awaitingConfirmation,
     thinkingSinceMs: null,
     isSwarm: isSwarmTurn,
@@ -2368,21 +2433,45 @@ export class BrainWatcher {
         }
       }
 
-      const existingZone = existing
-        ? classifyAgentZone({
-            title: existing.title,
-            activeTool: existing.activeTool,
-            recentTools: existing.recentTools,
-            contentSample: existing.contentSample,
-          }).zone
-        : "principal";
       const cleanHookPrompt = hs.lastUserInput ? cleanMarkdownForHumans(stripEnvelopeTags(hs.lastUserInput)) : "";
+      const hookToolArgs = hs.toolArgs ?? undefined;
+      const hookToolPath =
+        (typeof hookToolArgs?.Cwd === "string" && hookToolArgs.Cwd) ||
+        (typeof hookToolArgs?.cwd === "string" && hookToolArgs.cwd) ||
+        (typeof hookToolArgs?.TargetFile === "string" && hookToolArgs.TargetFile) ||
+        (typeof hookToolArgs?.AbsolutePath === "string" && hookToolArgs.AbsolutePath) ||
+        (typeof hookToolArgs?.SearchPath === "string" && hookToolArgs.SearchPath) ||
+        (typeof hookToolArgs?.path === "string" && hookToolArgs.path) ||
+        "";
+      const hookToolCmd =
+        (typeof hookToolArgs?.CommandLine === "string" && hookToolArgs.CommandLine) ||
+        (typeof hookToolArgs?.command === "string" && hookToolArgs.command) ||
+        "";
+      const hookTurnText = [cleanHookPrompt, hookToolCmd, hookToolPath, hs.cwd].filter(Boolean).join(" ").slice(0, 600);
+      const isNewerHookTurn = existing
+        ? (hs.turnStartedAtMs || 0) > existing.mtimeMs + 1000 || hs.updatedAtMs > existing.mtimeMs
+        : true;
+      const hookZoneTools = hs.activeTool
+        ? [hs.activeTool]
+        : isNewerHookTurn
+          ? []
+          : (existing?.currentTurnTools ?? existing?.recentTools ?? []);
+
+      const existingZone = classifyAgentZone({
+        title: existing?.title,
+        activeTool: isNewerHookTurn ? hs.activeTool : (hs.activeTool ?? existing?.activeTool),
+        recentTools: existing?.recentTools,
+        contentSample: existing?.contentSample,
+        currentTurnText: (isNewerHookTurn && hookTurnText) ? hookTurnText : (existing?.currentTurnSample || hookTurnText),
+        currentTurnTools: hookZoneTools,
+      }).zone;
+
       const hookAction = hs.activeTool
-        ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? undefined, cleanHookPrompt || existing?.title)
+        ? formatToolActionSpanish(hs.activeTool, hookToolArgs, cleanHookPrompt || existing?.lastUserPrompt || existing?.title)
         : hs.status === "canceled"
           ? "💥 Solicitud cancelada"
           : hs.status === "working"
-            ? buildHumanThinkingAction(cleanHookPrompt || existing?.title || "", existingZone)
+            ? buildHumanThinkingAction(cleanHookPrompt || existing?.lastUserPrompt || existing?.title || "", existingZone)
             : buildHumanIdleAction(null);
 
       const hookSubs: SubagentRef[] = (hs.spawnedSubagents ?? []).map((s) => {
@@ -2396,6 +2485,34 @@ export class BrainWatcher {
           status: s.status,
         };
       });
+
+      const refreshExistingTurnFromHook = (target: ParsedTranscript) => {
+        if (isNewerHookTurn) {
+          if ((hs.turnStartedAtMs || 0) > target.mtimeMs + 1000 || cleanHookPrompt) {
+            target.activeTool = hs.activeTool;
+          }
+          if (cleanHookPrompt) {
+            target.lastUserPrompt = cleanHookPrompt;
+            target.currentTurnSample = hookTurnText;
+            target.currentTurnTools = hs.activeTool ? [hs.activeTool] : [];
+            target.summary = truncateText(cleanHookPrompt, 160);
+          } else if (hookTurnText) {
+            target.currentTurnSample = [target.currentTurnSample, hookToolCmd, hookToolPath]
+              .filter(Boolean)
+              .join(" ")
+              .slice(0, 600);
+            if (hs.activeTool) {
+              target.currentTurnTools = [...(target.currentTurnTools ?? []), hs.activeTool].slice(-10);
+            }
+          }
+        } else if (hs.activeTool) {
+          target.currentTurnTools = [...(target.currentTurnTools ?? []), hs.activeTool].slice(-10);
+        }
+        const freshWs = extractWorkspaceLabel(hookToolPath || hs.cwd);
+        if (freshWs) {
+          target.workspaceLabel = freshWs;
+        }
+      };
 
       if (existing) {
         const hookIsFresh = hs.updatedAtMs >= existing.mtimeMs - 8000;
@@ -2415,6 +2532,7 @@ export class BrainWatcher {
           existing.awaitingConfirmation = false;
           existing.currentAction = "💥 Solicitud cancelada";
           existing.lastUpdatedAt = new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString();
+          refreshExistingTurnFromHook(existing);
           if (hs.error) existing.errorMessage = hs.error;
           for (const sub of existing.invokedSubagents) {
             if (sub.status === "working") sub.status = "canceled";
@@ -2432,6 +2550,7 @@ export class BrainWatcher {
             existing.isSwarm = Boolean(hs.isSwarm ?? hs.isSwarmTurn);
             existing.currentAction = hookAction;
             existing.errorMessage = hs.error;
+            refreshExistingTurnFromHook(existing);
             if (hookSubs.length > 0) {
               existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
             }
@@ -2456,11 +2575,14 @@ export class BrainWatcher {
             existing.turnDeliveredFinalReply = false;
           }
           if (hs.activeTool) existing.activeTool = hs.activeTool;
+          refreshExistingTurnFromHook(existing);
           if (hs.status === "working") {
             existing.currentAction = hookAction;
           } else if (hs.status === "idle") {
             existing.currentAction = buildHumanIdleAction(
-              existing.activeTool ? formatToolActionSpanish(existing.activeTool, undefined, existing.title) : null,
+              existing.activeTool
+                ? formatToolActionSpanish(existing.activeTool, undefined, existing.lastUserPrompt || existing.title)
+                : null,
             );
           }
           if (hs.status === "error") {
@@ -2474,9 +2596,6 @@ export class BrainWatcher {
             existing.isSwarm = false;
           } else if (hs.isSwarm) {
             existing.isSwarm = true;
-          }
-          if (!existing.workspaceLabel && hs.cwd) {
-            existing.workspaceLabel = extractWorkspaceLabel(hs.cwd);
           }
           if (hs.error) existing.errorMessage = hs.error;
           if (hookSubs.length > 0) {
@@ -2511,10 +2630,13 @@ export class BrainWatcher {
               ? new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString()
               : hs.updatedAt || nowIso,
           contentSample: hs.lastUserInput || "",
+          lastUserPrompt: cleanHookPrompt,
+          currentTurnSample: hookTurnText,
+          currentTurnTools: hs.activeTool ? [hs.activeTool] : [],
           awaitingConfirmation: Boolean(hs.awaitingConfirmation) && hs.status !== "canceled" && hs.status !== "error",
           thinkingSinceMs: null,
           isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn),
-          workspaceLabel: extractWorkspaceLabel(hs.cwd || hs.transcriptPath),
+          workspaceLabel: extractWorkspaceLabel(hookToolPath || hs.cwd || hs.transcriptPath),
         });
       }
     }
@@ -2780,6 +2902,8 @@ export class BrainWatcher {
             activeTool: t.activeTool,
             recentTools: t.recentTools,
             contentSample: t.contentSample,
+            currentTurnText: t.currentTurnSample,
+            currentTurnTools: t.currentTurnTools,
           });
 
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d) => d.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
@@ -3024,6 +3148,8 @@ export class BrainWatcher {
         activeTool: t.activeTool,
         recentTools: t.recentTools,
         contentSample: t.contentSample,
+        currentTurnText: t.currentTurnSample,
+        currentTurnTools: t.currentTurnTools,
       });
       return {
         id: `live-${t.conversationId}-${t.stepsCount}`,
@@ -3052,6 +3178,8 @@ export class BrainWatcher {
           activeTool: t.activeTool,
           recentTools: t.recentTools,
           contentSample: t.contentSample,
+          currentTurnText: t.currentTurnSample,
+          currentTurnTools: t.currentTurnTools,
         });
         const timeline = buildTurnTimeline(t.lastTurnSteps ?? t.steps, nowMs);
         const outcome: DailyTaskLogItem["outcome"] =

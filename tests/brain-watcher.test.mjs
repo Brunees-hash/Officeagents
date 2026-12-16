@@ -3214,6 +3214,206 @@ test("v1.5.0 /swarm workers, busy-desk overflow reinforcements, unique shared-pr
   }
 });
 
+test("v1.5.0 current-turn routing: reused Odoo chat doing GitHub/plugin code work routes to Antigravity and ignores URL/prose workspace labels", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-turn-route-"));
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  const sidecarsDir = path.join(tempRoot, "sidecars");
+  const telemetryDir = path.join(tempRoot, ".gemini", "ai-office-telemetry");
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(sidecarsDir, { recursive: true });
+  fs.mkdirSync(telemetryDir, { recursive: true });
+
+  const { extractWorkspaceLabel } = await loadServerTsModule(
+    "src/server/brain-watcher.ts",
+    tempRoot,
+    "brain-watcher-ws-test.mjs",
+  );
+  assert.equal(extractWorkspaceLabel("http://localhost:8069/web"), null);
+  assert.equal(extractWorkspaceLabel("task-6 Task Description: check status"), null);
+  assert.equal(extractWorkspaceLabel("C:\\Users\\HP\\.gemini\\config\\plugins\\ai-office"), "ai-office");
+  assert.equal(extractWorkspaceLabel("Cwd: /home/antigravity/workspace-fruty — Auditar facturas Odoo"), "workspace-fruty");
+
+  // Reused conversation: 2 days ago audited Odoo on localhost:8069 with browser tool
+  const reusedConvId = "reused-chat-0001-0000-0000-000000000001";
+  const logsDir = path.join(brainDir, reusedConvId, ".system_generated", "logs");
+  fs.mkdirSync(logsDir, { recursive: true });
+  const twoDaysAgoMs = Date.now() - 2 * 24 * 3600_000;
+  const oldIso = new Date(twoDaysAgoMs).toISOString();
+  const txPath = path.join(logsDir, "transcript.jsonl");
+  fs.writeFileSync(
+    txPath,
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: oldIso,
+        content: "<USER_REQUEST>Auditar Odoo en http://localhost:8069/web</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: oldIso,
+        tool_calls: [{ name: "browser_subagent", args: { url: "http://localhost:8069/web" } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: oldIso,
+        content: "Auditoría de Odoo completada.",
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  // Set transcript file mtime to 2 days ago so hook telemetry represents a fresh turn today
+  const oldDate = new Date(twoDaysAgoMs);
+  fs.utimesSync(txPath, oldDate, oldDate);
+
+  // Also test a fresh GitHub/code conversation that mentions "agente de odoo" incidentally
+  const codeConvId = "code-github-0002-0000-0000-000000000002";
+  const codeLogsDir = path.join(brainDir, codeConvId, ".system_generated", "logs");
+  fs.mkdirSync(codeLogsDir, { recursive: true });
+  const nowIso = new Date().toISOString();
+  fs.writeFileSync(
+    path.join(codeLogsDir, "transcript.jsonl"),
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: nowIso,
+        content:
+          "<USER_REQUEST>Revisa el código del repo en GitHub Officeagents porque el agente de Odoo salía mal clasificado</USER_REQUEST>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "RUNNING",
+        created_at: nowIso,
+        tool_calls: [
+          {
+            name: "run_command",
+            args: {
+              Cwd: "C:\\Users\\HP\\Documents\\Officeagents",
+              CommandLine: "git status && npm test",
+            },
+          },
+        ],
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+
+  // Inject live hook telemetry for reusedConvId starting a GitHub plugin update turn TODAY
+  const nowMs = Date.now();
+  fs.writeFileSync(
+    path.join(telemetryDir, "live-sessions.json"),
+    JSON.stringify({
+      version: 2,
+      sessions: {
+        [reusedConvId]: {
+          conversationId: reusedConvId,
+          status: "working",
+          phase: "in_invocation",
+          turnActive: true,
+          turnStartedAtMs: nowMs - 2000,
+          activeTool: null,
+          toolArgs: null,
+          lastUserInput:
+            "Actualiza el plugin local Antigravity AI Office (ai-office, v1.5.0) desde GitHub hasta el commit 7dfb54e en la rama main. Revisa preferences.json, sidecars y Ping Core.",
+          transcriptPath: txPath,
+          cwd: "C:\\Users\\HP\\.gemini\\config\\plugins\\ai-office",
+          modelName: "antigravity",
+          error: null,
+          spawnedSubagents: [],
+          definedSubagents: [],
+          updatedAt: new Date(nowMs).toISOString(),
+          updatedAtMs: nowMs,
+        },
+      },
+    }),
+    "utf8",
+  );
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: isolatedTestEnv(tempRoot, {
+      BRAIN_DIR: brainDir,
+      SIDECARS_DIR: sidecarsDir,
+    }),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(t);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  try {
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "turn-route-test", version: "1.5.0" },
+    });
+    const res = await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: { dataMode: "live" },
+    });
+    const snap = res.result.structuredContent;
+
+    const reusedAgent = snap.agents.find((a) => a.conversationId === reusedConvId);
+    assert.ok(reusedAgent, "Reused conversation must appear in snapshot");
+    assert.equal(reusedAgent.zone, "principal", `Expected Antigravity principal zone, got ${reusedAgent.zone}`);
+    assert.equal(reusedAgent.status, "working");
+    assert.equal(reusedAgent.workspaceLabel, "ai-office");
+    assert.doesNotMatch(reusedAgent.currentAction, /Odoo|Cisco/i);
+
+    const codeAgent = snap.agents.find((a) => a.conversationId === codeConvId);
+    assert.ok(codeAgent, "Code/GitHub conversation must appear in snapshot");
+    assert.equal(codeAgent.zone, "principal", `Expected principal for GitHub/code chat, got ${codeAgent.zone}`);
+    assert.equal(codeAgent.workspaceLabel, "Officeagents");
+
+    const odooQa = snap.agents.find((a) => a.deskId === "desk-odoo-qa");
+    assert.ok(odooQa, "desk-odoo-qa should still exist in office roster");
+    assert.equal(odooQa.status, "idle", "Browser QA Odoo must stay idle when Antigravity handles GitHub/code tasks");
+  } finally {
+    proc.kill();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

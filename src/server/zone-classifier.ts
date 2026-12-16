@@ -181,6 +181,8 @@ export interface ClassificationInput {
   activeTool?: string | null;
   recentTools?: string[];
   contentSample?: string;
+  currentTurnText?: string;
+  currentTurnTools?: string[];
 }
 
 export interface ClassificationResult {
@@ -190,12 +192,35 @@ export interface ClassificationResult {
   displayRole?: string;
 }
 
+const CODE_GITHUB_DEV_RE =
+  /\b(github|git\s+(?:pull|push|commit|fetch|merge|rebase|checkout|clone|status|diff|log|branch)|officeagents|ai-office|plugin\.json|preferences\.json|sidecars?|mcp\s+server|servidor\s+mcp|npm\s+(?:test|run|install|ci)|pnpm|yarn|node\s+--check|typecheck|vite|esbuild|pull\s+request|commit\s+[0-9a-f]{6,}|rama\s+(?:main|master|dev|develop)|repositorio|repo\b|actualiz\w*\s+el\s+plugin|plugin\s+local|c[oó]digo\s+(?:fuente|del\s+repo|del\s+proyecto|del\s+plugin|en\s+github|ts|js|python|css|html)|(?:revisar|editar|corregir|subir)\s+(?:el\s+)?c[oó]digo|codebase|refactor|typescript)\b/i;
+
+const BARE_FOLLOWUP_RE =
+  /^(?:s[ií]|no|ok|oka|dale|listo|perfecto|gracias|buenas|hola|contin[uú]a|sigue|hazlo|adelante|aprobado|confirmado|por\s+favor|porfa)[!.,?\s]*$/i;
+
 export function classifyAgentZone(input: ClassificationInput): ClassificationResult {
   const typeName = (input.typeName ?? "").toLowerCase();
   const role = (input.role ?? "").toLowerCase();
   const activeTool = (input.activeTool ?? "").toLowerCase();
-  const toolsText = (input.recentTools ?? []).join(" ").toLowerCase();
-  const combined = `${typeName} ${role} ${input.title ?? ""} ${activeTool} ${toolsText} ${input.contentSample ?? ""}`.toLowerCase();
+  const currentTurnClean = (input.currentTurnText ?? "").trim();
+  const hasSubstantiveCurrentTurn =
+    !typeName &&
+    currentTurnClean.length > 0 &&
+    !BARE_FOLLOWUP_RE.test(currentTurnClean) &&
+    (currentTurnClean.length >= 16 ||
+      CODE_GITHUB_DEV_RE.test(currentTurnClean) ||
+      /\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|cisco|bgp|ospf|vlan|router|switch|firewall|v[ií]deo|imagen|mockup|logo)\b/i.test(
+        currentTurnClean,
+      ));
+
+  const effectiveTools = hasSubstantiveCurrentTurn
+    ? (input.currentTurnTools ?? (activeTool ? [activeTool] : []))
+    : (input.recentTools ?? []);
+  const toolsText = effectiveTools.join(" ").toLowerCase();
+  const textBody = hasSubstantiveCurrentTurn
+    ? currentTurnClean
+    : `${input.title ?? ""} ${input.contentSample ?? ""}`;
+  const combined = `${typeName} ${role} ${activeTool} ${toolsText} ${textBody}`.toLowerCase();
 
   // 1. Explicit Cisco / Networks subagent identities (snake_case & kebab-case)
   if (combined.includes("analista_en_vivo") || combined.includes("analista-en-vivo")) {
@@ -216,8 +241,8 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
     return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
   }
 
-  // 3. Creative Corner (image & video generation tools or creative subagents)
-  if (
+  // 3. Explicit Creative subagents or active media generation tools
+  const hasExplicitCreativeToolOrAgent =
     combined.includes("generador-imagenes") ||
     combined.includes("generador_imagenes") ||
     combined.includes("creador-videos") ||
@@ -225,7 +250,37 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
     activeTool.includes("generate_image") ||
     toolsText.includes("generate_image") ||
     activeTool.includes("generate_video") ||
-    toolsText.includes("generate_video") ||
+    toolsText.includes("generate_video");
+
+  if (hasExplicitCreativeToolOrAgent) {
+    return {
+      zone: "creativo",
+      preferredDeskId: "desk-creativo-gen",
+      displayName: "Generador de Imágenes",
+      displayRole: "Diseño Visual, Imágenes & Videos",
+    };
+  }
+
+  // 4. Explicit browser subagent or active browser tool in current turn
+  if (typeName === "browser" || activeTool.includes("browser") || toolsText.includes("browser")) {
+    if (/\b(finanzas|reporte|reportes|contabilidad|factura|balance|asiento|invoice|accounting)\b/.test(combined)) {
+      return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
+    }
+    return { zone: "odoo", preferredDeskId: "desk-odoo-qa", displayName: "Browser QA Odoo", displayRole: "QA & Auditoría ERP" };
+  }
+
+  // 5. Code, GitHub, Git, Plugin & Repo maintenance in main chat -> Antigravity (Escritorio Principal)
+  if (!typeName && CODE_GITHUB_DEV_RE.test(combined)) {
+    return {
+      zone: "principal",
+      preferredDeskId: "desk-principal-boss",
+      displayName: "Antigravity",
+      displayRole: "Orquestador Principal",
+    };
+  }
+
+  // 6. Creative Corner keywords (image & video creation)
+  if (
     /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|producci[oó]n\s+audiovisual|audiovisual|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|reel|locuci[oó]n|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
       combined,
     )
@@ -238,19 +293,15 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
     };
   }
 
-  // 4. Odoo ERP Wing (browser subagents or Odoo / QA / Finance work)
-  if (
-    typeName === "browser" ||
-    activeTool.includes("browser") ||
-    /\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|auditor[ií]a\s+erp|qa\s+odoo|reportes\s+financieros)\b/.test(combined)
-  ) {
+  // 7. Odoo ERP Wing keywords (Odoo / QA / Finance work)
+  if (/\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|auditor[ií]a\s+erp|qa\s+odoo|reportes\s+financieros)\b/.test(combined)) {
     if (/\b(finanzas|reporte|reportes|contabilidad|factura|balance|asiento|invoice|accounting)\b/.test(combined)) {
       return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
     }
     return { zone: "odoo", preferredDeskId: "desk-odoo-qa", displayName: "Browser QA Odoo", displayRole: "QA & Auditoría ERP" };
   }
 
-  // 4. General Cisco / Networking keywords
+  // 8. General Cisco / Networking keywords
   if (/\b(cisco|ios-xe|nx-os|bgp|ospf|eigrp|vlan|vrf|netmiko|napalm|packet\s*tracer|gns3|eve-ng|firewall|acl|router|switch|subred)\b/.test(combined)) {
     if (/\b(sandbox|lab|simula|ejecut)\b/.test(combined)) {
       return { zone: "cisco", preferredDeskId: "desk-cisco-sandbox" };
@@ -261,7 +312,7 @@ export function classifyAgentZone(input: ClassificationInput): ClassificationRes
     return { zone: "cisco", preferredDeskId: "desk-cisco-analista" };
   }
 
-  // 5. Default: Escritorio Principal (Antigravity orchestrator)
+  // 9. Default: Escritorio Principal (Antigravity orchestrator)
   return { zone: "principal", preferredDeskId: "desk-principal-boss" };
 }
 
@@ -441,20 +492,23 @@ export function buildHumanThinkingAction(
   const cleanPrompt = cleanMarkdownForHumans(lastUserPrompt);
   const lower = cleanPrompt.toLowerCase();
 
-  if (/\b(odoo|factura|facturas|erp|contabilidad|finanzas|ventas?|asientos?)\b/i.test(lower) || zone === "odoo") {
+  if (zone === "odoo") {
     return "Voy a revisar Odoo para atender tu consulta...";
   }
-  if (/\b(cisco|red|redes|router|switch|vlan|bgp|ospf|ping|firewall)\b/i.test(lower) || zone === "cisco") {
+  if (zone === "cisco") {
     return "Analizando la red Cisco para diagnosticar...";
   }
-  if (/\b(v[ií]deo|v[ií]deos|imagen|im[aá]genes|logo|banner|dise[ñn]o|mockup)\b/i.test(lower) || zone === "creativo") {
+  if (zone === "creativo") {
     return "Preparando propuesta visual en Rincón Creativo...";
   }
   if (lastToolAction) {
     const shortAction = lastToolAction.replace(/[….]$/, "").toLowerCase().slice(0, 36);
     return `Analizando resultados (${shortAction})...`;
   }
-  const bareGreeting = /^(?:hola|hello|hi|hey|ok|oka|dale|si|sí|buenas|gracias|perfecto)[!.,?]*$/i.test(lower);
+  if (CODE_GITHUB_DEV_RE.test(lower)) {
+    return "Revisando código y cambios en GitHub...";
+  }
+  const bareGreeting = /^(?:hola|hello|hi|hey|ok|oka|dale|si|sí|buenas|gracias|perfecto)[!.,?\s]*$/i.test(lower);
   if (cleanPrompt.length >= 4 && !bareGreeting) {
     const snippet = cleanPrompt.length > 38 ? `${cleanPrompt.slice(0, 38)}…` : cleanPrompt;
     return `Analizando: «${snippet}»`;

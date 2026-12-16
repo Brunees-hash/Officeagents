@@ -28948,12 +28948,20 @@ var DEFAULT_OFFICE_ROSTER = [
     }
   }
 ];
+var CODE_GITHUB_DEV_RE = /\b(github|git\s+(?:pull|push|commit|fetch|merge|rebase|checkout|clone|status|diff|log|branch)|officeagents|ai-office|plugin\.json|preferences\.json|sidecars?|mcp\s+server|servidor\s+mcp|npm\s+(?:test|run|install|ci)|pnpm|yarn|node\s+--check|typecheck|vite|esbuild|pull\s+request|commit\s+[0-9a-f]{6,}|rama\s+(?:main|master|dev|develop)|repositorio|repo\b|actualiz\w*\s+el\s+plugin|plugin\s+local|c[oó]digo\s+(?:fuente|del\s+repo|del\s+proyecto|del\s+plugin|en\s+github|ts|js|python|css|html)|(?:revisar|editar|corregir|subir)\s+(?:el\s+)?c[oó]digo|codebase|refactor|typescript)\b/i;
+var BARE_FOLLOWUP_RE = /^(?:s[ií]|no|ok|oka|dale|listo|perfecto|gracias|buenas|hola|contin[uú]a|sigue|hazlo|adelante|aprobado|confirmado|por\s+favor|porfa)[!.,?\s]*$/i;
 function classifyAgentZone(input) {
   const typeName = (input.typeName ?? "").toLowerCase();
   const role = (input.role ?? "").toLowerCase();
   const activeTool = (input.activeTool ?? "").toLowerCase();
-  const toolsText = (input.recentTools ?? []).join(" ").toLowerCase();
-  const combined = `${typeName} ${role} ${input.title ?? ""} ${activeTool} ${toolsText} ${input.contentSample ?? ""}`.toLowerCase();
+  const currentTurnClean = (input.currentTurnText ?? "").trim();
+  const hasSubstantiveCurrentTurn = !typeName && currentTurnClean.length > 0 && !BARE_FOLLOWUP_RE.test(currentTurnClean) && (currentTurnClean.length >= 16 || CODE_GITHUB_DEV_RE.test(currentTurnClean) || /\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|cisco|bgp|ospf|vlan|router|switch|firewall|v[ií]deo|imagen|mockup|logo)\b/i.test(
+    currentTurnClean
+  ));
+  const effectiveTools = hasSubstantiveCurrentTurn ? input.currentTurnTools ?? (activeTool ? [activeTool] : []) : input.recentTools ?? [];
+  const toolsText = effectiveTools.join(" ").toLowerCase();
+  const textBody = hasSubstantiveCurrentTurn ? currentTurnClean : `${input.title ?? ""} ${input.contentSample ?? ""}`;
+  const combined = `${typeName} ${role} ${activeTool} ${toolsText} ${textBody}`.toLowerCase();
   if (combined.includes("analista_en_vivo") || combined.includes("analista-en-vivo")) {
     return { zone: "cisco", preferredDeskId: "desk-cisco-analista", displayName: "analista_en_vivo", displayRole: "Telemetr\xEDa & Diagn\xF3stico Cisco" };
   }
@@ -28969,7 +28977,30 @@ function classifyAgentZone(input) {
   if (combined.includes("odoo-finanzas") || combined.includes("odoo_finanzas")) {
     return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
   }
-  if (combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || combined.includes("creador-videos") || combined.includes("creador_videos") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || activeTool.includes("generate_video") || toolsText.includes("generate_video") || /\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|producci[oó]n\s+audiovisual|audiovisual|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|reel|locuci[oó]n|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
+  const hasExplicitCreativeToolOrAgent = combined.includes("generador-imagenes") || combined.includes("generador_imagenes") || combined.includes("creador-videos") || combined.includes("creador_videos") || activeTool.includes("generate_image") || toolsText.includes("generate_image") || activeTool.includes("generate_video") || toolsText.includes("generate_video");
+  if (hasExplicitCreativeToolOrAgent) {
+    return {
+      zone: "creativo",
+      preferredDeskId: "desk-creativo-gen",
+      displayName: "Generador de Im\xE1genes",
+      displayRole: "Dise\xF1o Visual, Im\xE1genes & Videos"
+    };
+  }
+  if (typeName === "browser" || activeTool.includes("browser") || toolsText.includes("browser")) {
+    if (/\b(finanzas|reporte|reportes|contabilidad|factura|balance|asiento|invoice|accounting)\b/.test(combined)) {
+      return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
+    }
+    return { zone: "odoo", preferredDeskId: "desk-odoo-qa", displayName: "Browser QA Odoo", displayRole: "QA & Auditor\xEDa ERP" };
+  }
+  if (!typeName && CODE_GITHUB_DEV_RE.test(combined)) {
+    return {
+      zone: "principal",
+      preferredDeskId: "desk-principal-boss",
+      displayName: "Antigravity",
+      displayRole: "Orquestador Principal"
+    };
+  }
+  if (/\b(generador\s+de\s+im[aá]genes|image[_-]?gen|generar\s+imagen|dise[ñn]o\s+gr[aá]fico|producci[oó]n\s+audiovisual|audiovisual|crear\s+v[ií]deos?|generar\s+v[ií]deos?|editar\s+v[ií]deos?|producir\s+v[ií]deos?|v[ií]deo\s+promocional|reel|locuci[oó]n|storyboard|motion\s+graphics|ffmpeg|remotion|moviepy)\b/.test(
     combined
   )) {
     return {
@@ -28979,7 +29010,7 @@ function classifyAgentZone(input) {
       displayRole: "Dise\xF1o Visual, Im\xE1genes & Videos"
     };
   }
-  if (typeName === "browser" || activeTool.includes("browser") || /\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|auditor[ií]a\s+erp|qa\s+odoo|reportes\s+financieros)\b/.test(combined)) {
+  if (/\b(odoo|erp|facturaci[oó]n|contabilidad|finanzas|auditor[ií]a\s+erp|qa\s+odoo|reportes\s+financieros)\b/.test(combined)) {
     if (/\b(finanzas|reporte|reportes|contabilidad|factura|balance|asiento|invoice|accounting)\b/.test(combined)) {
       return { zone: "odoo", preferredDeskId: "desk-odoo-finanzas", displayName: "Browser Finanzas", displayRole: "Reportes & Finanzas Odoo" };
     }
@@ -29133,20 +29164,23 @@ function formatToolActionSpanish(toolName, args, contextHint) {
 function buildHumanThinkingAction(lastUserPrompt, zone, lastToolAction) {
   const cleanPrompt = cleanMarkdownForHumans(lastUserPrompt);
   const lower = cleanPrompt.toLowerCase();
-  if (/\b(odoo|factura|facturas|erp|contabilidad|finanzas|ventas?|asientos?)\b/i.test(lower) || zone === "odoo") {
+  if (zone === "odoo") {
     return "Voy a revisar Odoo para atender tu consulta...";
   }
-  if (/\b(cisco|red|redes|router|switch|vlan|bgp|ospf|ping|firewall)\b/i.test(lower) || zone === "cisco") {
+  if (zone === "cisco") {
     return "Analizando la red Cisco para diagnosticar...";
   }
-  if (/\b(v[ií]deo|v[ií]deos|imagen|im[aá]genes|logo|banner|dise[ñn]o|mockup)\b/i.test(lower) || zone === "creativo") {
+  if (zone === "creativo") {
     return "Preparando propuesta visual en Rinc\xF3n Creativo...";
   }
   if (lastToolAction) {
     const shortAction = lastToolAction.replace(/[….]$/, "").toLowerCase().slice(0, 36);
     return `Analizando resultados (${shortAction})...`;
   }
-  const bareGreeting = /^(?:hola|hello|hi|hey|ok|oka|dale|si|sí|buenas|gracias|perfecto)[!.,?]*$/i.test(lower);
+  if (CODE_GITHUB_DEV_RE.test(lower)) {
+    return "Revisando c\xF3digo y cambios en GitHub...";
+  }
+  const bareGreeting = /^(?:hola|hello|hi|hey|ok|oka|dale|si|sí|buenas|gracias|perfecto)[!.,?\s]*$/i.test(lower);
   if (cleanPrompt.length >= 4 && !bareGreeting) {
     const snippet = cleanPrompt.length > 38 ? `${cleanPrompt.slice(0, 38)}\u2026` : cleanPrompt;
     return `Analizando: \xAB${snippet}\xBB`;
@@ -29437,6 +29471,17 @@ var GENERIC_WORKSPACE_NAMES = /* @__PURE__ */ new Set([
   "d",
   "src",
   "dist",
+  "ui",
+  "server",
+  "tests",
+  "scripts",
+  "agents",
+  "skills",
+  "hooks",
+  ".plugin-data",
+  "sidecars",
+  "tasks",
+  "chunks",
   "config",
   "plugins"
 ]);
@@ -29697,13 +29742,27 @@ function extractWorkspaceLabel(pathOrText) {
   if (!pathOrText) return null;
   const raw = String(pathOrText).trim();
   if (!raw) return null;
-  const winOrPosix = raw.match(/(?:file:\/\/\/|[A-Za-z]:[\\/]|\/(?:home|Users|mnt|workspace|repos?|projects?|opt)\/)[^\s"'`<>|\r\n]+/i);
-  const candidate = (winOrPosix ? winOrPosix[0] : raw).replace(/^file:\/\//i, "").replace(/\\/g, "/");
+  const withoutUrls = raw.replace(/https?:\/\/[^\s"'`<>|\r\n]+/gi, " ").trim();
+  if (!withoutUrls) return null;
+  const winOrPosix = withoutUrls.match(
+    /(?:(?:file|devbox):\/\/\/|[A-Za-z]:[\\/]|\/(?:home|Users|mnt|workspace|repos?|projects?|opt)\/)[^\s"'`<>|\r\n]+/i
+  );
+  let candidate = "";
+  if (winOrPosix) {
+    candidate = winOrPosix[0];
+  } else if (!/\s/.test(withoutUrls) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(withoutUrls) && /[\\/]/.test(withoutUrls)) {
+    candidate = withoutUrls;
+  } else {
+    return null;
+  }
+  candidate = candidate.replace(/^(?:file|devbox):\/\//i, "").replace(/\\/g, "/");
   const segments = candidate.split("/").filter(Boolean);
   for (let i = segments.length - 1; i >= 0; i--) {
-    const seg = segments[i];
+    const seg = segments[i].replace(/[,.;:]+$/, "");
     if (!seg || seg.length < 2) continue;
     if (/^[A-Za-z]:$/.test(seg)) continue;
+    if (seg.includes(":") || /\s/.test(seg)) continue;
+    if (/^task-\d+$/i.test(seg)) continue;
     if (/^[0-9a-f]{8}-[0-9a-f-]{12,}$/i.test(seg)) continue;
     if (seg.includes(".") && i === segments.length - 1) continue;
     if (GENERIC_WORKSPACE_NAMES.has(seg.toLowerCase())) continue;
@@ -29759,6 +29818,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   let isSwarmTurn = false;
   let workspaceLabel = null;
   const recentTools = [];
+  const currentTurnTools = [];
   const definedSubagents = /* @__PURE__ */ new Set();
   const invokedSubagents = [];
   const completedSubagentIds = /* @__PURE__ */ new Set();
@@ -29767,6 +29827,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   const scheduledTasks = [];
   const steps = [];
   const contentParts = [];
+  const currentTurnParts = [];
   const upsertSwarmSubagentInCurrentTurn = (workerName, briefText, zone) => {
     const swarmConvId = `swarm-${shortConvKey(meta.conversationId)}-${workerName.toLowerCase()}`;
     completedSubagentIds.delete(swarmConvId.toLowerCase());
@@ -29839,6 +29900,8 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       lastToolActionHuman = null;
       currentTurnSubagentStart = invokedSubagents.length;
       swarmRosterMaterializedInTurn = false;
+      currentTurnParts.length = 0;
+      currentTurnTools.length = 0;
       isSwarmTurn = /(?:^|\s)\/swarm\b/i.test(cleaned);
       if (isSwarmTurn && activeSwarmWorkers.size > 0) {
         for (const worker of activeSwarmWorkers.values()) {
@@ -29852,6 +29915,9 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
         lastUserPromptClean = cleanHumanPrompt;
         if (!title) title = truncateText(cleanHumanPrompt, 72);
         contentParts.push(cleaned.slice(0, 240));
+        currentTurnParts.push(cleaned.slice(0, 320));
+        const promptWorkspace = extractWorkspaceLabel(cleaned);
+        if (promptWorkspace) workspaceLabel = promptWorkspace;
       }
     } else if (cleaned && contentParts.length < 8) {
       contentParts.push(cleaned.slice(0, 180));
@@ -29875,14 +29941,22 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
       if (!firstToolArgs && tc.args) {
         firstToolArgs = tc.args;
       }
-      if (!workspaceLabel && tc.args) {
-        const pathCandidate = typeof tc.args.Cwd === "string" && tc.args.Cwd || typeof tc.args.TargetFile === "string" && tc.args.TargetFile || typeof tc.args.AbsolutePath === "string" && tc.args.AbsolutePath || typeof tc.args.SearchPath === "string" && tc.args.SearchPath || "";
+      if (tc.args) {
+        const pathCandidate = typeof tc.args.Cwd === "string" && tc.args.Cwd || typeof tc.args.cwd === "string" && tc.args.cwd || typeof tc.args.TargetFile === "string" && tc.args.TargetFile || typeof tc.args.AbsolutePath === "string" && tc.args.AbsolutePath || typeof tc.args.SearchPath === "string" && tc.args.SearchPath || typeof tc.args.path === "string" && tc.args.path || "";
         if (pathCandidate) {
-          workspaceLabel = extractWorkspaceLabel(pathCandidate);
+          const detectedWs = extractWorkspaceLabel(pathCandidate);
+          if (detectedWs) workspaceLabel = detectedWs;
+        }
+        if (currentTurnParts.length < 6) {
+          const cmdOrPath = typeof tc.args.CommandLine === "string" && tc.args.CommandLine || typeof tc.args.command === "string" && tc.args.command || pathCandidate;
+          if (cmdOrPath) {
+            currentTurnParts.push(cmdOrPath.slice(0, 140));
+          }
         }
       }
       stepToolNames.push(tc.name);
       recentTools.push(tc.name);
+      currentTurnTools.push(tc.name);
       activeTool = tc.name;
       currentAction = formatToolActionSpanish(tc.name, tc.args, lastUserPromptClean);
       lastToolActionHuman = currentAction;
@@ -30076,11 +30150,15 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     }
   }
   const anySubagentStillWorking = invokedSubagents.some((s) => s.status === "working");
+  const currentTurnSample = currentTurnParts.join(" ").slice(0, 600);
+  const currentTurnToolsSlice = currentTurnTools.slice(-10);
   const zoneForAction = classifyAgentZone({
     title,
     activeTool,
     recentTools,
-    contentSample: contentParts.join(" ").slice(0, 400)
+    contentSample: contentParts.join(" ").slice(0, 400),
+    currentTurnText: currentTurnSample,
+    currentTurnTools: currentTurnToolsSlice
   }).zone;
   let computedStatus = "idle";
   let turnState = "idle";
@@ -30119,7 +30197,7 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
   const finalReplyEndsWithQuestion = turnDeliveredFinalReply && ageMs < 45e3 && lastFinalReplyText.endsWith("?");
   const awaitingConfirmation = !wasCanceled && !(errorMessage && lastStep?.isError) && (isConfirmationTool && !turnDeliveredFinalReply || isWaitingStatus || finalReplyEndsWithQuestion);
   const lastTurnSteps = steps.slice(turnStartStepIndex);
-  const fallbackWorkspace = workspaceLabel || extractWorkspaceLabel(contentParts.join(" ")) || extractWorkspaceLabel(meta.transcriptPath);
+  const fallbackWorkspace = workspaceLabel || extractWorkspaceLabel(currentTurnSample) || extractWorkspaceLabel(contentParts.join(" ")) || extractWorkspaceLabel(meta.transcriptPath);
   return {
     conversationId: meta.conversationId,
     sourceApp: meta.conversationId ? meta.sourceApp : "antigravity",
@@ -30144,6 +30222,9 @@ function parseTranscriptContent(rawText, meta, nowMs = Date.now()) {
     hasHumanTurn,
     lastUpdatedAt: lastCreatedAt,
     contentSample: contentParts.join(" ").slice(0, 600),
+    lastUserPrompt: lastUserPromptClean,
+    currentTurnSample,
+    currentTurnTools: currentTurnToolsSlice,
     awaitingConfirmation,
     thinkingSinceMs: null,
     isSwarm: isSwarmTurn,
@@ -31113,14 +31194,22 @@ var BrainWatcher = class {
           };
         }
       }
-      const existingZone = existing ? classifyAgentZone({
-        title: existing.title,
-        activeTool: existing.activeTool,
-        recentTools: existing.recentTools,
-        contentSample: existing.contentSample
-      }).zone : "principal";
       const cleanHookPrompt = hs.lastUserInput ? cleanMarkdownForHumans(stripEnvelopeTags(hs.lastUserInput)) : "";
-      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hs.toolArgs ?? void 0, cleanHookPrompt || existing?.title) : hs.status === "canceled" ? "\u{1F4A5} Solicitud cancelada" : hs.status === "working" ? buildHumanThinkingAction(cleanHookPrompt || existing?.title || "", existingZone) : buildHumanIdleAction(null);
+      const hookToolArgs = hs.toolArgs ?? void 0;
+      const hookToolPath = typeof hookToolArgs?.Cwd === "string" && hookToolArgs.Cwd || typeof hookToolArgs?.cwd === "string" && hookToolArgs.cwd || typeof hookToolArgs?.TargetFile === "string" && hookToolArgs.TargetFile || typeof hookToolArgs?.AbsolutePath === "string" && hookToolArgs.AbsolutePath || typeof hookToolArgs?.SearchPath === "string" && hookToolArgs.SearchPath || typeof hookToolArgs?.path === "string" && hookToolArgs.path || "";
+      const hookToolCmd = typeof hookToolArgs?.CommandLine === "string" && hookToolArgs.CommandLine || typeof hookToolArgs?.command === "string" && hookToolArgs.command || "";
+      const hookTurnText = [cleanHookPrompt, hookToolCmd, hookToolPath, hs.cwd].filter(Boolean).join(" ").slice(0, 600);
+      const isNewerHookTurn = existing ? (hs.turnStartedAtMs || 0) > existing.mtimeMs + 1e3 || hs.updatedAtMs > existing.mtimeMs : true;
+      const hookZoneTools = hs.activeTool ? [hs.activeTool] : isNewerHookTurn ? [] : existing?.currentTurnTools ?? existing?.recentTools ?? [];
+      const existingZone = classifyAgentZone({
+        title: existing?.title,
+        activeTool: isNewerHookTurn ? hs.activeTool : hs.activeTool ?? existing?.activeTool,
+        recentTools: existing?.recentTools,
+        contentSample: existing?.contentSample,
+        currentTurnText: isNewerHookTurn && hookTurnText ? hookTurnText : existing?.currentTurnSample || hookTurnText,
+        currentTurnTools: hookZoneTools
+      }).zone;
+      const hookAction = hs.activeTool ? formatToolActionSpanish(hs.activeTool, hookToolArgs, cleanHookPrompt || existing?.lastUserPrompt || existing?.title) : hs.status === "canceled" ? "\u{1F4A5} Solicitud cancelada" : hs.status === "working" ? buildHumanThinkingAction(cleanHookPrompt || existing?.lastUserPrompt || existing?.title || "", existingZone) : buildHumanIdleAction(null);
       const hookSubs = (hs.spawnedSubagents ?? []).map((s) => {
         const cl = classifyAgentZone({ typeName: s.typeName, role: s.role, contentSample: s.prompt });
         return {
@@ -31132,6 +31221,30 @@ var BrainWatcher = class {
           status: s.status
         };
       });
+      const refreshExistingTurnFromHook = (target) => {
+        if (isNewerHookTurn) {
+          if ((hs.turnStartedAtMs || 0) > target.mtimeMs + 1e3 || cleanHookPrompt) {
+            target.activeTool = hs.activeTool;
+          }
+          if (cleanHookPrompt) {
+            target.lastUserPrompt = cleanHookPrompt;
+            target.currentTurnSample = hookTurnText;
+            target.currentTurnTools = hs.activeTool ? [hs.activeTool] : [];
+            target.summary = truncateText(cleanHookPrompt, 160);
+          } else if (hookTurnText) {
+            target.currentTurnSample = [target.currentTurnSample, hookToolCmd, hookToolPath].filter(Boolean).join(" ").slice(0, 600);
+            if (hs.activeTool) {
+              target.currentTurnTools = [...target.currentTurnTools ?? [], hs.activeTool].slice(-10);
+            }
+          }
+        } else if (hs.activeTool) {
+          target.currentTurnTools = [...target.currentTurnTools ?? [], hs.activeTool].slice(-10);
+        }
+        const freshWs = extractWorkspaceLabel(hookToolPath || hs.cwd);
+        if (freshWs) {
+          target.workspaceLabel = freshWs;
+        }
+      };
       if (existing) {
         const hookIsFresh = hs.updatedAtMs >= existing.mtimeMs - 8e3;
         const transcriptAlreadyFinished = existing.status === "idle" && Boolean(existing.turnDeliveredFinalReply) && existing.mtimeMs >= hs.updatedAtMs;
@@ -31144,6 +31257,7 @@ var BrainWatcher = class {
           existing.awaitingConfirmation = false;
           existing.currentAction = "\u{1F4A5} Solicitud cancelada";
           existing.lastUpdatedAt = new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString();
+          refreshExistingTurnFromHook(existing);
           if (hs.error) existing.errorMessage = hs.error;
           for (const sub of existing.invokedSubagents) {
             if (sub.status === "working") sub.status = "canceled";
@@ -31161,6 +31275,7 @@ var BrainWatcher = class {
             existing.isSwarm = Boolean(hs.isSwarm ?? hs.isSwarmTurn);
             existing.currentAction = hookAction;
             existing.errorMessage = hs.error;
+            refreshExistingTurnFromHook(existing);
             if (hookSubs.length > 0) {
               existing.invokedSubagents = mergeSubagentLists(existing.invokedSubagents, hookSubs);
             }
@@ -31176,11 +31291,12 @@ var BrainWatcher = class {
             existing.turnDeliveredFinalReply = false;
           }
           if (hs.activeTool) existing.activeTool = hs.activeTool;
+          refreshExistingTurnFromHook(existing);
           if (hs.status === "working") {
             existing.currentAction = hookAction;
           } else if (hs.status === "idle") {
             existing.currentAction = buildHumanIdleAction(
-              existing.activeTool ? formatToolActionSpanish(existing.activeTool, void 0, existing.title) : null
+              existing.activeTool ? formatToolActionSpanish(existing.activeTool, void 0, existing.lastUserPrompt || existing.title) : null
             );
           }
           if (hs.status === "error") {
@@ -31194,9 +31310,6 @@ var BrainWatcher = class {
             existing.isSwarm = false;
           } else if (hs.isSwarm) {
             existing.isSwarm = true;
-          }
-          if (!existing.workspaceLabel && hs.cwd) {
-            existing.workspaceLabel = extractWorkspaceLabel(hs.cwd);
           }
           if (hs.error) existing.errorMessage = hs.error;
           if (hookSubs.length > 0) {
@@ -31228,10 +31341,13 @@ var BrainWatcher = class {
           hasHumanTurn: Boolean(hs.lastUserInput),
           lastUpdatedAt: hs.status === "canceled" ? new Date(hs.canceledAtMs || hs.updatedAtMs).toISOString() : hs.updatedAt || nowIso,
           contentSample: hs.lastUserInput || "",
+          lastUserPrompt: cleanHookPrompt,
+          currentTurnSample: hookTurnText,
+          currentTurnTools: hs.activeTool ? [hs.activeTool] : [],
           awaitingConfirmation: Boolean(hs.awaitingConfirmation) && hs.status !== "canceled" && hs.status !== "error",
           thinkingSinceMs: null,
           isSwarm: Boolean(hs.isSwarm ?? hs.isSwarmTurn),
-          workspaceLabel: extractWorkspaceLabel(hs.cwd || hs.transcriptPath)
+          workspaceLabel: extractWorkspaceLabel(hookToolPath || hs.cwd || hs.transcriptPath)
         });
       }
     }
@@ -31449,7 +31565,9 @@ var BrainWatcher = class {
         title: t.title,
         activeTool: t.activeTool,
         recentTools: t.recentTools,
-        contentSample: t.contentSample
+        contentSample: t.contentSample,
+        currentTurnText: t.currentTurnSample,
+        currentTurnTools: t.currentTurnTools
       });
       const targetDesk = DEFAULT_OFFICE_ROSTER.find((d2) => d2.deskId === classified.preferredDeskId) ?? DEFAULT_OFFICE_ROSTER[0];
       const baseName = hint?.ref.role || classified.displayName || targetDesk.name;
@@ -31646,7 +31764,9 @@ var BrainWatcher = class {
         title: t.title,
         activeTool: t.activeTool,
         recentTools: t.recentTools,
-        contentSample: t.contentSample
+        contentSample: t.contentSample,
+        currentTurnText: t.currentTurnSample,
+        currentTurnTools: t.currentTurnTools
       });
       return {
         id: `live-${t.conversationId}-${t.stepsCount}`,
@@ -31662,7 +31782,9 @@ var BrainWatcher = class {
         title: t.title,
         activeTool: t.activeTool,
         recentTools: t.recentTools,
-        contentSample: t.contentSample
+        contentSample: t.contentSample,
+        currentTurnText: t.currentTurnSample,
+        currentTurnTools: t.currentTurnTools
       });
       const timeline = buildTurnTimeline(t.lastTurnSteps ?? t.steps, nowMs);
       const outcome = t.status === "canceled" ? "canceled" : t.status === "error" ? "error" : t.status === "working" ? "working" : "done";
