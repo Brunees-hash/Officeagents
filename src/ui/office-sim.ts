@@ -343,7 +343,7 @@ export class PixelOfficeSimulation {
   private courierNpc: CourierNpc | null = null;
   private deliveryKind: "saltenas" | "pizza" | null = null;
   private deliveryTableTimer = 0;
-  private autoSaltenasTriggered = false;
+  private autoSaltenasLastDateBo = "";
   private boliviaHHMM = "";
   private automationsCount = 0;
   private fireExtinguisherClicks: number[] = [];
@@ -907,8 +907,13 @@ export class PixelOfficeSimulation {
     this.officePetKind = snapshot.preferences.officePet ?? "dog";
     this.setEcoModeEnabled(snapshot.preferences.ecoMode !== false);
 
-    if (!this.autoSaltenasTriggered && this.boliviaHHMM >= "10:00" && this.boliviaHHMM <= "10:30") {
-      this.autoSaltenasTriggered = true;
+    const todayBoDate = new Date(Date.now() - 4 * 3600_000).toISOString().slice(0, 10);
+    if (
+      this.autoSaltenasLastDateBo !== todayBoDate &&
+      this.boliviaHHMM >= "16:00" &&
+      this.boliviaHHMM <= "16:30"
+    ) {
+      this.autoSaltenasLastDateBo = todayBoDate;
       this.triggerDelivery("saltenas");
     }
 

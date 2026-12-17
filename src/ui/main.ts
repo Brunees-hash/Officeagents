@@ -20,11 +20,10 @@ import type {
 import {
   buildDemoConversationDetail,
   buildDemoSnapshot,
-  createDemoAutomation,
   deleteDemoAutomation,
   toggleDemoAutomation,
 } from "../server/demo-simulator.js";
-import { QUICK_SUMMON_TEMPLATES, ZONE_METADATA } from "../server/zone-classifier.js";
+import { ZONE_METADATA } from "../server/zone-classifier.js";
 import { PixelOfficeSimulation } from "./office-sim.js";
 import { PARKING_W, type ClickablePropId } from "./pixel-map.js";
 import { getAgentPixelPortraitUrl } from "./pixel-sprites.js";
@@ -51,16 +50,11 @@ interface UiState {
   inspectorDetail: ConversationDetail | null;
   inspectorLoading: boolean;
   settingsOpen: boolean;
-  summonOpen: boolean;
-  automationOpen: boolean;
   dundiesOpen: boolean;
   contextMenu: ContextMenuState | null;
-  summonAgentType: string;
-  summonNewChat: boolean;
   activityTab: "live" | "daily";
   searchQuery: string;
   sseConnected: boolean;
-  actionsMenuOpen: boolean;
   toast: string | null;
 }
 
@@ -153,16 +147,11 @@ const state: UiState = {
   inspectorDetail: null,
   inspectorLoading: false,
   settingsOpen: false,
-  summonOpen: false,
-  automationOpen: false,
   dundiesOpen: false,
   contextMenu: null,
-  summonAgentType: "odoo-qa-auditor",
-  summonNewChat: false,
   activityTab: "live",
   searchQuery: "",
   sseConnected: false,
-  actionsMenuOpen: false,
   toast: null,
 };
 
@@ -197,8 +186,7 @@ const contextMenuSlot = document.getElementById("context-menu-slot") as HTMLDivE
 const toastSlot = document.getElementById("toast-slot") as HTMLDivElement;
 
 function focusCameraOnWorldPoint(worldX: number, worldY: number): void {
-  const autoFollow = state.snapshot?.preferences.autoFollowCamera === true;
-  if (!autoFollow || state.snapshot?.preferences.viewMode === "mini") return;
+  if (state.snapshot?.preferences.viewMode === "mini") return;
   const cw = sim.canvas.clientWidth || sim.canvas.width;
   const ch = sim.canvas.clientHeight || sim.canvas.height;
   const vw = canvasMount.clientWidth;
@@ -231,9 +219,6 @@ const sim = new PixelOfficeSimulation({
   },
   onSoundEvent: (kind) => {
     playOfficeSound(kind, Boolean(state.snapshot?.preferences.soundAlerts));
-  },
-  onCameraFocus: (worldX, worldY) => {
-    focusCameraOnWorldPoint(worldX, worldY);
   },
 });
 canvasMount.appendChild(sim.canvas);
@@ -349,9 +334,6 @@ function renderAutomationsPanel(automations: OfficeAgent[]): string {
                   </button>
                   <button class="mini-task-btn" data-action="delete-automation" data-auto-id="${escapeHtml(autoId)}" data-auto-name="${escapeHtml(auto.name)}" title="Eliminar automatización del Anexo">
                     🗑️
-                  </button>
-                  <button class="mini-task-btn annex-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(auto.id)}" title="Probar ejecución en el Anexo">
-                    ▶ Probar
                   </button>
                 </div>
               </div>
@@ -747,60 +729,6 @@ async function copyDailyStandupReport(): Promise<void> {
       ? "📋 Resumen diario Markdown copiado al portapapeles"
       : "⚠️ No se pudo acceder al portapapeles en este panel",
   );
-}
-
-async function submitCreateAutomation(name: string, cron: string, prompt: string): Promise<void> {
-  const cleanName = name.trim();
-  const cleanCron = cron.trim() || "0 8 * * *";
-  const cleanPrompt = prompt.trim() || cleanName;
-  if (!cleanName) {
-    showToast("Escribe un nombre para la automatización");
-    return;
-  }
-
-  let nextSnap: OfficeSnapshot | null = null;
-  if (state.connectedToHost) {
-    try {
-      const res = await app.callServerTool({
-        name: "app_create_automation",
-        arguments: { name: cleanName, cron: cleanCron, prompt: cleanPrompt },
-      });
-      if (res.structuredContent) {
-        nextSnap = res.structuredContent as unknown as OfficeSnapshot;
-      }
-    } catch {
-      showToast("No se pudo crear la automatización en el servidor");
-      return;
-    }
-  } else if (hasLocalHttpBridge()) {
-    try {
-      if (state.snapshot?.dataMode === "demo") {
-        createDemoAutomation({ name: cleanName, cron: cleanCron, prompt: cleanPrompt });
-      }
-      const res = await fetch("/api/automations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: cleanName, cron: cleanCron, prompt: cleanPrompt }),
-      });
-      if (res.ok) {
-        nextSnap = (await res.json()) as OfficeSnapshot;
-      }
-    } catch {
-      createDemoAutomation({ name: cleanName, cron: cleanCron, prompt: cleanPrompt });
-      nextSnap = buildDemoSnapshot(localFallbackPrefs);
-    }
-  } else {
-    createDemoAutomation({ name: cleanName, cron: cleanCron, prompt: cleanPrompt });
-    nextSnap = buildDemoSnapshot(localFallbackPrefs);
-  }
-
-  state.automationOpen = false;
-  if (nextSnap) {
-    applyIncomingSnapshot(nextSnap, true);
-  } else {
-    renderChrome(true);
-  }
-  showToast(`⏱ Automatización "${cleanName}" creada en el Anexo`);
 }
 
 async function submitToggleAutomation(autoId: string, nextPaused: boolean): Promise<void> {
@@ -1356,9 +1284,6 @@ function renderContextMenuHtml(): string {
       <button class="context-menu-item" role="menuitem" data-action="ctx-attach-chat" data-agent-id="${idAttr}">
         💬 Adjuntar al chat actual
       </button>
-      <button class="context-menu-item" role="menuitem" data-action="ctx-quick-task" data-agent-id="${idAttr}">
-        ⚡ Asignar tarea rápida
-      </button>
     </div>
   `;
 }
@@ -1591,7 +1516,6 @@ function renderChrome(forceTopRender = true): void {
       (activeEl.tagName === "INPUT" || activeEl.tagName === "SELECT" || activeEl.tagName === "TEXTAREA"),
   );
   const petKind: OfficePetKind = preferences.officePet ?? "dog";
-  const autoFollow = preferences.autoFollowCamera === true;
   const ecoEnabled = preferences.ecoMode !== false;
   const ambientEnabled = Boolean(preferences.ambientSound);
   const notifEnabled = Boolean(preferences.desktopNotifications);
@@ -1658,7 +1582,7 @@ function renderChrome(forceTopRender = true): void {
           ? `<div class="empty-live-banner">
                <div>
                  <strong>Sin conversaciones activas detectadas aún en este equipo.</strong>
-                 En tu PC Windows vigilará en vivo <code>C:\\Users\\HP\\.gemini\\antigravity\\brain\\</code> (¡o usa los botones de abajo para mover a los agentes ahora mismo!).
+                 En tu PC Windows vigilará en vivo <code>C:\\Users\\HP\\.gemini\\antigravity\\brain\\</code> automáticamente al abrir cualquier chat.
                </div>
                <button class="btn primary" data-action="switch-demo">Activar Simulador</button>
              </div>`
@@ -1790,133 +1714,17 @@ function renderChrome(forceTopRender = true): void {
           : ""
       }
 
-      ${
-        state.summonOpen
-          ? `<section class="settings-panel" aria-label="Convocar subagente real o temporal">
-               <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                 <div class="section-label">🚪 Convocar Agente / Refuerzo a la Oficina</div>
-                 <button class="btn" data-action="toggle-summon">✕</button>
-               </div>
-               <div class="brand-sub">
-                 Elige una plantilla rápida o personaliza la orden para hacer entrar a tu agente caminando por la puerta principal.
-               </div>
-               <div class="template-chips-row">
-                 ${QUICK_SUMMON_TEMPLATES.map(
-                   (tpl) => `
-                   <button class="template-chip" data-action="apply-summon-template" data-tpl-id="${escapeHtml(tpl.id)}">
-                     ${escapeHtml(tpl.icon)} ${escapeHtml(tpl.label)}
-                   </button>`,
-                 ).join("")}
-               </div>
-               <div class="settings-row">
-                 <select id="summon-agent-select" class="text-input" style="flex:0 1 240px;">
-                   <option value="odoo-qa-auditor" ${state.summonAgentType === "odoo-qa-auditor" ? "selected" : ""}>Ala Odoo · odoo-qa-auditor (QA &amp; Auditoría)</option>
-                   <option value="odoo-finanzas" ${state.summonAgentType === "odoo-finanzas" ? "selected" : ""}>Ala Odoo · odoo-finanzas (Finanzas &amp; Contabilidad)</option>
-                   <option value="browser" ${state.summonAgentType === "browser" ? "selected" : ""}>Ala Odoo · browser (Navegador Web en vivo)</option>
-                   <option value="analista-en-vivo" ${state.summonAgentType === "analista-en-vivo" ? "selected" : ""}>Ala Cisco · analista-en-vivo (Telemetría Red)</option>
-                   <option value="ejecutor-sandbox" ${state.summonAgentType === "ejecutor-sandbox" ? "selected" : ""}>Ala Cisco · ejecutor-sandbox (Mega-Desk Lab)</option>
-                   <option value="revisor-tecnico" ${state.summonAgentType === "revisor-tecnico" ? "selected" : ""}>Ala Cisco · revisor-tecnico (Auditoría CIS/ACL)</option>
-                   <option value="generador-imagenes" ${state.summonAgentType === "generador-imagenes" ? "selected" : ""}>Rincón Creativo · generador-imagenes (Imágenes &amp; Videos)</option>
-                   <option value="research" ${state.summonAgentType === "research" ? "selected" : ""}>Temporal · research (Investigador de código)</option>
-                   <option value="self" ${state.summonAgentType === "self" ? "selected" : ""}>Temporal · self (Clon temporal de refuerzo)</option>
-                 </select>
-                 <input type="text" id="summon-task-input" class="text-input"
-                   placeholder="Instrucción para el agente (ej: Auditar ventas y facturas pendientes en FRUTY-DEV)" />
-               </div>
-               <div class="settings-row" style="justify-content:space-between;">
-                 <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11.5px;">
-                   <input type="checkbox" id="summon-new-chat" ${state.summonNewChat ? "checked" : ""} />
-                   Abrir en conversación nueva en segundo plano (ideal para correr varios Odoo en paralelo)
-                 </label>
-                 <div class="controls-row">
-                   <button class="btn" data-action="spawn-clone-preview" title="Ver cómo entra un clon de refuerzo caminando por la puerta">
-                     🚪 Probar llegada de clon
-                   </button>
-                   <button class="btn primary" data-action="submit-summon">
-                     🚀 Convocar Ahora
-                   </button>
-                 </div>
-               </div>
-             </section>`
-          : ""
-      }
-
-      ${
-        state.automationOpen
-          ? `<section class="settings-panel" aria-label="Crear automatización programada en el Anexo">
-               <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                 <div class="section-label">⏱ Nueva Automatización en el Anexo</div>
-                 <button class="btn" data-action="toggle-automation-form">✕</button>
-               </div>
-               <div class="automation-form-grid">
-                 <input type="text" id="auto-name-input" class="text-input" placeholder="Nombre (ej: Resumen Diario Correos)" />
-                 <div class="controls-row">
-                   <select id="auto-cron-preset" class="settings-select" style="min-width:130px;" aria-label="Horario rápido">
-                     <option value="0 8 * * *">Diario 08:00 AM</option>
-                     <option value="*/30 * * * *">Cada 30 minutos</option>
-                     <option value="0 9 * * 1-5">Lun-Vie 09:00 AM</option>
-                     <option value="0 18 * * 5">Viernes 18:00 PM</option>
-                   </select>
-                   <input type="text" id="auto-cron-input" class="text-input" value="0 8 * * *" style="max-width:120px; font-family:var(--ao-mono);" aria-label="Expresión cron" />
-                 </div>
-               </div>
-               <input type="text" id="auto-prompt-input" class="text-input" placeholder="Qué debe hacer (ej: Resumir correos importantes y pendientes de Odoo cada mañana)" />
-               <div class="settings-row" style="justify-content:flex-end;">
-                 <button class="btn primary" data-action="submit-create-automation">
-                   ✅ Crear en Anexo
-                 </button>
-               </div>
-             </section>`
-          : ""
-      }
-
       <div class="director-bar">
         <div class="controls-row">
-          <button class="btn primary" data-action="toggle-summon" title="Convocar un subagente real o temporal a la oficina">
-            ➕ Convocar
-          </button>
-          <button class="btn" data-action="toggle-automation-form" title="Crear automatización programada en el Anexo">
-            ⏱ + Autom.
-          </button>
-          <button class="btn ${state.actionsMenuOpen ? "active-sound" : ""}" data-action="toggle-actions-menu" title="Mostrar u ocultar controles de simulación y cámara">
-            ⚙️ Acciones ${state.actionsMenuOpen ? "▴" : "▾"}
-          </button>
           <label class="office-search-wrap" title="Buscar agente, carpeta o tarea (Ctrl+K)">
             <span>🔎</span>
             <input id="office-search-input" class="office-search-input" type="search"
               placeholder="Buscar (Ctrl+K)" value="${escapeHtml(state.searchQuery)}" />
           </label>
+          <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
+            🔍 ${state.zoomed ? "1x" : "1.5x"}
+          </button>
         </div>
-        ${
-          state.actionsMenuOpen
-            ? `<div class="controls-row" style="padding-top:6px; border-top:1px dashed var(--ao-border);">
-                <button class="btn" data-action="sim-task-all" title="Asigna tarea y míralos caminar desde la cafetería a sus escritorios">
-                  ⚡ Tarea
-                </button>
-                <button class="btn" data-action="sim-coffee" title="Todos caminan a la cafetera, dispensador de agua o máquinas expendedoras">
-                  ☕ Café
-                </button>
-                <button class="btn" data-action="sim-meeting" title="¡Sala de juntas en 5 minutos! Todos caminan a la sala de conferencias">
-                  📣 Junta
-                </button>
-                <button class="btn" data-action="trigger-delivery" title="Pedir Salteñas al Break Room (o automáticamente a las 10:00 AM BO)">
-                  🥟 Salteñas
-                </button>
-                <button class="btn" data-action="sim-alert" title="Simular error crítico con reacción de alerta">
-                  🚨 Alerta
-                </button>
-                <button class="btn" data-action="sim-cancel" title="Simular cancelación de solicitud (¡computadora explota!)">
-                  💥 Cancelar
-                </button>
-                <button class="btn ${autoFollow ? "active-sound" : ""}" data-action="toggle-follow" title="Auto-enfocar la cámara cuando un agente trabaja, falla o pide aprobación">
-                  🎯 ${autoFollow ? "Seguir ON" : "Seguir OFF"}
-                </button>
-                <button class="btn" data-action="toggle-zoom" title="Acercar píxeles 1.5x">
-                  🔍 ${state.zoomed ? "1x" : "1.5x"}
-                </button>
-              </div>`
-            : ""
-        }
 
         <nav class="zone-strip" aria-label="Filtrar por sector">
           <button class="zone-tab ${effectiveFilter === "all" ? "active" : ""}" data-action="filter-zone" data-zone="all">
@@ -2015,9 +1823,6 @@ function renderChrome(forceTopRender = true): void {
                     <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}" title="Ver resumen de conversación">
                       ${escapeHtml(a.currentAction)}
                     </div>
-                    <button class="mini-task-btn" data-action="sim-task-one" data-agent-id="${escapeHtml(a.id)}" title="Mandar a caminar y ejecutar tarea">
-                      ⚡ Tarea
-                    </button>
                   </div>
                 </div>`;
               })
@@ -2178,17 +1983,6 @@ root.addEventListener("click", (event) => {
     if (id) void attachAgentToPrompt(id);
     return;
   }
-  if (action === "ctx-quick-task") {
-    const id = actionEl.dataset.agentId;
-    state.contextMenu = null;
-    renderOverlay();
-    if (id) {
-      sim.triggerInteractiveTask("all", id);
-      renderChrome(false);
-      showToast("⚡ Tarea rápida asignada");
-    }
-    return;
-  }
 
   if (action === "focus-approval") {
     const id = actionEl.dataset.agentId;
@@ -2197,40 +1991,6 @@ root.addEventListener("click", (event) => {
       if (pos) focusCameraOnWorldPoint(pos.x, pos.y);
       void openInspector(id);
     }
-    return;
-  }
-  if (action === "toggle-follow") {
-    const cur = state.snapshot?.preferences.autoFollowCamera === true;
-    const next = !cur;
-    void updatePreferences({ autoFollowCamera: next });
-    showToast(next ? "🎯 Seguimiento automático de cámara ON" : "🎯 Seguimiento automático pausado");
-    return;
-  }
-  if (action === "trigger-delivery") {
-    sim.triggerDelivery("saltenas");
-    showToast("🥟 ¡Delivery de Salteñas en camino al Break Room!");
-    return;
-  }
-  if (action === "toggle-actions-menu") {
-    state.actionsMenuOpen = !state.actionsMenuOpen;
-    renderChrome(true);
-    return;
-  }
-  if (action === "toggle-automation-form") {
-    state.automationOpen = !state.automationOpen;
-    if (state.automationOpen) state.summonOpen = false;
-    renderChrome(true);
-    return;
-  }
-  if (action === "submit-create-automation") {
-    const nameEl = document.getElementById("auto-name-input") as HTMLInputElement | null;
-    const cronEl = document.getElementById("auto-cron-input") as HTMLInputElement | null;
-    const promptEl = document.getElementById("auto-prompt-input") as HTMLInputElement | null;
-    void submitCreateAutomation(
-      nameEl?.value ?? "",
-      cronEl?.value ?? "0 8 * * *",
-      promptEl?.value ?? "",
-    );
     return;
   }
   if (action === "toggle-automation") {
@@ -2248,22 +2008,6 @@ root.addEventListener("click", (event) => {
     const autoName = actionEl.dataset.autoName;
     if (autoId) {
       void submitDeleteAutomation(autoId, autoName);
-    }
-    return;
-  }
-  if (action === "apply-summon-template") {
-    const tplId = actionEl.dataset.tplId;
-    const tpl = QUICK_SUMMON_TEMPLATES.find((t) => t.id === tplId);
-    if (tpl) {
-      state.summonAgentType = tpl.agentType;
-      const sel = document.getElementById("summon-agent-select") as HTMLSelectElement | null;
-      const inp = document.getElementById("summon-task-input") as HTMLInputElement | null;
-      if (sel) sel.value = tpl.agentType;
-      if (inp) {
-        inp.value = tpl.prompt;
-        inp.focus();
-      }
-      showToast(`${tpl.icon} Plantilla aplicada: ${tpl.label}`);
     }
     return;
   }
@@ -2375,183 +2119,6 @@ root.addEventListener("click", (event) => {
     if (id) void attachAgentToPrompt(id);
     return;
   }
-
-  // Live 2D Pixel Office interactive choreography triggers!
-  if (action === "sim-task-all") {
-    const activeFilter = getEffectiveZoneFilter(state.snapshot);
-    sim.triggerInteractiveTask(activeFilter);
-    renderChrome(false);
-    showToast("⚡ ¡Orden enviada! Los agentes caminan a sus puestos");
-    return;
-  }
-  if (action === "sim-task-one") {
-    const id = actionEl.dataset.agentId;
-    if (id) {
-      sim.triggerInteractiveTask("all", id);
-      renderChrome(false);
-      const isAutomation = (state.snapshot?.automations ?? []).some(
-        (a) => a.id === id || a.deskId === id,
-      );
-      showToast(
-        isAutomation
-          ? "▶ Probando automatización en el Anexo"
-          : "⚡ Agente en camino a ejecutar la tarea",
-      );
-    }
-    return;
-  }
-  if (action === "sim-coffee") {
-    sim.triggerCoffeeBreak();
-    showToast("☕ ¡Pausa de café! Todos caminan a la cafetería");
-    return;
-  }
-  if (action === "sim-meeting") {
-    sim.triggerConferenceMeeting();
-    renderChrome(false);
-    showToast("📣 ¡Sala de juntas en 5 minutos!");
-    return;
-  }
-  if (action === "sim-alert") {
-    sim.triggerSimulatedAlert();
-    showToast("🚨 ¡Alerta simulada en Ala Redes / Cisco!");
-    return;
-  }
-  if (action === "sim-cancel") {
-    sim.triggerSimulatedCancel();
-    if (state.connectedToHost) {
-      void app
-        .callServerTool({ name: "app_record_explosion", arguments: {} })
-        .then((res) => {
-          if (res.structuredContent) {
-            const snap = res.structuredContent as unknown as OfficeSnapshot;
-            applyOfflineStatsFallback(snap);
-            state.snapshot = snap;
-            syncPreferencesFromSnapshot(snap);
-            sim.syncSnapshot(snap);
-            renderChrome(true);
-          }
-        })
-        .catch(() => {});
-    } else if (hasLocalHttpBridge()) {
-      void fetch("/api/explosion", { method: "POST" })
-        .then(async (res) => {
-          if (res.ok) {
-            const snap = (await res.json()) as OfficeSnapshot;
-            state.snapshot = snap;
-            syncPreferencesFromSnapshot(snap);
-            sim.syncSnapshot(snap);
-            renderChrome(true);
-          }
-        })
-        .catch(() => {});
-    } else {
-      localOfflineExplosions += 1;
-      if (state.snapshot) {
-        applyOfflineStatsFallback(state.snapshot);
-        sim.syncSnapshot(state.snapshot);
-        renderChrome(true);
-      }
-    }
-    showToast("💥 ¡Solicitud cancelada! Computadora explotando en la oficina");
-    return;
-  }
-
-  if (action === "toggle-summon") {
-    state.summonOpen = !state.summonOpen;
-    renderChrome(true);
-    return;
-  }
-
-  if (action === "spawn-clone-preview") {
-    const sel = document.getElementById("summon-agent-select") as HTMLSelectElement | null;
-    const taskInput = document.getElementById("summon-task-input") as HTMLInputElement | null;
-    const agentType = sel?.value || state.summonAgentType;
-    state.summonAgentType = agentType;
-
-    const zoneMap: Record<string, { name: string; role: string; zone: ZoneId }> = {
-      "odoo-qa-auditor": { name: "Browser QA Odoo", role: "Refuerzo QA Odoo", zone: "odoo" },
-      "odoo-finanzas": { name: "Browser Finanzas", role: "Refuerzo Finanzas Odoo", zone: "odoo" },
-      browser: { name: "Browser Odoo", role: "Refuerzo Web Browser", zone: "odoo" },
-      "analista-en-vivo": { name: "analista_en_vivo", role: "Refuerzo Telemetría Cisco", zone: "cisco" },
-      "ejecutor-sandbox": { name: "ejecutor_sandbox", role: "Refuerzo Sandbox Cisco", zone: "cisco" },
-      "revisor-tecnico": { name: "revisor_tecnico", role: "Refuerzo Auditoría Cisco", zone: "cisco" },
-      "generador-imagenes": { name: "Generador Imágenes", role: "Refuerzo Creativo", zone: "creativo" },
-      research: { name: "research [Temp]", role: "Subagente Temporal Investigación", zone: "principal" },
-      self: { name: "self [Temp]", role: "Clon Temporal Antigravity", zone: "principal" },
-    };
-    const meta = zoneMap[agentType] ?? { name: agentType, role: "Subagente Convocado", zone: "odoo" as ZoneId };
-    sim.spawnVisualReinforcement({
-      name: meta.name,
-      role: meta.role,
-      zone: meta.zone,
-      taskText: taskInput?.value.trim() || `Trabajando en paralelo (${agentType})`,
-    });
-    showToast(`🚪 ¡${meta.name} entró por la puerta principal!`);
-    return;
-  }
-
-  if (action === "submit-summon") {
-    const sel = document.getElementById("summon-agent-select") as HTMLSelectElement | null;
-    const taskInput = document.getElementById("summon-task-input") as HTMLInputElement | null;
-    const newChatChk = document.getElementById("summon-new-chat") as HTMLInputElement | null;
-
-    const agentType = sel?.value || state.summonAgentType;
-    const taskText = taskInput?.value.trim() || `Ejecutar análisis especializado con ${agentType}`;
-    const openInNewChat = Boolean(newChatChk?.checked);
-    state.summonAgentType = agentType;
-    state.summonNewChat = openInNewChat;
-
-    // Immediately walk the summoned agent / clone in through the main entrance door visually!
-    const zone: ZoneId =
-      agentType.includes("odoo") || agentType === "browser"
-        ? "odoo"
-        : agentType.includes("analista") || agentType.includes("sandbox") || agentType.includes("revisor")
-          ? "cisco"
-          : agentType.includes("generador")
-            ? "creativo"
-            : "principal";
-
-    sim.spawnVisualReinforcement({
-      name: agentType,
-      role: openInNewChat ? "Refuerzo en Nuevo Chat" : "Subagente Convocado",
-      zone,
-      taskText,
-    });
-
-    const promptText = `Invoca al subagente \`${agentType}\` usando \`invoke_subagent\` para realizar esta tarea: ${taskText}`;
-
-    if (state.connectedToHost) {
-      void (async () => {
-        try {
-          const msgParams: Parameters<App["sendMessage"]>[0] = {
-            role: "user",
-            content: [{ type: "text", text: promptText }],
-            ...(openInNewChat
-              ? { _meta: { "com.google.antigravity/message": { target: "new" } } }
-              : {}),
-          };
-          const res = await app.sendMessage(msgParams);
-          if (res?.isError) {
-            showToast("El panel global no tiene un chat activo; abre AI Office en el panel lateral de un chat");
-          } else {
-            state.summonOpen = false;
-            renderChrome(true);
-            showToast(
-              openInNewChat
-                ? `🚀 ¡${agentType} convocado en una nueva conversación en paralelo!`
-                : `🚀 ¡${agentType} convocado en tu chat actual!`,
-            );
-          }
-        } catch {
-          showToast("Abre AI Office en el panel lateral de un chat para enviar órdenes directas");
-        }
-      })();
-    } else {
-      state.summonOpen = false;
-      renderChrome(true);
-      showToast(`🚪 ¡${agentType} entró por la puerta a ejecutar: ${taskText.slice(0, 32)}!`);
-    }
-  }
 });
 
 root.addEventListener("input", (event) => {
@@ -2601,9 +2168,6 @@ root.addEventListener("change", (event) => {
     sim.setOfficePet(pet);
     void updatePreferences({ officePet: pet });
     showToast(pet === "dog" ? "🐶 ¡Perrito adoptado en la oficina!" : pet === "cat" ? "🐱 ¡Gatito adoptado en la oficina!" : "Mascota retirada");
-  } else if (target.id === "auto-cron-preset") {
-    const cronInput = document.getElementById("auto-cron-input") as HTMLInputElement | null;
-    if (cronInput) cronInput.value = target.value;
   } else if (target.id === "office-skin-select") {
     const skin = target.value as OfficeSkinId;
     sim.setSkin(skin);
@@ -2627,10 +2191,6 @@ root.addEventListener("change", (event) => {
     const seasonalMode = target.value as OfficePreferences["seasonalMode"];
     void updatePreferences({ seasonalMode });
     showToast("🎉 Decoración de temporada actualizada");
-  } else if (target.id === "summon-agent-select") {
-    state.summonAgentType = target.value;
-  } else if (target.id === "summon-new-chat" && "checked" in target) {
-    state.summonNewChat = target.checked;
   }
 });
 
