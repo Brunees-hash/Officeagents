@@ -3413,6 +3413,115 @@ test("v1.5.0 current-turn routing: reused Odoo chat doing GitHub/plugin code wor
   }
 });
 
+test("v1.5.0 expanded climates: WMO realistic weather mapping and Fin del Mundo weatherOverride via MCP", async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ai-office-climates-"));
+  const bundledEnvPath = path.join(tempRoot, "env-service.mjs");
+  await esbuild.build({
+    entryPoints: [path.join(rootDir, "src", "server", "environment-service.ts")],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    outfile: bundledEnvPath,
+  });
+
+  const envMod = await import(pathToFileURL(bundledEnvPath).href);
+  const { mapWmoWeatherCode } = envMod;
+
+  // Realistic WMO + wind/temp mappings
+  assert.equal(mapWmoWeatherCode(0, { temperatureC: 27, windSpeedKmh: 8, isDay: true }), "clear");
+  assert.equal(mapWmoWeatherCode(0, { temperatureC: 39, windSpeedKmh: 6, isDay: true }), "heatwave");
+  assert.equal(
+    mapWmoWeatherCode(1, { temperatureC: 24, windSpeedKmh: 8, isDay: true, prevCondition: "rain" }),
+    "rainbow",
+  );
+  assert.equal(mapWmoWeatherCode(2, { temperatureC: 26, windSpeedKmh: 10, isDay: true }), "partly_cloudy");
+  assert.equal(mapWmoWeatherCode(3, { temperatureC: 22, windSpeedKmh: 12, isDay: true }), "cloudy");
+  assert.equal(mapWmoWeatherCode(2, { temperatureC: 18, windSpeedKmh: 34, isDay: true }), "windy");
+  assert.equal(mapWmoWeatherCode(53, { temperatureC: 20, windSpeedKmh: 10, isDay: true }), "drizzle");
+  assert.equal(mapWmoWeatherCode(63, { temperatureC: 19, windSpeedKmh: 14, isDay: true }), "rain");
+  assert.equal(mapWmoWeatherCode(95, { temperatureC: 18, windSpeedKmh: 22, isDay: true }), "storm");
+  assert.equal(mapWmoWeatherCode(99, { temperatureC: 12, windSpeedKmh: 28, isDay: true }), "hail");
+  assert.equal(mapWmoWeatherCode(45, { temperatureC: 15, windSpeedKmh: 6, isDay: true }), "fog");
+  assert.equal(mapWmoWeatherCode(73, { temperatureC: 2, windSpeedKmh: 10, isDay: true }), "snow");
+  assert.equal(mapWmoWeatherCode(75, { temperatureC: -3, windSpeedKmh: 36, isDay: true }), "ice_age");
+  assert.equal(mapWmoWeatherCode(95, { temperatureC: 17, windSpeedKmh: 60, isDay: true }), "tornado");
+
+  // Verify MCP app_set_preferences weatherOverride end-to-end
+  const brainDir = path.join(tempRoot, "brain");
+  const dataDir = path.join(tempRoot, "data");
+  fs.mkdirSync(brainDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const proc = spawn("node", [path.join(rootDir, "dist", "server.mjs"), "--data-dir", dataDir], {
+    env: isolatedTestEnv(tempRoot, { BRAIN_DIR: brainDir }),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const pending = new Map();
+  let buf = "";
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    buf += chunk;
+    const lines = buf.split("\n");
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    }
+  });
+  let nextId = 1;
+  const rpc = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      pending.set(id, (res) => {
+        clearTimeout(t);
+        resolve(res);
+      });
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+
+  try {
+    await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "climates-test", version: "1.5.0" },
+    });
+
+    for (const [override, expectedTemp] of [
+      ["apocalypse", 45],
+      ["eclipse", 20],
+      ["meteor_shower", 18],
+      ["ice_age", -8],
+    ]) {
+      const res = await rpc("tools/call", {
+        name: "app_set_preferences",
+        arguments: { weatherOverride: override },
+      });
+      const snap = res.result.structuredContent;
+      assert.equal(snap.weather.condition, override);
+      assert.equal(snap.weather.source, "override");
+      assert.equal(snap.weather.temperatureC, expectedTemp);
+      assert.equal(snap.preferences.weatherOverride, override);
+    }
+
+    const autoRes = await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: { weatherOverride: "auto" },
+    });
+    const autoSnap = autoRes.result.structuredContent;
+    assert.equal(autoSnap.preferences.weatherOverride, "auto");
+    assert.notEqual(autoSnap.weather.source, "override");
+  } finally {
+    proc.kill();
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

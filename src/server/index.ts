@@ -30,6 +30,28 @@ const SEASONAL_MODE_VALUES = [
   "ano_nuevo",
 ] as const;
 
+const WEATHER_OVERRIDE_VALUES = [
+  "auto",
+  "clear",
+  "partly_cloudy",
+  "cloudy",
+  "windy",
+  "drizzle",
+  "rain",
+  "storm",
+  "hail",
+  "fog",
+  "snow",
+  "rainbow",
+  "heatwave",
+  "apocalypse",
+  "tornado",
+  "meteor_shower",
+  "ice_age",
+  "eclipse",
+  "snow_fog",
+] as const;
+
 const DEFAULT_PREFERENCES: OfficePreferences = {
   viewMode: "expanded",
   dataMode: "live",
@@ -43,6 +65,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   officeSkin: "scranton",
   weatherLocationMode: "auto",
   weatherCustomCity: null,
+  weatherOverride: "auto",
   seasonalMode: "auto",
   autoFollowCamera: false,
   ecoMode: true,
@@ -313,6 +336,7 @@ async function main(): Promise<void> {
         officeSkin: z.enum(["scranton", "cyber_noc", "warm_wood", "gameboy"]).optional(),
         weatherLocationMode: z.enum(["auto", "bo", "custom"]).optional(),
         weatherCustomCity: z.string().nullable().optional(),
+        weatherOverride: z.enum(WEATHER_OVERRIDE_VALUES).optional(),
         seasonalMode: z.enum(SEASONAL_MODE_VALUES).optional(),
         autoFollowCamera: z.boolean().optional(),
         ecoMode: z.boolean().optional(),
@@ -343,6 +367,7 @@ async function main(): Promise<void> {
         ...(args.weatherCustomCity !== undefined
           ? { weatherCustomCity: args.weatherCustomCity?.trim() || null }
           : {}),
+        ...(args.weatherOverride !== undefined ? { weatherOverride: args.weatherOverride } : {}),
         ...(args.seasonalMode !== undefined ? { seasonalMode: args.seasonalMode } : {}),
         ...(args.autoFollowCamera !== undefined ? { autoFollowCamera: args.autoFollowCamera } : {}),
         ...(args.ecoMode !== undefined ? { ecoMode: args.ecoMode } : {}),

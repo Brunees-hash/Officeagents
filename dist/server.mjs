@@ -32497,17 +32497,48 @@ function resolveCalendarEvent(month, day) {
   }
   return { eventId: "none", phase: "none" };
 }
-function mapWmoWeatherCode(code) {
-  if (code === 0 || code === 1) return "clear";
-  if (code === 2 || code === 3) return "cloudy";
-  if (code === 45 || code === 48 || code >= 71 && code <= 77 || code === 85 || code === 86) {
-    return "snow_fog";
+var OVERRIDE_DEFAULT_TEMPS = {
+  clear: 28,
+  partly_cloudy: 26,
+  cloudy: 23,
+  windy: 17,
+  drizzle: 21,
+  rain: 19,
+  storm: 17,
+  hail: 14,
+  fog: 15,
+  snow: 1,
+  rainbow: 24,
+  heatwave: 40,
+  apocalypse: 45,
+  tornado: 16,
+  meteor_shower: 18,
+  ice_age: -8,
+  eclipse: 20,
+  snow_fog: 12
+};
+function mapWmoWeatherCode(code, opts) {
+  const temp = opts?.temperatureC;
+  const wind = opts?.windSpeedKmh ?? 0;
+  const isDay = opts?.isDay ?? true;
+  if (wind >= 52) return "tornado";
+  if (code === 96 || code === 99) return "hail";
+  if (code === 95) return "storm";
+  if (code >= 71 && code <= 77 || code === 85 || code === 86) {
+    if (typeof temp === "number" && temp <= 0 || wind >= 30) return "ice_age";
+    return "snow";
   }
-  if (code >= 51 && code <= 67 || code >= 80 && code <= 82) {
-    return "rain";
-  }
-  if (code >= 95 && code <= 99) {
-    return "storm";
+  if (code >= 61 && code <= 67 || code >= 80 && code <= 82) return "rain";
+  if (code >= 51 && code <= 57) return "drizzle";
+  if (code === 45 || code === 48) return "fog";
+  if (wind >= 28) return "windy";
+  if (code === 3) return "cloudy";
+  if (code === 2) return "partly_cloudy";
+  if (code === 0 || code === 1) {
+    if (typeof temp === "number" && temp >= 37 && isDay) return "heatwave";
+    const wasWet = opts?.prevCondition === "rain" || opts?.prevCondition === "storm" || opts?.prevCondition === "drizzle" || opts?.prevCondition === "hail";
+    if (wasWet && isDay) return "rainbow";
+    return "clear";
   }
   return "cloudy";
 }
@@ -32798,7 +32829,17 @@ var EnvironmentService = class {
         }
       );
     }
-    return cachedEntry ? { ...cachedEntry.state } : fallback;
+    const baseWeather = cachedEntry ? { ...cachedEntry.state } : fallback;
+    const override = preferences?.weatherOverride;
+    if (override && override !== "auto") {
+      return {
+        ...baseWeather,
+        condition: override,
+        temperatureC: OVERRIDE_DEFAULT_TEMPS[override] ?? baseWeather.temperatureC,
+        source: "override"
+      };
+    }
+    return baseWeather;
   }
   async refreshWeatherAsync(mode, customCity, requestKey, dayPeriod) {
     try {
@@ -32870,7 +32911,7 @@ var EnvironmentService = class {
           }
         }
       }
-      const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,is_day`;
+      const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,wind_speed_10m,is_day`;
       const weatherRes = await fetch(forecastUrl, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
       if (!weatherRes.ok) {
         if (cacheDirty) this.saveWeatherCache();
@@ -32884,10 +32925,18 @@ var EnvironmentService = class {
       }
       const temperatureC = typeof current.temperature_2m === "number" && Number.isFinite(current.temperature_2m) ? Math.round(current.temperature_2m) : 28;
       const weatherCode = typeof current.weather_code === "number" && Number.isFinite(current.weather_code) ? current.weather_code : 0;
+      const windSpeedKmh = typeof current.wind_speed_10m === "number" && Number.isFinite(current.wind_speed_10m) ? Math.round(current.wind_speed_10m) : 0;
       const isDay = typeof current.is_day === "number" ? current.is_day === 1 : dayPeriod !== "night";
+      const prevCondition = this.weatherCache.weatherByKey?.[requestKey]?.state?.condition ?? null;
       const nextState = {
-        condition: mapWmoWeatherCode(weatherCode),
+        condition: mapWmoWeatherCode(weatherCode, {
+          temperatureC,
+          windSpeedKmh,
+          isDay,
+          prevCondition
+        }),
         temperatureC,
+        windSpeedKmh,
         cityLabel,
         isDay,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -33049,6 +33098,27 @@ var SEASONAL_MODE_VALUES = [
   "navidad",
   "ano_nuevo"
 ];
+var WEATHER_OVERRIDE_VALUES = [
+  "auto",
+  "clear",
+  "partly_cloudy",
+  "cloudy",
+  "windy",
+  "drizzle",
+  "rain",
+  "storm",
+  "hail",
+  "fog",
+  "snow",
+  "rainbow",
+  "heatwave",
+  "apocalypse",
+  "tornado",
+  "meteor_shower",
+  "ice_age",
+  "eclipse",
+  "snow_fog"
+];
 var DEFAULT_PREFERENCES = {
   viewMode: "expanded",
   dataMode: "live",
@@ -33062,6 +33132,7 @@ var DEFAULT_PREFERENCES = {
   officeSkin: "scranton",
   weatherLocationMode: "auto",
   weatherCustomCity: null,
+  weatherOverride: "auto",
   seasonalMode: "auto",
   autoFollowCamera: false,
   ecoMode: true,
@@ -33303,6 +33374,7 @@ async function main() {
         officeSkin: external_exports.enum(["scranton", "cyber_noc", "warm_wood", "gameboy"]).optional(),
         weatherLocationMode: external_exports.enum(["auto", "bo", "custom"]).optional(),
         weatherCustomCity: external_exports.string().nullable().optional(),
+        weatherOverride: external_exports.enum(WEATHER_OVERRIDE_VALUES).optional(),
         seasonalMode: external_exports.enum(SEASONAL_MODE_VALUES).optional(),
         autoFollowCamera: external_exports.boolean().optional(),
         ecoMode: external_exports.boolean().optional(),
@@ -33331,6 +33403,7 @@ async function main() {
         ...args.officeSkin !== void 0 ? { officeSkin: args.officeSkin } : {},
         ...args.weatherLocationMode !== void 0 ? { weatherLocationMode: args.weatherLocationMode } : {},
         ...args.weatherCustomCity !== void 0 ? { weatherCustomCity: args.weatherCustomCity?.trim() || null } : {},
+        ...args.weatherOverride !== void 0 ? { weatherOverride: args.weatherOverride } : {},
         ...args.seasonalMode !== void 0 ? { seasonalMode: args.seasonalMode } : {},
         ...args.autoFollowCamera !== void 0 ? { autoFollowCamera: args.autoFollowCamera } : {},
         ...args.ecoMode !== void 0 ? { ecoMode: args.ecoMode } : {},

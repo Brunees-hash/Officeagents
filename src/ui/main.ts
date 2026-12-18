@@ -15,6 +15,7 @@ import type {
   OfficeSnapshot,
   OfficeWeatherState,
   SeasonalEventId,
+  WeatherCondition,
   ZoneId,
 } from "../server/types.js";
 import {
@@ -71,6 +72,7 @@ const localFallbackPrefs: OfficePreferences = {
   officeSkin: "scranton",
   weatherLocationMode: "auto",
   weatherCustomCity: null,
+  weatherOverride: "auto",
   seasonalMode: "auto",
   autoFollowCamera: false,
   ecoMode: true,
@@ -408,13 +410,38 @@ function applyOfflineStatsFallback(snapshot: OfficeSnapshot): void {
         snapshot.preferences.weatherLocationMode === "custom" && snapshot.preferences.weatherCustomCity
           ? snapshot.preferences.weatherCustomCity
           : "Santa Cruz, BO";
+      const override = snapshot.preferences.weatherOverride;
+      const hasOverride = Boolean(override && override !== "auto");
+      const condition: WeatherCondition = hasOverride ? (override as WeatherCondition) : "clear";
+      const OFFLINE_WEATHER_TEMPS: Record<WeatherCondition, number> = {
+        clear: 28,
+        partly_cloudy: 26,
+        cloudy: 23,
+        windy: 17,
+        drizzle: 21,
+        rain: 19,
+        storm: 17,
+        hail: 14,
+        fog: 15,
+        snow: 1,
+        snow_fog: 12,
+        rainbow: 24,
+        heatwave: 40,
+        apocalypse: 45,
+        tornado: 16,
+        meteor_shower: 18,
+        ice_age: -8,
+        eclipse: 20,
+      };
       snapshot.weather = {
-        condition: "clear",
-        temperatureC: 28,
+        condition,
+        temperatureC: OFFLINE_WEATHER_TEMPS[condition] ?? 28,
+        windSpeedKmh:
+          condition === "tornado" ? 95 : condition === "windy" ? 38 : condition === "ice_age" ? 45 : 8,
         cityLabel: customCity,
         isDay: dayPeriod !== "night",
         updatedAt: snapshot.generatedAt,
-        source: "fallback-bo",
+        source: hasOverride ? "override" : "fallback-bo",
       };
     }
 
@@ -1198,16 +1225,83 @@ function getWeatherEmoji(weather?: OfficeWeatherState): string {
   switch (weather.condition) {
     case "clear":
       return weather.isDay ? "☀️" : "🌙";
+    case "partly_cloudy":
+      return weather.isDay ? "🌤️" : "☁️";
     case "cloudy":
-      return weather.isDay ? "⛅" : "☁️";
+      return "☁️";
+    case "windy":
+      return "💨";
+    case "drizzle":
+      return "🌦️";
     case "rain":
       return "🌧️";
     case "storm":
       return "⛈️";
+    case "hail":
+      return "🧊";
+    case "fog":
     case "snow_fog":
       return "🌫️";
+    case "snow":
+      return "❄️";
+    case "rainbow":
+      return "🌈";
+    case "heatwave":
+      return "🥵";
+    case "apocalypse":
+      return "🌋";
+    case "tornado":
+      return "🌪️";
+    case "meteor_shower":
+      return "☄️";
+    case "ice_age":
+      return "🥶";
+    case "eclipse":
+      return "🛸";
     default:
       return "☀️";
+  }
+}
+
+function getWeatherLabel(condition?: WeatherCondition): string {
+  switch (condition) {
+    case "clear":
+      return "Despejado";
+    case "partly_cloudy":
+      return "Parc. nublado";
+    case "cloudy":
+      return "Nublado";
+    case "windy":
+      return "Surazo / Viento";
+    case "drizzle":
+      return "Llovizna";
+    case "rain":
+      return "Lluvia";
+    case "storm":
+      return "Tormenta";
+    case "hail":
+      return "Granizo";
+    case "fog":
+    case "snow_fog":
+      return "Neblina";
+    case "snow":
+      return "Nieve";
+    case "rainbow":
+      return "Arcoíris";
+    case "heatwave":
+      return "Solazo 40°C";
+    case "apocalypse":
+      return "Apocalipsis";
+    case "tornado":
+      return "Tornado";
+    case "meteor_shower":
+      return "Meteoritos";
+    case "ice_age":
+      return "Era Glacial";
+    case "eclipse":
+      return "Eclipse + OVNI";
+    default:
+      return "Despejado";
   }
 }
 
@@ -1241,6 +1335,7 @@ function renderEnvBadgeHtml(snapshot: OfficeSnapshot): string {
   const temp = weather ? Math.round(weather.temperatureC) : 28;
   const city = weather?.cityLabel ?? "Santa Cruz, BO";
   const boTime = seasonal?.boliviaTimeHHMM ?? getBoliviaHHMMFallback();
+  const condLabel = weather && weather.condition !== "clear" ? ` · ${getWeatherLabel(weather.condition)}` : "";
 
   let seasonTag = "";
   if (seasonal && seasonal.phase === "decorating" && seasonal.eventId !== "none") {
@@ -1253,12 +1348,20 @@ function renderEnvBadgeHtml(snapshot: OfficeSnapshot): string {
     ? `<span class="env-season-tag lunch">🍽️ Almuerzo BO</span>`
     : "";
 
+  const windNote =
+    weather?.windSpeedKmh && weather.windSpeedKmh >= 18
+      ? ` · Viento ${Math.round(weather.windSpeedKmh)} km/h`
+      : "";
   const sourceHint =
-    weather?.source === "open-meteo" ? "Clima en vivo (Open-Meteo)" : "Clima fallback Santa Cruz, BO";
+    weather?.source === "override"
+      ? `Clima manual (${getWeatherLabel(weather.condition)})`
+      : weather?.source === "open-meteo"
+        ? `Clima en vivo Open-Meteo (${getWeatherLabel(weather.condition)})${windNote}`
+        : `Clima fallback Santa Cruz, BO (${getWeatherLabel(weather?.condition)})`;
 
   return `
     <div class="env-badge" title="${escapeHtml(sourceHint)} · Hora Bolivia (UTC-4)">
-      <span>${icon} ${temp}°C · ${escapeHtml(city)} · <strong>${escapeHtml(boTime)} BO</strong></span>
+      <span>${icon} ${temp}°C${escapeHtml(condLabel)} · ${escapeHtml(city)} · <strong>${escapeHtml(boTime)} BO</strong></span>
       ${seasonTag}
       ${lunchTag}
     </div>
@@ -1507,6 +1610,7 @@ function renderChrome(forceTopRender = true): void {
   const totalDundies = dundies.length > 0 ? dundies.length : 6;
   const unlockedCount = dundies.filter((d) => d.unlocked).length;
   const weatherMode = preferences.weatherLocationMode ?? "auto";
+  const weatherOverride = preferences.weatherOverride ?? "auto";
   const seasonalMode = preferences.seasonalMode ?? "auto";
 
   const activeEl = document.activeElement as HTMLElement | null;
@@ -1641,6 +1745,32 @@ function renderChrome(forceTopRender = true): void {
                      style="${weatherMode === "custom" ? "" : "display:none;"}">
                      Guardar
                    </button>
+                 </div>
+                 <div class="settings-row">
+                   <select id="weather-override-select" class="settings-select" aria-label="Forzar clima o modo Fin del Mundo">
+                     <option value="auto" ${weatherOverride === "auto" ? "selected" : ""}>Automático (clima real en vivo)</option>
+                     <optgroup label="Climas Reales">
+                       <option value="clear" ${weatherOverride === "clear" ? "selected" : ""}>☀️ Despejado</option>
+                       <option value="partly_cloudy" ${weatherOverride === "partly_cloudy" ? "selected" : ""}>🌤️ Parcialmente nublado</option>
+                       <option value="cloudy" ${weatherOverride === "cloudy" ? "selected" : ""}>☁️ Nublado</option>
+                       <option value="windy" ${weatherOverride === "windy" ? "selected" : ""}>💨 Viento fuerte / Surazo</option>
+                       <option value="drizzle" ${weatherOverride === "drizzle" ? "selected" : ""}>🌦️ Llovizna suave</option>
+                       <option value="rain" ${weatherOverride === "rain" ? "selected" : ""}>🌧️ Lluvia</option>
+                       <option value="storm" ${weatherOverride === "storm" ? "selected" : ""}>⛈️ Tormenta eléctrica</option>
+                       <option value="hail" ${weatherOverride === "hail" ? "selected" : ""}>🧊 Granizo</option>
+                       <option value="fog" ${weatherOverride === "fog" ? "selected" : ""}>🌫️ Neblina densa</option>
+                       <option value="snow" ${weatherOverride === "snow" ? "selected" : ""}>❄️ Nieve</option>
+                       <option value="rainbow" ${weatherOverride === "rainbow" ? "selected" : ""}>🌈 Arcoíris post-lluvia</option>
+                     </optgroup>
+                     <optgroup label="Fin del Mundo">
+                       <option value="heatwave" ${weatherOverride === "heatwave" ? "selected" : ""}>☀️🔥 Ola de calor / Solazo 40°C</option>
+                       <option value="apocalypse" ${weatherOverride === "apocalypse" ? "selected" : ""}>🌋 Apocalipsis (Cielo Rojo)</option>
+                       <option value="tornado" ${weatherOverride === "tornado" ? "selected" : ""}>🌪️ Tornado / Huracán</option>
+                       <option value="meteor_shower" ${weatherOverride === "meteor_shower" ? "selected" : ""}>☄️ Lluvia de Meteoritos</option>
+                       <option value="ice_age" ${weatherOverride === "ice_age" ? "selected" : ""}>🥶❄️ Era Glacial / Ventisca</option>
+                       <option value="eclipse" ${weatherOverride === "eclipse" ? "selected" : ""}>🛸 Eclipse Total + OVNI</option>
+                     </optgroup>
+                   </select>
                  </div>
                </div>
 
@@ -2187,6 +2317,14 @@ root.addEventListener("change", (event) => {
     } else {
       showToast(mode === "bo" ? "🌤️ Clima fijado en Santa Cruz, BO" : "🌤️ Clima en modo Auto IP");
     }
+  } else if (target.id === "weather-override-select") {
+    const weatherOverride = target.value as NonNullable<OfficePreferences["weatherOverride"]>;
+    void updatePreferences({ weatherOverride });
+    showToast(
+      weatherOverride === "auto"
+        ? "🌤️ Clima en vivo automático reactivado"
+        : `⚡ Clima cambiado a ${getWeatherLabel(weatherOverride)}`,
+    );
   } else if (target.id === "seasonal-mode") {
     const seasonalMode = target.value as OfficePreferences["seasonalMode"];
     void updatePreferences({ seasonalMode });

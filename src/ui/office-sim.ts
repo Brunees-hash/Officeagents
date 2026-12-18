@@ -29,6 +29,7 @@ import {
   OFFICE_POIS,
   PARKING_W,
   renderParkingLot,
+  renderParkingLotWeatherOverlay,
   TILE_SIZE,
   WORLD_H,
   WORLD_W,
@@ -895,7 +896,53 @@ export class PixelOfficeSimulation {
     }
   }
 
+  private isWetWeather(): boolean {
+    return (
+      this.weatherCondition === "drizzle" ||
+      this.weatherCondition === "rain" ||
+      this.weatherCondition === "storm" ||
+      this.weatherCondition === "hail" ||
+      this.weatherCondition === "tornado"
+    );
+  }
+
+  private triggerWeatherReactions(nextWeather: WeatherCondition): void {
+    const weatherLines: Partial<Record<WeatherCondition, string[]>> = {
+      apocalypse: ["🔥 Todo está bien ☕", "🌋 ¡Apocalipsis... y falta el reporte!"],
+      tornado: ["🌪️ ¡Cierren las persianas!", "🌪️ ¡Agárrense del escritorio!"],
+      meteor_shower: ["☄️ ¡Meteoritos! ¡Pidan un deseo!", "☄️ ¡Miren por la ventana!"],
+      heatwave: ["🥵 ¡40°C! ¡Suban el aire!", "☀️🔥 ¡Calor infernal afuera!"],
+      ice_age: ["🥶 ¡Surazo glacial! Traigan chompas", "❄️ ¡Se congeló el estacionamiento!"],
+      eclipse: ["🛸 ¿Vieron ese OVNI afuera?!", "🌑 ¡Eclipse total en plena jornada!"],
+      rainbow: ["🌈 ¡Salió el arcoíris afuera!"],
+      hail: ["🧊 ¡Granizo! ¡Cuiden los autos!"],
+      snow: ["❄️ ¡Está nevando afuera!"],
+      windy: ["💨 ¡Llegó el surazo fuerte!"],
+    };
+    const lines = weatherLines[nextWeather];
+    if (!lines || lines.length === 0 || this.actors.size === 0) return;
+
+    const candidates = Array.from(this.actors.values()).filter(
+      (a) =>
+        !a.exiting &&
+        !a.onLunchOutside &&
+        a.agent.zone !== "automatizaciones" &&
+        a.agent.status === "idle" &&
+        !a.overrideStatus,
+    );
+    const pool = candidates.length > 0
+      ? candidates
+      : Array.from(this.actors.values()).filter(
+          (a) => !a.exiting && !a.onLunchOutside && a.agent.zone !== "automatizaciones",
+        );
+    for (let i = 0; i < Math.min(lines.length, pool.length, 2); i++) {
+      this.setReaction(pool[i], lines[i], 4.8);
+    }
+  }
+
   public syncSnapshot(snapshot: OfficeSnapshot): void {
+    const prevWeather = this.weatherCondition;
+    const hadActors = this.actors.size > 0;
     this.weatherCondition = snapshot.weather?.condition ?? "clear";
     this.weatherTempC = snapshot.weather?.temperatureC ?? 24;
     this.dayPeriod = snapshot.seasonal?.dayPeriod ?? "morning";
@@ -967,7 +1014,10 @@ export class PixelOfficeSimulation {
       });
     }
 
-    const isRainyOutside = this.weatherCondition === "rain" || this.weatherCondition === "storm";
+    const isRainyOutside = this.isWetWeather();
+    if (hadActors && prevWeather !== this.weatherCondition) {
+      this.triggerWeatherReactions(this.weatherCondition);
+    }
     const newlyWorkingSubagents: SimActor[] = [];
     let cameraFocusCandidate: { x: number; y: number; reason: string; priority: number } | null = null;
     const queueCameraFocus = (x: number, y: number, reason: string, priority: number) => {
@@ -1502,7 +1552,7 @@ export class PixelOfficeSimulation {
       if (actor.exiting) continue;
       if (actor.onLunchOutside) {
         const doorPos = tileCenterPx(OFFICE_POIS.mainEntranceDoor.tx, OFFICE_POIS.mainEntranceDoor.ty);
-        const isRainy = this.weatherCondition === "rain" || this.weatherCondition === "storm";
+        const isRainy = this.isWetWeather();
         actor.onLunchOutside = false;
         actor.walkingToLunchDoor = false;
         actor.x = doorPos.x;
@@ -1903,7 +1953,7 @@ export class PixelOfficeSimulation {
     };
 
     const seat = this.allocateUnoccupiedSeat(syntheticAgent, cloneNum, null, occupiedSeats);
-    const isRainyOutside = this.weatherCondition === "rain" || this.weatherCondition === "storm";
+    const isRainyOutside = this.isWetWeather();
     const actor: SimActor = {
       id: tempKey,
       deskId: tempKey,
@@ -3737,6 +3787,14 @@ export class PixelOfficeSimulation {
     }
 
     ctx.restore();
+
+    if (this.parkingUnlocked) {
+      renderParkingLotWeatherOverlay(ctx, {
+        dayPeriod: this.dayPeriod,
+        weather: this.weatherCondition,
+        animTime: this.elapsedSec,
+      });
+    }
   }
 
   private drawPropSpeechBubble(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {

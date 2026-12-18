@@ -1081,7 +1081,10 @@ export function drawWindowWeatherAndLighting(
 
   const stormCycle = animTime % 5.5;
   const lightningFlash =
-    weather === "storm" && (stormCycle < 0.12 || (stormCycle > 0.22 && stormCycle < 0.3));
+    (weather === "storm" || weather === "hail" || weather === "apocalypse" || weather === "tornado") &&
+    (stormCycle < 0.12 || (stormCycle > 0.22 && stormCycle < 0.3));
+  const effectiveDarkIndoor =
+    dayPeriod === "night" || weather === "eclipse" || weather === "meteor_shower";
 
   // 1. Live outdoor sky & animated weather inside back wall window
   ctx.save();
@@ -1090,12 +1093,64 @@ export function drawWindowWeatherAndLighting(
   ctx.clip();
 
   if (lightningFlash) {
-    pxRect(ctx, wx, wy, ww, wh, "#e0f2fe");
+    pxRect(ctx, wx, wy, ww, wh, weather === "apocalypse" ? "#fca5a5" : "#e0f2fe");
+  } else if (weather === "apocalypse") {
+    pxRect(ctx, wx, wy, ww, 9, "#450a0a");
+    pxRect(ctx, wx, wy + 9, ww, 6, "#991b1b");
+    pxRect(ctx, wx, wy + 15, ww, 5, "#dc2626");
+  } else if (weather === "tornado") {
+    pxRect(ctx, wx, wy, ww, 10, "#134e4a");
+    pxRect(ctx, wx, wy + 10, ww, 10, "#1e293b");
+    // Tiny funnel silhouette in window
+    const fx = wx + 18 + Math.round(Math.sin(animTime * 4) * 5);
+    pxRect(ctx, fx - 4, wy + 3, 9, 4, "#334155");
+    pxRect(ctx, fx - 2, wy + 7, 5, 5, "#475569");
+    pxRect(ctx, fx - 1, wy + 12, 3, 7, "#64748b");
+  } else if (weather === "meteor_shower") {
+    pxRect(ctx, wx, wy, ww, 10, "#09051a");
+    pxRect(ctx, wx, wy + 10, ww, 10, "#2e1065");
+    for (let i = 0; i < 3; i++) {
+      const prog = (animTime * 1.4 + i * 0.37) % 1;
+      const mx = wx + Math.round(ww - prog * (ww + 10));
+      const my = wy + Math.round(prog * wh);
+      pxRect(ctx, mx, my, 2, 2, "#fef08a");
+      pxRect(ctx, mx + 2, my - 2, 2, 1, "#f97316");
+      pxRect(ctx, mx + 4, my - 3, 2, 1, "#ef4444");
+    }
+  } else if (weather === "eclipse") {
+    pxRect(ctx, wx, wy, ww, 10, "#090d1f");
+    pxRect(ctx, wx, wy + 10, ww, 10, "#1e1b4b");
+    // Solar eclipse ring
+    pxRect(ctx, wx + 16, wy + 5, 8, 8, "#fef08a");
+    pxRect(ctx, wx + 17, wy + 6, 6, 6, "#090d1f");
+    pxRect(ctx, wx + 22, wy + 6, 2, 2, "#ffffff");
+  } else if (weather === "heatwave") {
+    pxRect(ctx, wx, wy, ww, 8, "#f97316");
+    pxRect(ctx, wx, wy + 8, ww, 7, "#fb923c");
+    pxRect(ctx, wx, wy + 15, ww, 5, "#fde047");
+    pxRect(ctx, wx + 13, wy + 2, 14, 14, "#fef08a");
+    pxRect(ctx, wx + 15, wy + 4, 10, 10, "#facc15");
+  } else if (weather === "ice_age") {
+    pxRect(ctx, wx, wy, ww, 10, dayPeriod === "night" ? "#1e3a5f" : "#93c5fd");
+    pxRect(ctx, wx, wy + 10, ww, 10, dayPeriod === "night" ? "#334155" : "#cffafe");
+  } else if (weather === "rainbow") {
+    pxRect(ctx, wx, wy, ww, 10, "#38bdf8");
+    pxRect(ctx, wx, wy + 10, ww, 10, "#bae6fd");
+    const rCols = ["#ef4444", "#f97316", "#facc15", "#22c55e", "#3b82f6", "#a855f7"];
+    for (let r = 0; r < rCols.length; r++) {
+      pxRect(ctx, wx + 4 + r, wy + 6 + r, ww - 8 - r * 2, 1, rCols[r]);
+    }
   } else if (dayPeriod === "night") {
-    pxRect(ctx, wx, wy, ww, 11, "#090d1f");
-    pxRect(ctx, wx, wy + 11, ww, 9, weather === "storm" ? "#111827" : "#1e293b");
-    if (weather === "clear" || weather === "cloudy") {
-      // Twinkling stars & crescent moon
+    pxRect(ctx, wx, wy, ww, 11, weather === "cloudy" || weather === "rain" || weather === "storm" || weather === "hail" ? "#0f172a" : "#090d1f");
+    pxRect(
+      ctx,
+      wx,
+      wy + 11,
+      ww,
+      9,
+      weather === "storm" || weather === "hail" ? "#111827" : weather === "fog" || weather === "snow_fog" ? "#334155" : "#1e293b",
+    );
+    if (weather === "clear" || weather === "partly_cloudy" || weather === "windy") {
       const stars = [
         [4, 3],
         [12, 6],
@@ -1106,65 +1161,129 @@ export function drawWindowWeatherAndLighting(
         [24, 9],
       ];
       for (let i = 0; i < stars.length; i++) {
-        const twinkle = Math.floor(animTime * 2 + i) % 3 !== 0;
-        if (twinkle) {
+        if (Math.floor(animTime * 2 + i) % 3 !== 0) {
           pxRect(ctx, wx + stars[i][0], wy + stars[i][1], 1, 1, i % 2 === 0 ? "#fef08a" : "#e2e8f0");
         }
       }
       pxRect(ctx, wx + 31, wy + 4, 4, 4, "#fef08a");
       pxRect(ctx, wx + 33, wy + 4, 2, 2, "#090d1f");
+    } else if (weather === "cloudy") {
+      pxRect(ctx, wx + 31, wy + 4, 4, 4, "rgba(226, 232, 240, 0.35)");
     }
   } else if (dayPeriod === "afternoon") {
-    const overcast = weather === "rain" || weather === "storm";
-    pxRect(ctx, wx, wy, ww, 8, overcast ? "#475569" : "#60a5fa");
-    pxRect(ctx, wx, wy + 8, ww, 7, overcast ? "#64748b" : "#fb923c");
-    pxRect(ctx, wx, wy + 15, ww, 5, overcast ? "#475569" : "#facc15");
-    if (weather === "clear") {
+    if (weather === "clear" || weather === "partly_cloudy" || weather === "windy") {
+      pxRect(ctx, wx, wy, ww, 7, "#60a5fa");
+      pxRect(ctx, wx, wy + 7, ww, 7, "#fb923c");
+      pxRect(ctx, wx, wy + 14, ww, 6, "#facc15");
       pxRect(ctx, wx + 29, wy + 11, 5, 5, "#fde047");
+    } else if (weather === "cloudy" || weather === "drizzle") {
+      pxRect(ctx, wx, wy, ww, 10, "#64748b");
+      pxRect(ctx, wx, wy + 10, ww, 6, "#94a3b8");
+      pxRect(ctx, wx, wy + 16, ww, 4, "#a89f96");
+    } else if (weather === "fog" || weather === "snow_fog" || weather === "snow") {
+      pxRect(ctx, wx, wy, ww, 10, "#94a3b8");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#cbd5e1");
+    } else if (weather === "storm" || weather === "hail") {
+      pxRect(ctx, wx, wy, ww, 10, "#1e293b");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#334155");
+    } else {
+      pxRect(ctx, wx, wy, ww, 10, "#334155");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#475569");
     }
   } else {
-    const overcast = weather === "rain" || weather === "storm" || weather === "snow_fog";
-    pxRect(ctx, wx, wy, ww, 10, overcast ? "#64748b" : "#38bdf8");
-    pxRect(ctx, wx, wy + 10, ww, 10, overcast ? "#94a3b8" : "#bae6fd");
-    if (weather === "clear") {
+    // morning
+    if (weather === "clear" || weather === "partly_cloudy" || weather === "windy") {
+      pxRect(ctx, wx, wy, ww, 10, "#38bdf8");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#bae6fd");
       pxRect(ctx, wx + 5, wy + 3, 5, 5, "#fef08a");
+    } else if (weather === "cloudy" || weather === "drizzle") {
+      pxRect(ctx, wx, wy, ww, 10, "#94a3b8");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#cbd5e1");
+    } else if (weather === "fog" || weather === "snow_fog" || weather === "snow") {
+      pxRect(ctx, wx, wy, ww, 10, "#cbd5e1");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#e2e8f0");
+    } else if (weather === "storm" || weather === "hail") {
+      pxRect(ctx, wx, wy, ww, 10, "#1e293b");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#334155");
+    } else {
+      pxRect(ctx, wx, wy, ww, 10, "#475569");
+      pxRect(ctx, wx, wy + 10, ww, 10, "#64748b");
     }
   }
 
   // Weather overlays inside window
-  if (weather === "cloudy" || weather === "rain" || weather === "storm") {
-    const cloudColor =
-      weather === "storm" ? "#334155" : dayPeriod === "night" ? "#475569" : weather === "rain" ? "#64748b" : "#f8fafc";
-    const c1 = ((animTime * 4) % (ww + 16)) - 12;
-    const c2 = ((animTime * 3 + 22) % (ww + 16)) - 12;
-    pxRect(ctx, wx + c1, wy + 3, 12, 4, cloudColor);
-    pxRect(ctx, wx + c1 + 2, wy + 1, 7, 2, cloudColor);
-    pxRect(ctx, wx + c2, wy + 7, 10, 3, cloudColor);
+  if (
+    weather === "partly_cloudy" ||
+    weather === "cloudy" ||
+    weather === "drizzle" ||
+    weather === "rain" ||
+    weather === "storm" ||
+    weather === "hail" ||
+    weather === "windy"
+  ) {
+    const fast = weather === "windy" ? 10 : weather === "storm" || weather === "hail" ? 5.5 : 3.2;
+    const cloudTop =
+      weather === "storm" || weather === "hail"
+        ? "#334155"
+        : dayPeriod === "night"
+          ? "#334155"
+          : weather === "rain"
+            ? "#64748b"
+            : weather === "partly_cloudy" || weather === "windy"
+              ? "#ffffff"
+              : dayPeriod === "afternoon"
+                ? "#cbd5e1"
+                : "#e2e8f0";
+    const cloudUnder =
+      weather === "storm" || weather === "hail" ? "#1e293b" : dayPeriod === "night" ? "#1e293b" : "#64748b";
+    const c1 = Math.round(((animTime * fast) % (ww + 18)) - 14);
+    const c2 = Math.round(((animTime * (fast * 0.78) + 18) % (ww + 18)) - 14);
+    pxRect(ctx, wx + c1, wy + 2, 14, 4, cloudTop);
+    pxRect(ctx, wx + c1 + 2, wy + 5, 11, 2, cloudUnder);
+    pxRect(ctx, wx + c2, wy + 7, 13, 3, cloudTop);
+    if (weather !== "partly_cloudy" && weather !== "windy") {
+      const c3 = Math.round(((animTime * (fast * 0.6) + 32) % (ww + 18)) - 14);
+      pxRect(ctx, wx + c3, wy + 3, 14, 4, cloudTop);
+    }
   }
 
-  if (weather === "rain" || weather === "storm") {
-    const speed = weather === "storm" ? 42 : 28;
-    const dropColor = lightningFlash ? "#ffffff" : "#bae6fd";
-    for (let i = 0; i < 10; i++) {
-      const rx = ((i * 5 + Math.floor(animTime * 12)) % (ww + 6)) - 3;
+  if (weather === "drizzle" || weather === "rain" || weather === "storm" || weather === "hail" || weather === "tornado") {
+    const speed = weather === "storm" || weather === "tornado" || weather === "hail" ? 44 : weather === "drizzle" ? 16 : 28;
+    const count = weather === "drizzle" ? 6 : 12;
+    const dropColor =
+      weather === "hail" ? "#ffffff" : lightningFlash ? "#ffffff" : "#bae6fd";
+    for (let i = 0; i < count; i++) {
+      const rx = ((i * 4 + Math.floor(animTime * (weather === "tornado" ? 24 : 12))) % (ww + 6)) - 3;
       const ry = (Math.floor(animTime * speed) + i * 7) % (wh + 4);
-      pxRect(ctx, wx + rx, wy + ry, 1, 2, dropColor);
-      pxRect(ctx, wx + rx - 1, wy + ry + 2, 1, 1, dropColor);
+      pxRect(ctx, wx + rx, wy + ry, weather === "hail" ? 2 : 1, weather === "drizzle" ? 1 : 2, dropColor);
     }
-  } else if (weather === "snow_fog") {
-    // Misty bands + gentle snow/fog flecks
+  } else if (weather === "windy") {
+    for (let i = 0; i < 4; i++) {
+      const lx = ((Math.floor(animTime * 42) + i * 13) % (ww + 10)) - 6;
+      pxRect(ctx, wx + lx, wy + 4 + i * 4, 7, 1, "rgba(255,255,255,0.6)");
+    }
+  } else if (weather === "fog" || weather === "snow_fog") {
     const fogShift = Math.round(Math.sin(animTime * 0.9) * 4);
-    pxRect(ctx, wx, wy + 12, ww, 4, "rgba(226, 232, 240, 0.35)");
-    pxRect(ctx, wx + fogShift, wy + 6, ww, 3, "rgba(241, 245, 249, 0.25)");
-    for (let i = 0; i < 8; i++) {
-      const sx = (i * 6 + Math.round(Math.sin(animTime * 1.8 + i) * 3) + ww) % ww;
-      const sy = (Math.floor(animTime * 10) + i * 5) % wh;
+    pxRect(ctx, wx, wy + 12, ww, 6, "rgba(226, 232, 240, 0.52)");
+    pxRect(ctx, wx + fogShift, wy + 5, ww, 5, "rgba(241, 245, 249, 0.38)");
+  } else if (weather === "snow" || weather === "ice_age") {
+    const count = weather === "ice_age" ? 16 : 10;
+    const spX = weather === "ice_age" ? 26 : 0;
+    for (let i = 0; i < count; i++) {
+      const sx = ((i * 5 + Math.floor(animTime * spX) + Math.round(Math.sin(animTime * 1.8 + i) * 3)) % ww + ww) % ww;
+      const sy = (Math.floor(animTime * (weather === "ice_age" ? 18 : 9)) + i * 5) % wh;
       pxRect(ctx, wx + sx, wy + sy, 1, 1, "#ffffff");
+    }
+  } else if (weather === "apocalypse") {
+    for (let i = 0; i < 10; i++) {
+      const ex = (i * 5 + Math.round(Math.sin(animTime * 2 + i) * 3) + ww) % ww;
+      const ey = (Math.floor(animTime * 14) + i * 6) % wh;
+      pxRect(ctx, wx + ex, wy + ey, 1, 1, i % 2 === 0 ? "#fde047" : "#fb923c");
     }
   }
 
   // Semi-open Venetian blind slats over live window so sky & weather peek clearly between slats
-  const slatColor = dayPeriod === "night" ? "rgba(203, 213, 225, 0.65)" : "rgba(246, 243, 234, 0.78)";
+  const slatColor = effectiveDarkIndoor ? "rgba(203, 213, 225, 0.65)" : "rgba(246, 243, 234, 0.78)";
   for (let sy = wy + 1; sy < wy + wh - 1; sy += 3) {
     pxRect(ctx, wx + 1, sy, ww - 2, 1, slatColor);
   }
@@ -1172,10 +1291,20 @@ export function drawWindowWeatherAndLighting(
   pxRect(ctx, wx + ww - 5, wy + 1, 1, wh - 2, "rgba(214, 207, 194, 0.75)");
   ctx.restore();
 
-  // 2. Ambient indoor lighting based on Bolivia day period
-  if (dayPeriod === "afternoon") {
+  // 2. Ambient indoor lighting based on Bolivia day period & weather
+  if (weather === "apocalypse") {
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, lightningFlash ? "rgba(252, 165, 165, 0.22)" : "rgba(185, 28, 28, 0.14)");
+  } else if (weather === "heatwave") {
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(251, 146, 60, 0.12)");
+  } else if (weather === "ice_age") {
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(125, 211, 252, 0.10)");
+  } else if (dayPeriod === "afternoon" && (weather === "clear" || weather === "partly_cloudy")) {
     pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(251, 146, 60, 0.07)");
-  } else if (dayPeriod === "night") {
+  } else if (!effectiveDarkIndoor && (weather === "storm" || weather === "rain" || weather === "hail" || weather === "tornado")) {
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, weather === "storm" || weather === "tornado" ? "rgba(15, 23, 42, 0.14)" : "rgba(30, 41, 59, 0.08)");
+  } else if (!effectiveDarkIndoor && (weather === "cloudy" || weather === "drizzle")) {
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(71, 85, 105, 0.06)");
+  } else if (effectiveDarkIndoor) {
     ctx.save();
     pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(15, 23, 42, 0.24)");
 
@@ -2575,6 +2704,24 @@ function drawPixelCar(
   }
 }
 
+function drawLayeredPixelCloud(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  topCol: string,
+  midCol: string,
+  underCol: string,
+): void {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  pxRect(ctx, rx + 3, ry, Math.max(6, w - 6), Math.max(3, Math.floor(h * 0.45)), topCol);
+  pxRect(ctx, rx + Math.floor(w * 0.22), ry - 3, Math.max(6, Math.floor(w * 0.5)), 4, topCol);
+  pxRect(ctx, rx, ry + Math.floor(h * 0.35), w, Math.max(4, Math.floor(h * 0.5)), midCol);
+  pxRect(ctx, rx + 2, ry + h - 2, Math.max(6, w - 4), 2, underCol);
+}
+
 export function renderParkingLot(
   ctx: CanvasRenderingContext2D,
   opts: {
@@ -2586,57 +2733,458 @@ export function renderParkingLot(
 ): void {
   const isNight = opts.dayPeriod === "night";
   const isDusk = opts.dayPeriod === "afternoon";
-  const asphalt = isNight ? "#1e293b" : isDusk ? "#273449" : "#334155";
-  const asphaltDark = isNight ? "#0f172a" : "#1e293b";
-  const sidewalk = isNight ? "#475569" : "#94a3b8";
-  const curb = isNight ? "#334155" : "#64748b";
+  const w = opts.weather;
+  const isWet = w === "rain" || w === "storm" || w === "hail" || w === "tornado";
+  const isSnowy = w === "snow" || w === "ice_age";
+  const isOvercast =
+    w === "cloudy" ||
+    w === "drizzle" ||
+    w === "rain" ||
+    w === "storm" ||
+    w === "hail" ||
+    w === "fog" ||
+    w === "snow_fog" ||
+    w === "snow" ||
+    w === "tornado";
+  const stormCycle = opts.animTime % 5.5;
+  const lightningFlash =
+    (w === "storm" || w === "hail" || w === "apocalypse" || w === "tornado") &&
+    (stormCycle < 0.12 || (stormCycle > 0.22 && stormCycle < 0.3));
+  const lightsOn =
+    isNight ||
+    w === "storm" ||
+    w === "hail" ||
+    w === "tornado" ||
+    w === "eclipse" ||
+    w === "meteor_shower" ||
+    w === "apocalypse" ||
+    (isDusk && isWet);
+  const panicAlarms = opts.alarmActive || w === "apocalypse" || w === "tornado";
 
-  // 0. Outdoor Sky & Weather Band (y: 0..64) so sun, clouds, and rain are clearly visible!
-  const skyColor = isNight ? "#0f172a" : isDusk ? "#f97316" : opts.weather === "rain" || opts.weather === "storm" ? "#64748b" : "#38bdf8";
-  pxRect(ctx, 0, 0, PARKING_W, 56, skyColor);
-  if (isDusk) {
-    pxRect(ctx, 0, 26, PARKING_W, 30, "#fb923c");
-  }
-  if (isNight) {
-    // Moon & stars
-    pxRect(ctx, 22, 12, 10, 10, "#fef08a");
-    pxRect(ctx, 26, 12, 6, 6, skyColor);
-    pxRect(ctx, 64, 10, 2, 2, "#e2e8f0");
-    pxRect(ctx, 112, 16, 2, 2, "#e2e8f0");
-  } else if (opts.weather === "clear" || opts.weather === "cloudy") {
-    // Sun
-    const sunY = isDusk ? 24 : 10;
-    pxRect(ctx, 18, sunY, 14, 14, "#fde047");
-    pxRect(ctx, 20, sunY + 2, 10, 10, "#facc15");
-  }
-  // Drifting pixel clouds
-  const c1x = Math.round((opts.animTime * 4) % (PARKING_W + 30)) - 20;
-  const c2x = Math.round((opts.animTime * 2.5 + 75) % (PARKING_W + 30)) - 20;
-  const cloudColor = isNight ? "#334155" : opts.weather === "rain" || opts.weather === "storm" ? "#94a3b8" : "#f8fafc";
-  pxRect(ctx, c1x, 14, 24, 7, cloudColor);
-  pxRect(ctx, c1x + 5, 10, 12, 5, cloudColor);
-  pxRect(ctx, c2x, 26, 20, 6, cloudColor);
-  pxRect(ctx, c2x + 4, 23, 10, 4, cloudColor);
+  const asphalt =
+    w === "ice_age"
+      ? "#64748b"
+      : w === "snow"
+        ? "#475569"
+        : w === "apocalypse"
+          ? "#29181c"
+          : w === "eclipse" || w === "meteor_shower" || isNight
+            ? "#182234"
+            : isWet
+              ? "#1e293b"
+              : w === "cloudy" || w === "fog" || w === "snow_fog" || w === "drizzle"
+                ? "#2a3649"
+                : isDusk
+                  ? "#273449"
+                  : "#334155";
+  const asphaltDark = w === "ice_age" ? "#475569" : isNight || isWet ? "#0f172a" : "#1e293b";
+  const sidewalk =
+    w === "ice_age"
+      ? "#cbd5e1"
+      : w === "snow"
+        ? "#b8c7d9"
+        : isNight || w === "eclipse" || w === "meteor_shower"
+          ? "#475569"
+          : isWet
+            ? "#64748b"
+            : w === "cloudy" || w === "drizzle"
+              ? "#7e8ea3"
+              : "#94a3b8";
+  const curb = w === "ice_age" ? "#94a3b8" : isNight || isWet ? "#334155" : "#64748b";
 
-  // Fence & green bushes separating sky from parking lot (y: 52..68)
-  pxRect(ctx, 0, 56, PARKING_W, 10, "#78350f");
+  // 0. Outdoor Sky & Weather Band (y: 0..56), clipped cleanly to PARKING_W
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, PARKING_W, 56);
+  ctx.clip();
+
+  if (lightningFlash) {
+    pxRect(ctx, 0, 0, PARKING_W, 56, w === "apocalypse" ? "#fca5a5" : "#dbeafe");
+  } else if (w === "apocalypse") {
+    // Volcanic blood-red Fin del Mundo sky
+    pxRect(ctx, 0, 0, PARKING_W, 18, "#450a0a");
+    pxRect(ctx, 0, 18, PARKING_W, 18, "#7f1d1d");
+    pxRect(ctx, 0, 36, PARKING_W, 12, "#b91c1c");
+    pxRect(ctx, 0, 48, PARKING_W, 8, "#f97316");
+  } else if (w === "tornado") {
+    // Eerie supercell green-slate sky
+    pxRect(ctx, 0, 0, PARKING_W, 24, "#0f292b");
+    pxRect(ctx, 0, 24, PARKING_W, 18, "#134e4a");
+    pxRect(ctx, 0, 42, PARKING_W, 14, "#1e293b");
+  } else if (w === "meteor_shower") {
+    // Deep cosmic purple night sky with glowing nebula band & twinkling stars
+    pxRect(ctx, 0, 0, PARKING_W, 22, "#09051a");
+    pxRect(ctx, 0, 22, PARKING_W, 18, "#1e1038");
+    pxRect(ctx, 0, 40, PARKING_W, 16, "#3b0764");
+    pxRect(ctx, 0, 28, PARKING_W, 8, "rgba(192, 132, 252, 0.16)");
+    const mStars = [
+      [14, 8], [38, 16], [62, 6], [88, 14], [116, 8], [142, 18], [26, 30], [74, 28], [130, 34],
+    ];
+    for (let i = 0; i < mStars.length; i++) {
+      if (Math.floor(opts.animTime * 2.6 + i) % 3 !== 0) {
+        pxRect(ctx, mStars[i][0], mStars[i][1], 2, 2, i % 2 === 0 ? "#fde047" : "#f5d0fe");
+      }
+    }
+  } else if (w === "eclipse") {
+    // Sudden darkened twilight + glowing golden solar eclipse corona + UFO!
+    pxRect(ctx, 0, 0, PARKING_W, 24, "#070b1a");
+    pxRect(ctx, 0, 24, PARKING_W, 20, "#17153b");
+    pxRect(ctx, 0, 44, PARKING_W, 12, "#312e81");
+    const eStars = [[12, 10], [42, 6], [118, 12], [144, 8], [134, 28], [24, 34]];
+    for (let i = 0; i < eStars.length; i++) {
+      if (Math.floor(opts.animTime * 2 + i) % 2 === 0) {
+        pxRect(ctx, eStars[i][0], eStars[i][1], 2, 2, "#e2e8f0");
+      }
+    }
+    // Total Solar Eclipse (pulsing coronal halo + pitch-black moon disc + diamond sparkle)
+    const pulse = Math.floor(opts.animTime * 3) % 2;
+    pxRect(ctx, 64 - pulse, 8 - pulse, 28 + pulse * 2, 28 + pulse * 2, "rgba(254, 240, 138, 0.22)");
+    pxRect(ctx, 68, 12, 20, 20, "#facc15");
+    pxRect(ctx, 70, 14, 16, 16, "#fef9c3");
+    pxRect(ctx, 72, 16, 12, 12, "#070b1a");
+    // Diamond-ring gleam on upper right rim
+    pxRect(ctx, 84, 14, 4, 4, "#ffffff");
+    pxRect(ctx, 85, 11, 2, 10, "rgba(255,255,255,0.75)");
+    pxRect(ctx, 81, 15, 10, 2, "rgba(255,255,255,0.75)");
+
+    // Cute secret pixel UFO gliding slowly across the sky!
+    const ufoX = Math.round(((opts.animTime * 11) % (PARKING_W + 46)) - 28);
+    const ufoY = 26 + Math.round(Math.sin(opts.animTime * 2.4) * 3);
+    // Faint green abduction beam
+    pxRect(ctx, ufoX + 5, ufoY + 7, 8, 24, "rgba(74, 222, 128, 0.18)");
+    pxRect(ctx, ufoX + 3, ufoY + 18, 12, 14, "rgba(74, 222, 128, 0.12)");
+    // Glass dome + metallic saucer + pulsing alien lights
+    pxRect(ctx, ufoX + 5, ufoY, 8, 4, "#67e8f9");
+    pxRect(ctx, ufoX + 7, ufoY + 1, 3, 2, "#cffafe");
+    pxRect(ctx, ufoX + 1, ufoY + 3, 16, 4, "#94a3b8");
+    pxRect(ctx, ufoX + 3, ufoY + 6, 12, 2, "#475569");
+    const blinkCol = Math.floor(opts.animTime * 6) % 2 === 0 ? "#4ade80" : "#facc15";
+    pxRect(ctx, ufoX + 3, ufoY + 4, 2, 2, blinkCol);
+    pxRect(ctx, ufoX + 8, ufoY + 4, 2, 2, "#ef4444");
+    pxRect(ctx, ufoX + 13, ufoY + 4, 2, 2, blinkCol);
+  } else if (w === "heatwave") {
+    // Scorching Santa Cruz 40°C giant blazing sun sky!
+    pxRect(ctx, 0, 0, PARKING_W, 18, "#ea580c");
+    pxRect(ctx, 0, 18, PARKING_W, 20, "#f97316");
+    pxRect(ctx, 0, 38, PARKING_W, 18, "#fde047");
+    const flare = Math.floor(opts.animTime * 4) % 2;
+    pxRect(ctx, 50 - flare * 2, -6, 60 + flare * 4, 52 + flare * 2, "rgba(254, 240, 138, 0.28)");
+    pxRect(ctx, 58, -2, 44, 44, "#facc15");
+    pxRect(ctx, 64, 4, 32, 32, "#fef08a");
+    pxRect(ctx, 70, 10, 20, 20, "#ffffff");
+    // Blazing rays
+    pxRect(ctx, 42 - flare * 2, 16, 12, 3, "#fef08a");
+    pxRect(ctx, 106 + flare * 2, 16, 12, 3, "#fef08a");
+    pxRect(ctx, 48, 34, 10, 3, "#fde047");
+    pxRect(ctx, 102, 34, 10, 3, "#fde047");
+  } else if (w === "ice_age") {
+    pxRect(ctx, 0, 0, PARKING_W, 28, isNight ? "#0f172a" : "#60a5fa");
+    pxRect(ctx, 0, 28, PARKING_W, 28, isNight ? "#1e3a5f" : "#cffafe");
+  } else if (w === "rainbow") {
+    // Fresh clearing sky + vivid 6-band pixel rainbow arc!
+    pxRect(ctx, 0, 0, PARKING_W, 24, isDusk ? "#60a5fa" : "#38bdf8");
+    pxRect(ctx, 0, 24, PARKING_W, 20, isDusk ? "#fdba74" : "#7dd3fc");
+    pxRect(ctx, 0, 44, PARKING_W, 12, isDusk ? "#fde68a" : "#bae6fd");
+    // Sun peeking on the left
+    pxRect(ctx, 12, 8, 14, 14, "#fde047");
+    pxRect(ctx, 14, 10, 10, 10, "#fef9c3");
+    // Curved pixel rainbow spanning x: 24..148
+    const rbColors = ["#ef4444", "#f97316", "#facc15", "#22c55e", "#3b82f6", "#a855f7"];
+    const cx = 86;
+    const cy = 62;
+    for (let rx = 18; rx <= 152; rx += 2) {
+      const dx = rx - cx;
+      for (let b = 0; b < rbColors.length; b++) {
+        const rad = 52 - b * 3;
+        const dySq = rad * rad - dx * dx;
+        if (dySq > 0) {
+          const ry = Math.round(cy - Math.sqrt(dySq));
+          if (ry >= 0 && ry < 56) {
+            pxRect(ctx, rx, ry, 2, 3, rbColors[b]);
+          }
+        }
+      }
+    }
+  } else if (isNight) {
+    const nightTop = w === "storm" || w === "hail" ? "#070b14" : w === "cloudy" || w === "rain" ? "#0f172a" : "#090d1f";
+    const nightLow = w === "storm" || w === "hail" ? "#111827" : w === "fog" || w === "snow_fog" ? "#334155" : "#1e293b";
+    pxRect(ctx, 0, 0, PARKING_W, 30, nightTop);
+    pxRect(ctx, 0, 30, PARKING_W, 26, nightLow);
+    if (w === "clear" || w === "partly_cloudy" || w === "windy") {
+      pxRect(ctx, 20, 10, 10, 10, "#fef08a");
+      pxRect(ctx, 24, 10, 6, 6, nightTop);
+      const stars = [
+        [54, 8], [78, 16], [98, 7], [124, 14], [144, 9], [44, 24], [110, 26], [136, 28],
+      ];
+      for (let i = 0; i < stars.length; i++) {
+        if (Math.floor(opts.animTime * 2.2 + i) % 3 !== 0) {
+          pxRect(ctx, stars[i][0], stars[i][1], 2, 2, i % 2 === 0 ? "#fef08a" : "#e2e8f0");
+        }
+      }
+    } else if (w === "cloudy") {
+      pxRect(ctx, 20, 12, 10, 10, "rgba(226, 232, 240, 0.28)");
+      pxRect(ctx, 18, 10, 14, 14, "rgba(226, 232, 240, 0.10)");
+    }
+  } else if (isDusk) {
+    if (w === "clear" || w === "partly_cloudy" || w === "windy") {
+      pxRect(ctx, 0, 0, PARKING_W, 18, "#3b82f6");
+      pxRect(ctx, 0, 18, PARKING_W, 18, "#f97316");
+      pxRect(ctx, 0, 36, PARKING_W, 12, "#fb923c");
+      pxRect(ctx, 0, 48, PARKING_W, 8, "#fde047");
+      pxRect(ctx, 16, 26, 18, 18, "rgba(253, 224, 71, 0.28)");
+      pxRect(ctx, 19, 29, 12, 12, "#fde047");
+      pxRect(ctx, 21, 31, 8, 8, "#fef9c3");
+    } else if (w === "cloudy" || w === "drizzle") {
+      pxRect(ctx, 0, 0, PARKING_W, 24, "#64748b");
+      pxRect(ctx, 0, 24, PARKING_W, 20, "#7c8ba1");
+      pxRect(ctx, 0, 44, PARKING_W, 12, "#9a8f88");
+    } else if (w === "fog" || w === "snow_fog" || w === "snow") {
+      pxRect(ctx, 0, 0, PARKING_W, 28, "#94a3b8");
+      pxRect(ctx, 0, 28, PARKING_W, 28, "#cbd5e1");
+    } else if (w === "storm" || w === "hail") {
+      pxRect(ctx, 0, 0, PARKING_W, 28, w === "hail" ? "#1e293b" : "#1e293b");
+      pxRect(ctx, 0, 28, PARKING_W, 28, w === "hail" ? "#284052" : "#334155");
+    } else {
+      pxRect(ctx, 0, 0, PARKING_W, 28, "#334155");
+      pxRect(ctx, 0, 28, PARKING_W, 28, "#475569");
+    }
+  } else {
+    // Morning
+    if (w === "clear" || w === "partly_cloudy" || w === "windy") {
+      pxRect(ctx, 0, 0, PARKING_W, 24, "#38bdf8");
+      pxRect(ctx, 0, 24, PARKING_W, 20, "#7dd3fc");
+      pxRect(ctx, 0, 44, PARKING_W, 12, "#bae6fd");
+      pxRect(ctx, 14, 6, 20, 20, "rgba(254, 240, 138, 0.28)");
+      pxRect(ctx, 18, 10, 12, 12, "#fde047");
+      pxRect(ctx, 20, 12, 8, 8, "#fef9c3");
+    } else if (w === "cloudy" || w === "drizzle") {
+      pxRect(ctx, 0, 0, PARKING_W, 28, "#94a3b8");
+      pxRect(ctx, 0, 28, PARKING_W, 28, "#cbd5e1");
+      if (w === "cloudy") {
+        pxRect(ctx, 20, 12, 16, 10, "rgba(248, 250, 252, 0.25)");
+      }
+    } else if (w === "fog" || w === "snow_fog" || w === "snow") {
+      pxRect(ctx, 0, 0, PARKING_W, 28, "#cbd5e1");
+      pxRect(ctx, 0, 28, PARKING_W, 28, "#e2e8f0");
+    } else if (w === "storm" || w === "hail") {
+      pxRect(ctx, 0, 0, PARKING_W, 28, "#1e293b");
+      pxRect(ctx, 0, 28, PARKING_W, 28, w === "hail" ? "#284052" : "#334155");
+    } else {
+      pxRect(ctx, 0, 0, PARKING_W, 28, "#475569");
+      pxRect(ctx, 0, 28, PARKING_W, 28, "#64748b");
+    }
+  }
+
+  // Cloud layers tailored per weather
+  if (w === "clear" || w === "rainbow") {
+    const topC = isNight ? "#334155" : isDusk ? "#fed7aa" : "#ffffff";
+    const midC = isNight ? "#1e293b" : isDusk ? "#fdba74" : "#f1f5f9";
+    const undC = isNight ? "#0f172a" : isDusk ? "#fb923c" : "#cbd5e1";
+    const c1 = ((opts.animTime * 3.0) % (PARKING_W + 34)) - 26;
+    const c2 = ((opts.animTime * 2.0 + 90) % (PARKING_W + 34)) - 26;
+    drawLayeredPixelCloud(ctx, c1, 10, 22, 7, topC, midC, undC);
+    drawLayeredPixelCloud(ctx, c2, 24, 18, 6, topC, midC, undC);
+  } else if (w === "partly_cloudy" || w === "windy") {
+    const spMult = w === "windy" ? 3.8 : 1.0;
+    const topC = isNight ? "#475569" : isDusk ? "#ffedd5" : "#ffffff";
+    const midC = isNight ? "#334155" : isDusk ? "#fed7aa" : "#e2e8f0";
+    const undC = isNight ? "#1e293b" : isDusk ? "#fb923c" : "#94a3b8";
+    const span = PARKING_W + 44;
+    const puffy = [
+      { off: 8, y: 12, w: 34, h: 11, sp: 3.6 * spMult },
+      { off: 64, y: 24, w: 32, h: 10, sp: 2.9 * spMult },
+      { off: 118, y: 10, w: 36, h: 11, sp: 3.2 * spMult },
+    ];
+    for (const b of puffy) {
+      const cx = ((opts.animTime * b.sp + b.off) % span) - 34;
+      drawLayeredPixelCloud(ctx, cx, b.y, b.w, b.h, topC, midC, undC);
+    }
+  } else if (w === "cloudy" || w === "drizzle") {
+    const topC = isNight ? "#334155" : isDusk ? "#94a3b8" : w === "drizzle" ? "#cbd5e1" : "#f1f5f9";
+    const midC = isNight ? "#1e293b" : isDusk ? "#64748b" : w === "drizzle" ? "#94a3b8" : "#cbd5e1";
+    const undC = isNight ? "#0f172a" : isDusk ? "#475569" : "#64748b";
+    const span = PARKING_W + 52;
+    const banks = [
+      { off: 0, y: 8, w: 46, h: 14, sp: 3.4 },
+      { off: 44, y: 14, w: 50, h: 15, sp: 2.6 },
+      { off: 92, y: 7, w: 48, h: 14, sp: 3.0 },
+      { off: 138, y: 16, w: 44, h: 13, sp: 2.3 },
+      { off: 24, y: 27, w: 52, h: 12, sp: 1.9 },
+      { off: 100, y: 29, w: 46, h: 12, sp: 2.1 },
+    ];
+    for (const b of banks) {
+      const cx = ((opts.animTime * b.sp + b.off) % span) - 42;
+      drawLayeredPixelCloud(ctx, cx, b.y, b.w, b.h, topC, midC, undC);
+    }
+  } else if (w === "rain" || w === "storm" || w === "hail" || w === "apocalypse" || w === "tornado") {
+    const isDarkStorm = w === "storm" || w === "hail" || w === "tornado";
+    const topC = lightningFlash
+      ? w === "apocalypse"
+        ? "#fecaca"
+        : "#e0f2fe"
+      : w === "apocalypse"
+        ? "#450a0a"
+        : w === "tornado"
+          ? "#1e293b"
+          : isDarkStorm
+            ? "#334155"
+            : isNight
+              ? "#1e293b"
+              : "#64748b";
+    const midC = lightningFlash
+      ? w === "apocalypse"
+        ? "#fca5a5"
+        : "#bae6fd"
+      : w === "apocalypse"
+        ? "#2b0909"
+        : isDarkStorm
+          ? "#1e293b"
+          : isNight
+            ? "#0f172a"
+            : "#475569";
+    const undC = lightningFlash
+      ? "#93c5fd"
+      : w === "apocalypse"
+        ? "#ef4444"
+        : "#0f172a";
+    const span = PARKING_W + 56;
+    const spBoost = w === "tornado" ? 2.4 : isDarkStorm ? 1.4 : 1.0;
+    const banks = [
+      { off: 0, y: 4, w: 54, h: 17, sp: 4.5 * spBoost },
+      { off: 50, y: 10, w: 56, h: 18, sp: 3.7 * spBoost },
+      { off: 104, y: 5, w: 52, h: 16, sp: 4.1 * spBoost },
+      { off: 152, y: 14, w: 48, h: 15, sp: 3.3 * spBoost },
+      { off: 28, y: 22, w: 56, h: 14, sp: 3.9 * spBoost },
+    ];
+    for (const b of banks) {
+      const cx = ((opts.animTime * b.sp + b.off) % span) - 46;
+      drawLayeredPixelCloud(ctx, cx, b.y, b.w, b.h, topC, midC, undC);
+    }
+
+    // Forked pixel lightning bolt striking down during storm / hail / apocalypse / tornado flash!
+    if (lightningFlash) {
+      const boltX = Math.floor(opts.animTime / 5.5) % 2 === 0 ? 58 : 112;
+      const coreCol = w === "apocalypse" ? "#fef08a" : "#ffffff";
+      const glowCol = w === "apocalypse" ? "#f43f5e" : "#fef08a";
+      const forkCol = w === "apocalypse" ? "#fb7185" : "#bae6fd";
+      pxRect(ctx, boltX, 16, 3, 10, coreCol);
+      pxRect(ctx, boltX - 4, 25, 6, 3, glowCol);
+      pxRect(ctx, boltX - 4, 27, 3, 10, coreCol);
+      pxRect(ctx, boltX - 1, 36, 5, 3, glowCol);
+      pxRect(ctx, boltX + 2, 38, 2, 16, coreCol);
+      pxRect(ctx, boltX - 9, 33, 5, 2, forkCol);
+      pxRect(ctx, boltX - 11, 35, 2, 9, forkCol);
+    }
+  } else if (w === "fog" || w === "snow_fog" || w === "snow" || w === "ice_age") {
+    const fogTop = isNight ? "#334155" : w === "ice_age" ? "#e0f2fe" : "#e2e8f0";
+    const fogMid = isNight ? "#475569" : "#f1f5f9";
+    const fogUnd = isNight ? "#1e293b" : "#cbd5e1";
+    const span = PARKING_W + 48;
+    const sp = w === "ice_age" ? 7.5 : 1.8;
+    for (let i = 0; i < 4; i++) {
+      const cx = ((opts.animTime * (sp + i * 0.4) + i * 48) % span) - 38;
+      drawLayeredPixelCloud(ctx, cx, 8 + (i % 2) * 12, 46, 12, fogTop, fogMid, fogUnd);
+    }
+    if (w === "fog" || w === "snow_fog") {
+      pxRect(ctx, 0, 36, PARKING_W, 20, isNight ? "rgba(148, 163, 184, 0.28)" : "rgba(241, 245, 249, 0.62)");
+    }
+  }
+
+  // Blazing diagonal meteors across the sky!
+  if (w === "meteor_shower") {
+    for (let i = 0; i < 5; i++) {
+      const prog = (opts.animTime * (0.75 + (i % 3) * 0.25) + i * 0.23) % 1;
+      const startX = 48 + i * 28;
+      const mx = Math.round(startX - prog * 68);
+      const my = Math.round(-6 + prog * 66);
+      // Fiery pixel tail
+      pxRect(ctx, mx + 8, my - 8, 4, 2, "rgba(239, 68, 68, 0.7)");
+      pxRect(ctx, mx + 5, my - 5, 4, 2, "#f97316");
+      pxRect(ctx, mx + 2, my - 2, 4, 3, "#facc15");
+      pxRect(ctx, mx, my, 3, 3, "#ffffff");
+      // Horizon impact flash right behind the fence!
+      if (prog > 0.86) {
+        pxRect(ctx, mx - 4, 46, 10, 10, "rgba(251, 146, 60, 0.6)");
+        pxRect(ctx, mx - 1, 49, 4, 5, "#fef08a");
+      }
+    }
+  }
+  ctx.restore();
+
+  // Fence & bushes separating sky from parking lot (y: 52..68)
+  const fenceBase = w === "ice_age" ? "#94a3b8" : isNight || w === "storm" || w === "apocalypse" ? "#5c280b" : "#78350f";
+  const fencePost = w === "ice_age" ? "#cbd5e1" : isNight || w === "storm" || w === "apocalypse" ? "#71330e" : "#92400e";
+  pxRect(ctx, 0, 56, PARKING_W, 10, fenceBase);
   for (let fx = 4; fx < PARKING_W; fx += 14) {
-    pxRect(ctx, fx, 52, 4, 14, "#92400e");
+    pxRect(ctx, fx, 52, 4, 14, fencePost);
+    if (isSnowy) {
+      pxRect(ctx, fx, 50, 4, 3, "#f8fafc");
+    }
+    if (w === "ice_age") {
+      // Hanging pixel icicles on fence posts
+      pxRect(ctx, fx + 1, 66, 2, 4, "#bae6fd");
+      pxRect(ctx, fx + 2, 70, 1, 3, "#e0f2fe");
+    }
   }
+
+  const bushSway =
+    w === "tornado"
+      ? Math.round(Math.sin(opts.animTime * 18) * 3) + 3
+      : w === "windy"
+        ? Math.round(Math.sin(opts.animTime * 9) * 2) + 1
+        : 0;
+  const bushDark =
+    w === "heatwave" || w === "apocalypse"
+      ? "#713f12"
+      : isNight || w === "storm" || w === "eclipse"
+        ? "#14532d"
+        : isOvercast
+          ? "#166534"
+          : "#15803d";
+  const bushMid =
+    w === "heatwave" || w === "apocalypse"
+      ? "#a16207"
+      : isNight || w === "storm" || w === "eclipse"
+        ? "#166534"
+        : isOvercast
+          ? "#15803d"
+          : "#16a34a";
+  const bushHi =
+    w === "heatwave"
+      ? "#ca8a04"
+      : w === "apocalypse"
+        ? "#ef4444"
+        : isSnowy
+          ? "#f8fafc"
+          : isNight || w === "storm"
+            ? "#15803d"
+            : isOvercast
+              ? "#22c55e"
+              : "#4ade80";
   const bushXs = [10, 44, 82, 118];
   for (const bx of bushXs) {
-    pxRect(ctx, bx, 52, 20, 12, "#15803d");
-    pxRect(ctx, bx + 3, 49, 14, 6, "#16a34a");
-    pxRect(ctx, bx + 6, 51, 4, 3, "#4ade80");
+    pxRect(ctx, bx + bushSway, 52, 20, 12, bushDark);
+    pxRect(ctx, bx + 3 + bushSway, 49, 14, 6, bushMid);
+    pxRect(ctx, bx + 6 + bushSway, 51, 4, 3, bushHi);
+    if (isSnowy) {
+      pxRect(ctx, bx + 2, 48, 16, w === "ice_age" ? 6 : 4, "#f8fafc");
+      pxRect(ctx, bx, 52, 20, w === "ice_age" ? 4 : 2, "#e0f2fe");
+    }
   }
 
   // 1. Asphalt base (below sky & fence)
   pxRect(ctx, 0, 66, PARKING_W, WORLD_H - 66, asphalt);
-  // Subtle asphalt grain
   for (let gy = 76; gy < WORLD_H; gy += 28) {
     for (let gx = 8; gx < 126; gx += 34) {
       pxRect(ctx, gx + ((gy * 7) % 11), gy, 2, 1, asphaltDark);
     }
+  }
+
+  // Snow drifts covering asphalt in Ice Age
+  if (w === "ice_age") {
+    pxRect(ctx, 0, 66, 130, 16, "rgba(241, 245, 249, 0.72)");
+    pxRect(ctx, 4, 210, 118, 22, "rgba(224, 242, 254, 0.45)");
+    pxRect(ctx, 8, 355, 110, 18, "rgba(241, 245, 249, 0.65)");
   }
 
   // 2. Concrete sidewalk along building exterior (x: 132..160)
@@ -2645,45 +3193,300 @@ export function renderParkingLot(
   for (let sy = 66; sy < WORLD_H; sy += 24) {
     pxRect(ctx, 132, sy, 28, 1, curb);
   }
-  // Entrance welcome mat / ramp right outside mainEntranceDoor (y: 12*16..14*16)
   pxRect(ctx, 132, 12 * 16 + 2, 28, 28, "#64748b");
   pxRect(ctx, 142, 12 * 16 + 6, 16, 20, "#475569");
 
   // 3. Yellow parking bay lines (shifted below fence)
   const bayYs = [84, 140, 196, 266, 324];
+  const lineCol = isNight || w === "storm" || w === "apocalypse" ? "#ca8a04" : "#eab308";
   for (const by of bayYs) {
-    pxRect(ctx, 18, by, 92, 2, "#eab308");
+    pxRect(ctx, 18, by, 92, 2, lineCol);
   }
-  pxRect(ctx, 18, 84, 2, 296, "#eab308");
+  pxRect(ctx, 18, 84, 2, 296, lineCol);
 
   // 4. Parked cars & delivery moto
-  const alarmBlink = opts.alarmActive && Math.floor(opts.animTime * 6) % 2 === 0;
-  drawPixelCar(ctx, 38, 100, "#cbd5e1", "#94a3b8", isNight, alarmBlink); // Michael's Sebring
-  drawPixelCar(ctx, 38, 156, "#7f1d1d", "#991b1b", isNight, false); // Dwight's Trans Am
-  drawPixelCar(ctx, 38, 282, "#1d4ed8", "#3b82f6", isNight, false); // Jim/Pam's sedan
+  const alarmBlink = panicAlarms && Math.floor(opts.animTime * 6) % 2 === 0;
+  const allPanicBlink = (w === "apocalypse" || w === "tornado") && Math.floor(opts.animTime * 6) % 2 === 0;
+  drawPixelCar(ctx, 38, 100, "#cbd5e1", "#94a3b8", lightsOn, alarmBlink); // Michael's Sebring
+  drawPixelCar(ctx, 38, 156, "#7f1d1d", "#991b1b", lightsOn, allPanicBlink); // Dwight's Trans Am
+  drawPixelCar(ctx, 38, 282, "#1d4ed8", "#3b82f6", lightsOn, allPanicBlink); // Jim/Pam's sedan
+
+  // Snow caps piled neatly on parked car roofs!
+  if (isSnowy) {
+    const capH = w === "ice_age" ? 10 : 6;
+    for (const cy of [100, 156, 282]) {
+      pxRect(ctx, 41, cy + 2, 36, capH, "#f8fafc");
+      pxRect(ctx, 43, cy + 2 + capH, 32, 2, "#bae6fd");
+    }
+  }
 
   // Delivery moto in bay 4 (y: 332..360)
   pxRect(ctx, 56, 344, 22, 8, "#0f172a");
   pxRect(ctx, 60, 342, 14, 6, "#ef4444");
-  pxRect(ctx, 52, 342, 6, 8, "#b91c1c"); // red delivery box
-  pxRect(ctx, 76, 343, 3, 4, isNight ? "#fef08a" : "#e2e8f0");
+  pxRect(ctx, 52, 342, 6, 8, "#b91c1c");
+  pxRect(ctx, 76, 343, 3, 4, lightsOn ? "#fef08a" : "#e2e8f0");
+  if (isSnowy) {
+    pxRect(ctx, 52, 340, 24, 3, "#f8fafc");
+  }
 
-  // 5. Traffic cone & streetlamp
-  pxRect(ctx, 118, 236, 6, 6, "#f97316");
-  pxRect(ctx, 120, 234, 2, 2, "#fed7aa");
+  // 5. Traffic cone (flies away during a Tornado!!) & streetlamp
+  if (w !== "tornado") {
+    pxRect(ctx, 118, 236, 6, 6, "#f97316");
+    pxRect(ctx, 120, 234, 2, 2, "#fed7aa");
+  }
   // Streetlamp on sidewalk
   pxRect(ctx, 138, 152, 4, 28, "#1e293b");
   pxRect(ctx, 132, 150, 10, 4, "#475569");
-  pxRect(ctx, 133, 154, 6, 3, isNight || isDusk ? "#fef08a" : "#cbd5e1");
-  if (isNight || isDusk) {
+  pxRect(ctx, 133, 154, 6, 3, lightsOn || isDusk ? "#fef08a" : "#cbd5e1");
+  if (w === "ice_age") {
+    pxRect(ctx, 132, 148, 10, 2, "#f8fafc");
+    pxRect(ctx, 133, 157, 2, 5, "#bae6fd");
+    pxRect(ctx, 137, 157, 1, 4, "#e0f2fe");
+  }
+  if (lightsOn || isDusk) {
     pxRect(ctx, 118, 157, 36, 44, "rgba(254, 240, 138, 0.14)");
   }
 
-  // 6. Rain puddles when raining
-  if (opts.weather === "rain" || opts.weather === "storm") {
-    pxRect(ctx, 88, 210, 22, 8, "rgba(56, 189, 248, 0.28)");
-    pxRect(ctx, 26, 224, 18, 6, "rgba(56, 189, 248, 0.24)");
+  // 6. Animated rippling puddles when wet (or drying sparkling puddles during rainbow!)
+  if (isWet || w === "rainbow") {
+    const puddles =
+      w === "rainbow"
+        ? [{ x: 88, y: 210, pw: 18, ph: 6 }]
+        : [
+            { x: 86, y: 208, pw: 26, ph: 9 },
+            { x: 24, y: 224, pw: 22, ph: 7 },
+            { x: 90, y: 344, pw: 24, ph: 8 },
+          ];
+    for (let i = 0; i < puddles.length; i++) {
+      const p = puddles[i];
+      pxRect(ctx, p.x, p.y, p.pw, p.ph, w === "hail" ? "rgba(186, 230, 253, 0.38)" : "rgba(56, 189, 248, 0.30)");
+      pxRect(ctx, p.x + 2, p.y + 2, p.pw - 4, p.ph - 4, "rgba(125, 211, 252, 0.22)");
+      if (isWet) {
+        const phase = Math.floor((opts.animTime * 4 + i * 1.7) % 4);
+        const rw = 2 + phase * 3;
+        const rx = p.x + Math.floor((p.pw - rw) / 2);
+        const ry = p.y + Math.floor(p.ph / 2);
+        pxRect(ctx, rx, ry, rw, 1, "rgba(224, 242, 254, 0.72)");
+      }
+    }
   }
 }
+
+/**
+ * Foreground exterior weather pass drawn OVER cars & courier in the parking lot
+ * so rain, bouncing hail, wind leaves, tornadoes, embers, blizzards, heat shimmer,
+ * and fog layers feel genuinely alive and cohesive with the office window.
+ */
+export function renderParkingLotWeatherOverlay(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    dayPeriod: DayPeriod;
+    weather: WeatherCondition;
+    animTime: number;
+  },
+): void {
+  const w = opts.weather;
+  const isNight = opts.dayPeriod === "night";
+  const stormCycle = opts.animTime % 5.5;
+  const lightningFlash =
+    (w === "storm" || w === "hail" || w === "apocalypse" || w === "tornado") &&
+    (stormCycle < 0.12 || (stormCycle > 0.22 && stormCycle < 0.3));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, PARKING_W, WORLD_H);
+  ctx.clip();
+
+  if (w === "cloudy") {
+    pxRect(
+      ctx,
+      0,
+      50,
+      PARKING_W,
+      WORLD_H - 50,
+      isNight ? "rgba(15, 23, 42, 0.18)" : "rgba(71, 85, 105, 0.16)",
+    );
+  } else if (w === "windy") {
+    // Fast horizontal wind streaks & flying leaves across the parking lot!
+    for (let i = 0; i < 12; i++) {
+      const wx = ((Math.floor(opts.animTime * 155) + i * 47) % (PARKING_W + 40)) - 30;
+      const wy = 24 + ((i * 33) % (WORLD_H - 36));
+      pxRect(ctx, wx, wy, 14 + (i % 3) * 6, 1, "rgba(241, 245, 249, 0.42)");
+    }
+    for (let i = 0; i < 14; i++) {
+      const lx = ((Math.floor(opts.animTime * (90 + (i % 4) * 18)) + i * 31) % (PARKING_W + 16)) - 8;
+      const ly = 54 + ((i * 27 + Math.round(Math.sin(opts.animTime * 5 + i) * 10)) % (WORLD_H - 64));
+      pxRect(ctx, lx, ly, 3, 2, i % 3 === 0 ? "#a16207" : "#22c55e");
+    }
+  } else if (w === "drizzle") {
+    // Gentle, sparse, slow fine drizzle drops
+    pxRect(ctx, 0, 50, PARKING_W, WORLD_H - 50, "rgba(71, 85, 105, 0.12)");
+    for (let i = 0; i < 22; i++) {
+      const rx = (((i * 41 + Math.floor(opts.animTime * -14)) % PARKING_W) + PARKING_W) % PARKING_W;
+      const ry = (i * 59 + Math.floor(opts.animTime * 72)) % WORLD_H;
+      pxRect(ctx, rx, ry, 1, 2, "rgba(186, 230, 253, 0.55)");
+    }
+  } else if (w === "rain" || w === "storm" || w === "hail") {
+    const isStorm = w === "storm" || w === "hail";
+    pxRect(
+      ctx,
+      0,
+      0,
+      PARKING_W,
+      WORLD_H,
+      lightningFlash
+        ? "rgba(224, 242, 254, 0.28)"
+        : isStorm
+          ? "rgba(15, 23, 42, 0.24)"
+          : "rgba(30, 58, 138, 0.14)",
+    );
+    const dropCount = isStorm ? 64 : 40;
+    const speedY = isStorm ? 210 : 145;
+    const speedX = isStorm ? -68 : -34;
+    const dropColor = lightningFlash
+      ? "rgba(255, 255, 255, 0.92)"
+      : isStorm
+        ? "rgba(186, 230, 253, 0.78)"
+        : "rgba(186, 230, 253, 0.66)";
+    for (let i = 0; i < dropCount; i++) {
+      const seedX = (i * 37 + (i % 5) * 19) % PARKING_W;
+      const seedY = (i * 53 + (i % 7) * 29) % WORLD_H;
+      const rx = (((seedX + Math.floor(opts.animTime * speedX)) % PARKING_W) + PARKING_W) % PARKING_W;
+      const ry = (seedY + Math.floor(opts.animTime * speedY)) % WORLD_H;
+      pxRect(ctx, rx, ry, 1, isStorm ? 6 : 4, dropColor);
+      pxRect(ctx, rx - 1, ry + (isStorm ? 5 : 3), 1, 2, dropColor);
+    }
+    if (w === "hail") {
+      // Falling white hailstones + bouncing pixel ice pellets on asphalt & cars!
+      for (let i = 0; i < 24; i++) {
+        const hx = (((i * 29 + Math.floor(opts.animTime * -45)) % PARKING_W) + PARKING_W) % PARKING_W;
+        const hy = (i * 47 + Math.floor(opts.animTime * 235)) % WORLD_H;
+        pxRect(ctx, hx, hy, 2, 2, "#ffffff");
+        pxRect(ctx, hx + 1, hy + 1, 1, 1, "#bae6fd");
+      }
+      // Bouncing pellets on ground
+      for (let i = 0; i < 10; i++) {
+        const bounce = Math.abs(Math.sin(opts.animTime * 11 + i * 1.3));
+        const bx = 12 + ((i * 15) % 124);
+        const by = 92 + ((i * 31) % 260) - Math.round(bounce * 5);
+        pxRect(ctx, bx, by, 2, 2, "#f8fafc");
+      }
+    }
+  } else if (w === "fog" || w === "snow_fog") {
+    // Pure drifting mist & dense fog layers (NO snow!)
+    const fogAlpha = isNight ? 0.22 : 0.34;
+    const bands = [
+      { y: 40, h: 28, off: 0 },
+      { y: 118, h: 34, off: 40 },
+      { y: 218, h: 38, off: 85 },
+      { y: 312, h: 34, off: 20 },
+    ];
+    for (const b of bands) {
+      const shift = Math.round(Math.sin(opts.animTime * 0.45 + b.off) * 20);
+      pxRect(ctx, -24 + shift, b.y, PARKING_W + 48, b.h, `rgba(226, 232, 240, ${fogAlpha})`);
+      pxRect(ctx, 8 - shift, b.y + 7, PARKING_W - 8, Math.floor(b.h / 2), `rgba(248, 250, 252, ${fogAlpha * 0.7})`);
+    }
+  } else if (w === "snow") {
+    // Gentle swaying snowflakes
+    for (let i = 0; i < 46; i++) {
+      const baseX = (i * 23 + 9) % PARKING_W;
+      const sway = Math.round(Math.sin(opts.animTime * 1.7 + i * 0.9) * 6);
+      const sx = (((baseX + sway) % PARKING_W) + PARKING_W) % PARKING_W;
+      const sy = (i * 37 + Math.floor(opts.animTime * (18 + (i % 3) * 6))) % WORLD_H;
+      const sz = i % 3 === 0 ? 2 : 1;
+      pxRect(ctx, sx, sy, sz, sz, "rgba(255, 255, 255, 0.92)");
+    }
+  } else if (w === "ice_age") {
+    // Fierce blinding horizontal arctic blizzard!
+    pxRect(ctx, 0, 0, PARKING_W, WORLD_H, "rgba(186, 230, 253, 0.18)");
+    for (let i = 0; i < 72; i++) {
+      const sx = (((i * 29 + Math.floor(opts.animTime * -145)) % PARKING_W) + PARKING_W) % PARKING_W;
+      const sy = (i * 43 + Math.floor(opts.animTime * (58 + (i % 3) * 14))) % WORLD_H;
+      pxRect(ctx, sx, sy, 4, 2, "rgba(255, 255, 255, 0.92)");
+      pxRect(ctx, sx + 4, sy - 1, 2, 1, "rgba(224, 242, 254, 0.72)");
+    }
+  } else if (w === "heatwave") {
+    // Scorching warm wash + rising shimmering heat waves above asphalt & car hoods!
+    pxRect(ctx, 0, 50, PARKING_W, WORLD_H - 50, "rgba(251, 146, 60, 0.14)");
+    for (let i = 0; i < 12; i++) {
+      const hx = 14 + ((i * 19) % 120);
+      const rise = (opts.animTime * 18 + i * 11) % 28;
+      const hy = 98 + ((i * 29) % 250) - Math.round(rise);
+      const wiggle = Math.round(Math.sin(opts.animTime * 6 + i) * 3);
+      pxRect(ctx, hx + wiggle, hy, 10, 1, "rgba(254, 240, 138, 0.42)");
+      pxRect(ctx, hx - wiggle, hy - 3, 8, 1, "rgba(251, 146, 60, 0.34)");
+    }
+  } else if (w === "apocalypse") {
+    // Volcanic red atmosphere + glowing rising/falling embers & dark ash!
+    pxRect(
+      ctx,
+      0,
+      0,
+      PARKING_W,
+      WORLD_H,
+      lightningFlash ? "rgba(254, 202, 202, 0.32)" : "rgba(153, 27, 27, 0.24)",
+    );
+    for (let i = 0; i < 42; i++) {
+      const ex = (((i * 31 + Math.round(Math.sin(opts.animTime * 2.2 + i) * 10) + Math.floor(opts.animTime * -18)) % PARKING_W) + PARKING_W) % PARKING_W;
+      const ey = (i * 41 + Math.floor(opts.animTime * (28 + (i % 4) * 9))) % WORLD_H;
+      const col = i % 3 === 0 ? "#fef08a" : i % 3 === 1 ? "#f97316" : "#1c1917";
+      pxRect(ctx, ex, ey, i % 4 === 0 ? 2 : 1, i % 4 === 0 ? 2 : 1, col);
+    }
+  } else if (w === "tornado") {
+    // Supercell greenish-dark haze + swaying pixel tornado vortex + flying papers & traffic cone!!
+    pxRect(
+      ctx,
+      0,
+      0,
+      PARKING_W,
+      WORLD_H,
+      lightningFlash ? "rgba(224, 242, 254, 0.25)" : "rgba(15, 41, 43, 0.24)",
+    );
+    // Whirling swaying tornado funnel spanning from clouds down onto the parking lot
+    const baseCenterX = 82 + Math.round(Math.sin(opts.animTime * 1.4) * 26);
+    const segments = 22;
+    for (let s = 0; s < segments; s++) {
+      const t = s / (segments - 1);
+      const sy = 14 + s * 10;
+      const sw = Math.max(6, Math.round(46 * (1 - t * 0.82)));
+      const wobble = Math.round(Math.sin(opts.animTime * 12 - s * 0.55) * (4 + t * 4));
+      const sx = baseCenterX + wobble - Math.floor(sw / 2);
+      pxRect(ctx, sx, sy, sw, 11, s % 2 === 0 ? "rgba(71, 85, 105, 0.82)" : "rgba(51, 65, 85, 0.86)");
+      pxRect(ctx, sx + 2, sy + 2, Math.max(2, Math.floor(sw * 0.35)), 6, "rgba(148, 163, 184, 0.45)");
+    }
+    // Swirling debris cloud at base of tornado
+    const dustX = baseCenterX - 18 + Math.round(Math.sin(opts.animTime * 14) * 4);
+    pxRect(ctx, dustX, 224, 36, 12, "rgba(100, 116, 139, 0.65)");
+    // Flying white office papers, leaves, AND the spinning orange traffic cone!
+    for (let i = 0; i < 16; i++) {
+      const angle = opts.animTime * (4 + (i % 3)) + i * 0.8;
+      const orbitR = 14 + (i % 5) * 10;
+      const dx = Math.round(baseCenterX + Math.cos(angle) * orbitR);
+      const dy = 70 + i * 10 + Math.round(Math.sin(angle * 2) * 5);
+      pxRect(ctx, dx, dy, i % 2 === 0 ? 4 : 3, 2, i % 3 === 0 ? "#f8fafc" : "#22c55e");
+    }
+    // Flying orange traffic cone orbiting the funnel!
+    const coneX = Math.round(baseCenterX + Math.cos(opts.animTime * 3.6) * 28);
+    const coneY = 172 + Math.round(Math.sin(opts.animTime * 5.2) * 14);
+    pxRect(ctx, coneX, coneY, 6, 5, "#f97316");
+    pxRect(ctx, coneX + 2, coneY - 2, 2, 2, "#fed7aa");
+    // Driving diagonal wind-rain sheets
+    for (let i = 0; i < 42; i++) {
+      const rx = (((i * 31 + Math.floor(opts.animTime * -140)) % PARKING_W) + PARKING_W) % PARKING_W;
+      const ry = (i * 47 + Math.floor(opts.animTime * 175)) % WORLD_H;
+      pxRect(ctx, rx, ry, 4, 1, "rgba(186, 230, 253, 0.62)");
+    }
+  } else if (w === "eclipse") {
+    pxRect(ctx, 0, 56, PARKING_W, WORLD_H - 56, "rgba(15, 23, 42, 0.28)");
+  } else if (w === "meteor_shower") {
+    pxRect(ctx, 0, 56, PARKING_W, WORLD_H - 56, "rgba(30, 16, 56, 0.24)");
+  } else if ((w === "clear" || w === "partly_cloudy") && opts.dayPeriod === "afternoon") {
+    pxRect(ctx, 0, 56, PARKING_W, WORLD_H - 56, "rgba(251, 146, 60, 0.08)");
+  }
+
+  ctx.restore();
+}
+
+
 
 

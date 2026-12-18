@@ -26,6 +26,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   officeSkin: "scranton",
   weatherLocationMode: "auto",
   weatherCustomCity: null,
+  weatherOverride: "auto",
   seasonalMode: "auto",
   autoFollowCamera: false,
   ecoMode: true,

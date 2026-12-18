@@ -11,7 +11,25 @@ export type AutomationPropType = "mail" | "erp" | "network" | "code" | "calendar
 export type TurnState = "thinking" | "tool" | "waiting_subagents" | "idle" | "canceled" | "error";
 
 export type OfficeSkinId = "scranton" | "cyber_noc" | "warm_wood" | "gameboy";
-export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm" | "snow_fog";
+export type WeatherCondition =
+  | "clear"
+  | "partly_cloudy"
+  | "cloudy"
+  | "windy"
+  | "drizzle"
+  | "rain"
+  | "storm"
+  | "hail"
+  | "fog"
+  | "snow"
+  | "rainbow"
+  | "heatwave"
+  | "apocalypse"
+  | "tornado"
+  | "meteor_shower"
+  | "ice_age"
+  | "eclipse"
+  | "snow_fog";
 export type DayPeriod = "morning" | "afternoon" | "night";
 
 export type SeasonalEventId =
@@ -30,10 +48,11 @@ export type SeasonalPhase = "none" | "decorating" | "decorated";
 export interface OfficeWeatherState {
   condition: WeatherCondition;
   temperatureC: number;
+  windSpeedKmh?: number;
   cityLabel: string;
   isDay: boolean;
   updatedAt: string;
-  source: "open-meteo" | "fallback-bo";
+  source: "open-meteo" | "fallback-bo" | "override";
 }
 
 export interface SeasonalState {
@@ -249,6 +268,7 @@ export interface OfficePreferences {
   officeSkin?: OfficeSkinId;
   weatherLocationMode?: "auto" | "bo" | "custom";
   weatherCustomCity?: string | null;
+  weatherOverride?: "auto" | WeatherCondition;
   seasonalMode?: "auto" | SeasonalEventId | "preview_decorators";
   autoFollowCamera?: boolean;
   ecoMode?: boolean;
