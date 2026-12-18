@@ -3541,6 +3541,23 @@ test("v1.5.0 expanded climates: WMO realistic weather mapping and Fin del Mundo 
     assert.equal(customSnap.preferences.agentCustomizations["desk-principal-boss"].shirt, "#15803d");
     assert.equal(customSnap.preferences.agentCustomizations["desk-principal-boss"].hairStyle, "tousled");
     assert.equal(customSnap.preferences.agentCustomizations["desk-empty"], undefined);
+
+    // #6 & #14: Verify 24-hour Bolivia hourlyActivity array & userBirthdayMMDD persistence via MCP!
+    assert.equal(Array.isArray(customSnap.stats?.hourlyActivity), true);
+    assert.equal(customSnap.stats.hourlyActivity.length, 24);
+    assert.equal(customSnap.stats.hourlyActivity.every((v) => typeof v === "number" && v >= 0), true);
+
+    const bdayRes = await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: { userBirthdayMMDD: "09-24" },
+    });
+    assert.equal(bdayRes.result.structuredContent.preferences.userBirthdayMMDD, "09-24");
+
+    const bdayClearRes = await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: { userBirthdayMMDD: null },
+    });
+    assert.equal(bdayClearRes.result.structuredContent.preferences.userBirthdayMMDD, null);
   } finally {
     proc.kill();
     fs.rmSync(tempRoot, { recursive: true, force: true });

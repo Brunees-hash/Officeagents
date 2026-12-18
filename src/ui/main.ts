@@ -48,6 +48,7 @@ interface UiState {
   canSendMessage: boolean;
   isDark: boolean;
   zoomed: boolean;
+  mapOnly: boolean;
   snapshot: OfficeSnapshot | null;
   selectedAgentId: string | null;
   inspectorDetail: ConversationDetail | null;
@@ -83,6 +84,7 @@ const localFallbackPrefs: OfficePreferences = {
   ambientSound: false,
   officePet: "dog",
   agentCustomizations: {},
+  userBirthdayMMDD: null,
 };
 
 const FALLBACK_DUNDIES: DundieTrophy[] = [
@@ -148,6 +150,7 @@ const state: UiState = {
   canSendMessage: false,
   isDark: window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
   zoomed: false,
+  mapOnly: false,
   snapshot: null,
   selectedAgentId: null,
   inspectorDetail: null,
@@ -171,6 +174,9 @@ root.innerHTML = `
   <section id="stage-slot" class="stage-card" style="display:none;">
     <div id="stage-toolbar" class="stage-toolbar"></div>
     <div id="canvas-mount" class="pixel-viewport"></div>
+    <button id="map-only-exit-btn" class="map-only-exit-btn" data-action="toggle-map-only" title="Salir del modo Solo Mapa (Esc)">
+      ↩ Salir Solo Mapa
+    </button>
   </section>
   <div id="bottom-slot" style="display:flex; flex-direction:column; gap:9px;"></div>
   <div id="overlay-slot">
@@ -493,6 +499,7 @@ function applyOfflineStatsFallback(snapshot: OfficeSnapshot): void {
           creativo: 2,
           automatizaciones: snapshot.automations?.length ?? 2,
         },
+        hourlyActivity: [0, 0, 0, 0, 0, 0, 0, 1, 3, 6, 9, 11, 5, 4, 8, 12, 10, 7, 4, 2, 1, 1, 0, 0],
         employeeOfTheMonth: {
           deskId: "desk-odoo-qa",
           name: "Browser QA Odoo",
@@ -1411,6 +1418,21 @@ function renderDundiesModalHtml(): string {
   const wingOrder: ZoneId[] = ["principal", "odoo", "cisco", "creativo", "automatizaciones"];
   const maxWeekly = weekly ? Math.max(1, ...wingOrder.map((z) => weekly[z] ?? 0)) : 1;
 
+  const rawHourly =
+    Array.isArray(stats?.hourlyActivity) && stats.hourlyActivity.length === 24
+      ? stats.hourlyActivity
+      : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  let peakHour = 15;
+  let peakVal = 0;
+  for (let h = 0; h < 24; h++) {
+    const v = Number(rawHourly[h] ?? 0);
+    if (v > peakVal) {
+      peakVal = v;
+      peakHour = h;
+    }
+  }
+  const maxHourly = Math.max(1, peakVal);
+
   return `
     <div class="dundies-backdrop" data-action="close-dundies">
       <section class="dundies-modal" role="dialog" aria-label="Trofeos Dundie y racha sin explosiones" data-stop-propagation="true">
@@ -1472,6 +1494,35 @@ function renderDundiesModalHtml(): string {
                </div>`
             : ""
         }
+
+        <div class="info-box">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+            <div class="section-label">⏰ Hora Pico del Día (BO · 24h)</div>
+            <span class="dundie-progress-text">
+              ${peakVal > 0 ? `🔥 Pico: ${String(peakHour).padStart(2, "0")}:00 (${peakVal})` : "Sin actividad registrada aún"}
+            </span>
+          </div>
+          <div class="hourly-chart" role="img" aria-label="Actividad por hora del día en hora de Bolivia">
+            ${rawHourly
+              .map((val, h) => {
+                const count = Math.max(0, Number(val ?? 0));
+                const pct = count > 0 ? Math.max(10, Math.round((count / maxHourly) * 100)) : 4;
+                const isPeak = peakVal > 0 && h === peakHour;
+                const hh = String(h).padStart(2, "0");
+                return `<div class="hourly-bar-col" title="${hh}:00 BO · ${count} eventos">
+                  <div class="hourly-bar-fill ${isPeak ? "peak" : count > 0 ? "active" : ""}" style="height:${pct}%;"></div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+          <div class="hourly-axis">
+            <span>00h</span>
+            <span>06h</span>
+            <span>12h</span>
+            <span>18h</span>
+            <span>23h</span>
+          </div>
+        </div>
 
         <div class="dundies-grid">
           ${dundies
@@ -1600,6 +1651,7 @@ function renderChrome(forceTopRender = true): void {
   const automations = snapshot.automations ?? [];
   const effectiveFilter = getEffectiveZoneFilter(snapshot);
   root.dataset.view = preferences.viewMode;
+  root.dataset.mapOnly = state.mapOnly && preferences.viewMode !== "mini" ? "true" : "false";
   sim.setSelectionAndFilter(state.selectedAgentId, effectiveFilter);
   sim.canvas.classList.toggle("zoomed", state.zoomed);
 
@@ -1641,6 +1693,8 @@ function renderChrome(forceTopRender = true): void {
   const ecoEnabled = preferences.ecoMode !== false;
   const ambientEnabled = Boolean(preferences.ambientSound);
   const notifEnabled = Boolean(preferences.desktopNotifications);
+  const userBirthday = preferences.userBirthdayMMDD ?? localFallbackPrefs.userBirthdayMMDD ?? null;
+  const [bdayMonth, bdayDay] = userBirthday && /^\d{2}-\d{2}$/.test(userBirthday) ? userBirthday.split("-") : ["", ""];
   const pluginHealth = snapshot.pluginHealth;
 
   if (forceTopRender || !editingTopControl || topSlot.children.length === 0) {
@@ -1682,14 +1736,17 @@ function renderChrome(forceTopRender = true): void {
           <button class="btn ${soundEnabled ? "active-sound" : ""}" data-action="toggle-sound" title="Activar o silenciar alertas sonoras 8-bit">
             ${soundEnabled ? "🔊 Sonido" : "🔇 Silencio"}
           </button>
-          <button class="btn dundie-btn ${unlockedCount > 0 ? "has-unlocked" : ""}" data-action="toggle-dundies" title="Ver Trofeos Dundie, Empleado del Mes y Carga Semanal">
+          <button class="btn dundie-btn ${unlockedCount > 0 ? "has-unlocked" : ""}" data-action="toggle-dundies" title="Ver Trofeos Dundie, Hora Pico y Carga Semanal">
             🏆 ${unlockedCount}/${totalDundies}
           </button>
           <button class="btn" data-action="toggle-theme" title="Alternar tema claro/oscuro">
             ${state.isDark ? "☀ Claro" : "☾ Oscuro"}
           </button>
-          <button class="btn" data-action="toggle-settings" title="Carpetas, Eco Mode, Mascota, Salud y Clima">
+          <button class="btn" data-action="toggle-settings" title="Carpetas, Eco Mode, Mascota, Cumpleaños y Clima">
             ⚙ Carpetas
+          </button>
+          <button class="btn ${state.mapOnly ? "active-sound" : ""}" data-action="toggle-map-only" title="Modo Solo Mapa / Pantalla Viva para segundo monitor (Esc para salir)">
+            🖥️ Solo Mapa
           </button>
           <button class="btn" data-action="set-view" data-view="mini" title="Cambiar a barra compacta (pausa el mapa 2D para ahorrar GPU y espacio al programar)">
             Mini-Widget ⤡
@@ -1839,6 +1896,30 @@ function renderChrome(forceTopRender = true): void {
                      <option value="parrot" ${petKind === "parrot" ? "selected" : ""}>🦜 Lorito cruceño</option>
                      <option value="none" ${petKind === "none" ? "selected" : ""}>🚫 Sin mascota</option>
                    </select>
+                 </div>
+                 <div class="settings-row">
+                   <span class="brand-sub" style="font-weight:700;">🎂 Tu cumpleaños:</span>
+                   <select id="birthday-month-select" class="settings-select" aria-label="Mes de cumpleaños">
+                     <option value="">Mes…</option>
+                     ${["01 Ene", "02 Feb", "03 Mar", "04 Abr", "05 May", "06 Jun", "07 Jul", "08 Ago", "09 Sep", "10 Oct", "11 Nov", "12 Dic"]
+                       .map((m) => {
+                         const val = m.slice(0, 2);
+                         return `<option value="${val}" ${bdayMonth === val ? "selected" : ""}>${m}</option>`;
+                       })
+                       .join("")}
+                   </select>
+                   <select id="birthday-day-select" class="settings-select" aria-label="Día de cumpleaños">
+                     <option value="">Día…</option>
+                     ${Array.from({ length: 31 }, (_, i) => {
+                       const val = String(i + 1).padStart(2, "0");
+                       return `<option value="${val}" ${bdayDay === val ? "selected" : ""}>${val}</option>`;
+                     }).join("")}
+                   </select>
+                   ${
+                     userBirthday
+                       ? `<button class="btn" data-action="clear-birthday" title="Quitar cumpleaños">✕</button>`
+                       : ""
+                   }
                  </div>
                </div>
 
@@ -2361,6 +2442,21 @@ root.addEventListener("click", (event) => {
     renderChrome(true);
     return;
   }
+  if (action === "toggle-map-only") {
+    state.mapOnly = !state.mapOnly;
+    if (state.mapOnly) {
+      state.settingsOpen = false;
+      showToast("🖥️ Modo Solo Mapa activado · Presiona Esc para volver");
+    }
+    renderChrome(false);
+    return;
+  }
+  if (action === "clear-birthday") {
+    sim.setUserBirthdayMMDD(null);
+    void updatePreferences({ userBirthdayMMDD: null });
+    showToast("🎂 Cumpleaños limpiado");
+    return;
+  }
   if (action === "filter-zone") {
     const zone = actionEl.dataset.zone as ZoneId | "all" | undefined;
     if (zone) void updatePreferences({ activeZoneFilter: zone });
@@ -2450,6 +2546,20 @@ root.addEventListener("change", (event) => {
             ? "🦜 ¡Lorito cruceño adoptado en la oficina!"
             : "Mascota retirada",
     );
+  } else if (target.id === "birthday-month-select" || target.id === "birthday-day-select") {
+    const mEl = document.getElementById("birthday-month-select") as HTMLSelectElement | null;
+    const dEl = document.getElementById("birthday-day-select") as HTMLSelectElement | null;
+    const mm = mEl?.value ?? "";
+    const dd = dEl?.value ?? "";
+    if (mm && dd) {
+      const mmdd = `${mm}-${dd}`;
+      sim.setUserBirthdayMMDD(mmdd);
+      void updatePreferences({ userBirthdayMMDD: mmdd });
+      showToast(`🎂 Cumpleaños guardado (${mmdd}) · ¡Habrá torta y gorritos ese día!`);
+    } else if (!mm && !dd) {
+      sim.setUserBirthdayMMDD(null);
+      void updatePreferences({ userBirthdayMMDD: null });
+    }
   } else if (target.id === "office-skin-select") {
     const skin = target.value as OfficeSkinId;
     sim.setSkin(skin);
@@ -2542,6 +2652,11 @@ window.addEventListener("keydown", (event) => {
   }
   if (state.selectedAgentId) {
     closeInspector();
+    return;
+  }
+  if (state.mapOnly) {
+    state.mapOnly = false;
+    renderChrome(false);
   }
 });
 

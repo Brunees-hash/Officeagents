@@ -57,7 +57,7 @@ export interface CharacterEffects {
   turbo?: boolean;
   shiverScarf?: boolean;
   sunglasses?: boolean;
-  seasonalHat?: "camba" | "santa" | "carnaval" | "halloween" | null;
+  seasonalHat?: "camba" | "santa" | "carnaval" | "halloween" | "party" | null;
   gossipBeat?: 0 | 1 | 2 | null;
   sprintBob?: boolean;
 }
@@ -860,6 +860,14 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, cx + 3, headTop - 4, 2, 3, "#18181b");
     px(ctx, cx - 1, headTop - 3, 3, 2, "#f97316");
     px(ctx, cx, headTop - 4, 1, 1, "#22c55e");
+  } else if (effects?.seasonalHat === "party") {
+    // #14 Birthday Party Cone Hat with colorful stripes & golden pom-pom!
+    px(ctx, cx - 4, headTop - 1, 8, 2, "#ec4899");
+    px(ctx, cx - 3, headTop - 3, 6, 2, "#38bdf8");
+    px(ctx, cx - 2, headTop - 5, 4, 2, "#a855f7");
+    px(ctx, cx - 1, headTop - 6, 2, 1, "#f97316");
+    px(ctx, cx - 1, headTop - 8, 2, 2, "#facc15"); // golden pom-pom
+    px(ctx, cx, headTop - 8, 1, 1, "#fef9c3");
   } else {
     // Artist Beret
     if (appearance.beret) {
@@ -1569,4 +1577,55 @@ export function getAgentPixelPortraitUrl(
   portraitCache.set(key, url);
   return url;
 }
+
+/**
+ * #9 Crisp executive appearance for the visiting Regional Auditor NPC.
+ */
+export function getAuditorNpcAppearance(): PixelAppearance {
+  return {
+    skin: "#eab68e",
+    hair: "#94a3b8",
+    hairStyle: "parted",
+    jacket: "#0f172a",
+    shirt: "#f8fafc",
+    tie: "#991b1b",
+    pants: "#020617",
+    glasses: false,
+    headset: false,
+    beret: false,
+  };
+}
+
+/**
+ * #16 Circular dark-slate robotic vacuum cleaner (Roomba) with blinking green status LED & spinning side whisker!
+ */
+export function drawPixelRoomba(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  animTime: number,
+): void {
+  const cx = Math.round(x);
+  const cy = Math.round(y);
+  // Subtle oval floor drop shadow
+  px(ctx, cx - 6, cy - 1, 12, 4, "rgba(2, 6, 23, 0.32)");
+  // Spinning front-side sweeper whisker bristles
+  const whiskPhase = Math.floor(animTime * 14) % 4;
+  const wx = whiskPhase === 0 ? cx - 7 : whiskPhase === 1 ? cx - 6 : whiskPhase === 2 ? cx + 6 : cx + 5;
+  const wy = whiskPhase % 2 === 0 ? cy - 2 : cy;
+  px(ctx, wx, wy, 2, 1, "#94a3b8");
+  // Dark metallic circular disc body (12x7 isometric-oval disc)
+  px(ctx, cx - 4, cy - 6, 8, 7, "#0f172a");
+  px(ctx, cx - 6, cy - 5, 12, 5, "#0f172a");
+  px(ctx, cx - 5, cy - 5, 10, 4, "#334155");
+  px(ctx, cx - 4, cy - 5, 8, 2, "#475569"); // top metallic highlight bevel
+  // Inner brush ring
+  px(ctx, cx - 3, cy - 4, 6, 3, "#1e293b");
+  // Blinking green active clean LED in center
+  const ledOn = Math.floor(animTime * 4) % 3 !== 0;
+  px(ctx, cx - 1, cy - 3, 2, 1, ledOn ? "#4ade80" : "#15803d");
+  // Tiny front bumper sensor shine
+  px(ctx, cx + 3, cy - 4, 1, 1, "#94a3b8");
+}
+
 

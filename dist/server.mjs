@@ -32559,7 +32559,8 @@ function createEmptyStats() {
     dundieUnlockedAt: {},
     seenTurnKeys: [],
     dailyZoneCountsBo: {},
-    deskTaskCounts: {}
+    deskTaskCounts: {},
+    hourlyCountsBo: Array.from({ length: 24 }, () => 0)
   };
 }
 var EnvironmentService = class {
@@ -32647,7 +32648,8 @@ var EnvironmentService = class {
             dundieUnlockedAt: raw.dundieUnlockedAt && typeof raw.dundieUnlockedAt === "object" ? { ...raw.dundieUnlockedAt } : {},
             seenTurnKeys: Array.isArray(raw.seenTurnKeys) ? raw.seenTurnKeys.filter((k2) => typeof k2 === "string").slice(-MAX_SEEN_TURN_KEYS) : [],
             dailyZoneCountsBo: raw.dailyZoneCountsBo && typeof raw.dailyZoneCountsBo === "object" ? { ...raw.dailyZoneCountsBo } : {},
-            deskTaskCounts: raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {}
+            deskTaskCounts: raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {},
+            hourlyCountsBo: Array.isArray(raw.hourlyCountsBo) && raw.hourlyCountsBo.length === 24 ? raw.hourlyCountsBo.map((v2) => typeof v2 === "number" && Number.isFinite(v2) ? Math.max(0, v2) : 0) : Array.from({ length: 24 }, () => 0)
           };
         }
       }
@@ -32771,6 +32773,7 @@ var EnvironmentService = class {
       nightOwlCount: this.stats.nightOwlCount,
       dundies,
       weeklyByZone: this.computeWeeklyByZone(todayBo),
+      hourlyActivity: [...this.stats.hourlyCountsBo],
       employeeOfTheMonth: this.pickEmployeeOfMonth()
     };
   }
@@ -33010,6 +33013,9 @@ var EnvironmentService = class {
           }
           const dayBucket = this.stats.dailyZoneCountsBo[todayBo];
           dayBucket[agent.zone] = (dayBucket[agent.zone] ?? 0) + 1;
+          if (clock.hour >= 0 && clock.hour < 24) {
+            this.stats.hourlyCountsBo[clock.hour] = (this.stats.hourlyCountsBo[clock.hour] ?? 0) + 1;
+          }
           for (const k2 of Object.keys(this.stats.dailyZoneCountsBo)) {
             if (diffCalendarDaysBo(k2, todayBo) > 14) {
               delete this.stats.dailyZoneCountsBo[k2];
@@ -33139,7 +33145,8 @@ var DEFAULT_PREFERENCES = {
   desktopNotifications: false,
   ambientSound: false,
   officePet: "dog",
-  agentCustomizations: {}
+  agentCustomizations: {},
+  userBirthdayMMDD: null
 };
 function resolveDataDir() {
   const args = process.argv.slice(2);
@@ -33390,7 +33397,8 @@ async function main() {
             hair: external_exports.string().max(16).optional(),
             hairStyle: external_exports.enum(["short", "long", "bun", "center_part", "tousled"]).optional()
           })
-        ).optional()
+        ).optional(),
+        userBirthdayMMDD: external_exports.string().max(10).nullable().optional()
       },
       _meta: {
         ui: {
@@ -33399,6 +33407,7 @@ async function main() {
       }
     },
     async (args) => {
+      const cleanedBirthday = args.userBirthdayMMDD !== void 0 ? args.userBirthdayMMDD && /^\d{2}-\d{2}$/.test(args.userBirthdayMMDD.trim()) ? args.userBirthdayMMDD.trim() : null : void 0;
       const cleanedCustomizations = args.agentCustomizations !== void 0 ? Object.fromEntries(
         Object.entries(args.agentCustomizations).map(([k2, v2]) => {
           const clean = {
@@ -33431,7 +33440,8 @@ async function main() {
         ...args.desktopNotifications !== void 0 ? { desktopNotifications: args.desktopNotifications } : {},
         ...args.ambientSound !== void 0 ? { ambientSound: args.ambientSound } : {},
         ...args.officePet !== void 0 ? { officePet: args.officePet } : {},
-        ...cleanedCustomizations !== void 0 ? { agentCustomizations: cleanedCustomizations } : {}
+        ...cleanedCustomizations !== void 0 ? { agentCustomizations: cleanedCustomizations } : {},
+        ...cleanedBirthday !== void 0 ? { userBirthdayMMDD: cleanedBirthday } : {}
       };
       savePreferences(dataDir, preferences);
       const snapshot = getSnapshot();

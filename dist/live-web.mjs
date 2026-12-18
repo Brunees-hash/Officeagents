@@ -3776,7 +3776,8 @@ function createEmptyStats() {
     dundieUnlockedAt: {},
     seenTurnKeys: [],
     dailyZoneCountsBo: {},
-    deskTaskCounts: {}
+    deskTaskCounts: {},
+    hourlyCountsBo: Array.from({ length: 24 }, () => 0)
   };
 }
 var EnvironmentService = class {
@@ -3864,7 +3865,8 @@ var EnvironmentService = class {
             dundieUnlockedAt: raw.dundieUnlockedAt && typeof raw.dundieUnlockedAt === "object" ? { ...raw.dundieUnlockedAt } : {},
             seenTurnKeys: Array.isArray(raw.seenTurnKeys) ? raw.seenTurnKeys.filter((k) => typeof k === "string").slice(-MAX_SEEN_TURN_KEYS) : [],
             dailyZoneCountsBo: raw.dailyZoneCountsBo && typeof raw.dailyZoneCountsBo === "object" ? { ...raw.dailyZoneCountsBo } : {},
-            deskTaskCounts: raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {}
+            deskTaskCounts: raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {},
+            hourlyCountsBo: Array.isArray(raw.hourlyCountsBo) && raw.hourlyCountsBo.length === 24 ? raw.hourlyCountsBo.map((v) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0) : Array.from({ length: 24 }, () => 0)
           };
         }
       }
@@ -3988,6 +3990,7 @@ var EnvironmentService = class {
       nightOwlCount: this.stats.nightOwlCount,
       dundies,
       weeklyByZone: this.computeWeeklyByZone(todayBo),
+      hourlyActivity: [...this.stats.hourlyCountsBo],
       employeeOfTheMonth: this.pickEmployeeOfMonth()
     };
   }
@@ -4227,6 +4230,9 @@ var EnvironmentService = class {
           }
           const dayBucket = this.stats.dailyZoneCountsBo[todayBo];
           dayBucket[agent.zone] = (dayBucket[agent.zone] ?? 0) + 1;
+          if (clock.hour >= 0 && clock.hour < 24) {
+            this.stats.hourlyCountsBo[clock.hour] = (this.stats.hourlyCountsBo[clock.hour] ?? 0) + 1;
+          }
           for (const k of Object.keys(this.stats.dailyZoneCountsBo)) {
             if (diffCalendarDaysBo(k, todayBo) > 14) {
               delete this.stats.dailyZoneCountsBo[k];
@@ -4325,7 +4331,8 @@ var DEFAULT_PREFERENCES = {
   desktopNotifications: false,
   ambientSound: false,
   officePet: "dog",
-  agentCustomizations: {}
+  agentCustomizations: {},
+  userBirthdayMMDD: null
 };
 var preferences = { ...DEFAULT_PREFERENCES };
 var watcher = new BrainWatcher(dataDir);

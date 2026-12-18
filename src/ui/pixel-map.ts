@@ -188,6 +188,9 @@ export const OFFICE_POIS: Record<string, GridPoint> = {
   creativeHotDesk1: { tx: 9, ty: 21, facing: "down" },
   hallwayChatA: { tx: 22, ty: 19, facing: "right" },
   hallwayChatB: { tx: 24, ty: 19, facing: "left" },
+  techRoom: { tx: 29, ty: 3, facing: "up" },
+  pingPongLeft: { tx: 27, ty: 6, facing: "right" },
+  pingPongRight: { tx: 30, ty: 6, facing: "left" },
 };
 
 /**
@@ -1074,11 +1077,19 @@ export function drawWindowWeatherAndLighting(
   animTime: number,
   activeMonitors: Array<{ x: number; y: number }>,
   activeWings?: ReadonlySet<ZoneId>,
+  extra?: {
+    temperatureC?: number;
+    blackoutActive?: boolean;
+    blackoutFlash?: boolean;
+  },
 ): void {
   const wx = 3 * 16 + 1;
   const wy = 11;
   const ww = 40;
   const wh = 20;
+  const tempC = extra?.temperatureC ?? 24;
+  const blackoutActive = Boolean(extra?.blackoutActive);
+  const blackoutFlash = Boolean(extra?.blackoutFlash);
 
   const stormCycle = animTime % 5.5;
   const lightningFlash =
@@ -1290,9 +1301,128 @@ export function drawWindowWeatherAndLighting(
   }
   pxRect(ctx, wx + 4, wy + 1, 1, wh - 2, "rgba(214, 207, 194, 0.75)");
   pxRect(ctx, wx + ww - 5, wy + 1, 1, wh - 2, "rgba(214, 207, 194, 0.75)");
+
+  // #20 Window corner frost crystals in snow / ice_age / hail / chilly weather (<= 18°C)!
+  const hasFrost =
+    weather === "snow" ||
+    weather === "ice_age" ||
+    weather === "hail" ||
+    tempC <= 18;
+  if (hasFrost) {
+    const deepIce = weather === "ice_age" || weather === "snow";
+    const fCol1 = deepIce ? "rgba(224, 242, 254, 0.92)" : "rgba(224, 242, 254, 0.76)";
+    const fCol2 = deepIce ? "rgba(186, 230, 253, 0.78)" : "rgba(186, 230, 253, 0.56)";
+    // Top-left corner frost
+    pxRect(ctx, wx, wy, 9, 2, fCol1);
+    pxRect(ctx, wx, wy + 2, 5, 2, fCol2);
+    pxRect(ctx, wx, wy + 4, 2, 3, fCol2);
+    // Top-right corner frost
+    pxRect(ctx, wx + ww - 9, wy, 9, 2, fCol1);
+    pxRect(ctx, wx + ww - 5, wy + 2, 5, 2, fCol2);
+    pxRect(ctx, wx + ww - 2, wy + 4, 2, 3, fCol2);
+    // Bottom-left corner frost
+    pxRect(ctx, wx, wy + wh - 2, 10, 2, fCol1);
+    pxRect(ctx, wx, wy + wh - 4, 6, 2, fCol2);
+    pxRect(ctx, wx, wy + wh - 7, 2, 3, fCol2);
+    // Bottom-right corner frost
+    pxRect(ctx, wx + ww - 10, wy + wh - 2, 10, 2, fCol1);
+    pxRect(ctx, wx + ww - 6, wy + wh - 4, 6, 2, fCol2);
+    pxRect(ctx, wx + ww - 2, wy + wh - 7, 2, 3, fCol2);
+    // Sparkling ice crystal specks
+    if (Math.floor(animTime * 3) % 2 === 0) {
+      pxRect(ctx, wx + 3, wy + 1, 1, 1, "#ffffff");
+      pxRect(ctx, wx + ww - 4, wy + wh - 2, 1, 1, "#ffffff");
+    }
+  }
   ctx.restore();
 
-  // 2. Ambient indoor lighting based on Bolivia day period & weather
+  // #19 Diagonal sunbeams streaming into Gerencia from the office window based on time of day!
+  if (
+    !blackoutActive &&
+    !effectiveDarkIndoor &&
+    (weather === "clear" || weather === "partly_cloudy" || weather === "rainbow" || weather === "heatwave")
+  ) {
+    ctx.save();
+    if (dayPeriod === "morning") {
+      // Soft crisp warm-white morning beam angling down-left across Gerencia floor
+      const beamGrad = ctx.createLinearGradient(wx + 20, wy + wh, wx - 16, wy + wh + 86);
+      beamGrad.addColorStop(0, weather === "heatwave" ? "rgba(254, 240, 138, 0.28)" : "rgba(254, 252, 232, 0.22)");
+      beamGrad.addColorStop(0.6, "rgba(254, 249, 195, 0.10)");
+      beamGrad.addColorStop(1, "rgba(254, 249, 195, 0)");
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(wx + 1, wy + wh);
+      ctx.lineTo(wx + ww - 1, wy + wh);
+      ctx.lineTo(wx + ww - 16, wy + wh + 86);
+      ctx.lineTo(wx - 28, wy + wh + 86);
+      ctx.closePath();
+      ctx.fill();
+      // Subtle sun-mote dust speck floating inside morning beam
+      const moteY = wy + wh + 18 + Math.round(((animTime * 4) % 44));
+      pxRect(ctx, wx + 6 + Math.round(Math.sin(animTime * 1.6) * 4), moteY, 1, 1, "rgba(255,255,255,0.65)");
+    } else if (dayPeriod === "afternoon") {
+      // Longer golden-orange afternoon beam angling down-right over Michael's desk
+      const beamGrad = ctx.createLinearGradient(wx + 18, wy + wh, wx + ww + 44, wy + wh + 98);
+      beamGrad.addColorStop(0, "rgba(251, 191, 36, 0.28)");
+      beamGrad.addColorStop(0.55, "rgba(251, 146, 60, 0.13)");
+      beamGrad.addColorStop(1, "rgba(251, 146, 60, 0)");
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(wx + 2, wy + wh);
+      ctx.lineTo(wx + ww, wy + wh);
+      ctx.lineTo(wx + ww + 58, wy + wh + 98);
+      ctx.lineTo(wx + 18, wy + wh + 98);
+      ctx.closePath();
+      ctx.fill();
+      const moteY = wy + wh + 22 + Math.round(((animTime * 3.5) % 48));
+      pxRect(ctx, wx + 36 + Math.round(Math.cos(animTime * 1.5) * 4), moteY, 1, 1, "rgba(254,240,138,0.75)");
+    }
+    ctx.restore();
+  }
+
+  // 2. #8 Full Electrical Blackout + UPS Battery Monitor Glow & Cisco Emergency Rack Beacons!
+  if (blackoutActive) {
+    ctx.save();
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(2, 6, 18, 0.80)");
+
+    // Active monitors stay illuminated via UPS backup battery pools!
+    for (const mon of activeMonitors) {
+      const mx = mon.x + 5;
+      const my = mon.y + 4;
+      const upsGrad = ctx.createRadialGradient(mx, my, 2, mx, my, 30);
+      upsGrad.addColorStop(0, "rgba(56, 189, 248, 0.45)");
+      upsGrad.addColorStop(0.5, "rgba(14, 165, 233, 0.18)");
+      upsGrad.addColorStop(1, "rgba(14, 165, 233, 0)");
+      ctx.fillStyle = upsGrad;
+      ctx.fillRect(mx - 30, my - 30, 60, 60);
+    }
+
+    // Urgent blinking red/amber UPS emergency light pulsing at Cisco Catalyst Rack (tx: 22..23, ty: 10..12)
+    const rackCx = 22 * 16 + 15;
+    const rackCy = 10 * 16 + 26;
+    const alertBlink = Math.floor(animTime * 6) % 2 === 0;
+    const rackGrad = ctx.createRadialGradient(rackCx, rackCy, 4, rackCx, rackCy, 56);
+    rackGrad.addColorStop(0, alertBlink ? "rgba(239, 68, 68, 0.62)" : "rgba(245, 158, 11, 0.46)");
+    rackGrad.addColorStop(0.55, alertBlink ? "rgba(239, 68, 68, 0.20)" : "rgba(245, 158, 11, 0.12)");
+    rackGrad.addColorStop(1, "rgba(239, 68, 68, 0)");
+    ctx.fillStyle = rackGrad;
+    ctx.fillRect(rackCx - 56, rackCy - 56, 112, 112);
+
+    // Subtle green emergency EXIT sign glow above main entrance door
+    const exitGrad = ctx.createRadialGradient(14, 12 * 16 + 12, 2, 14, 12 * 16 + 12, 26);
+    exitGrad.addColorStop(0, "rgba(74, 222, 128, 0.42)");
+    exitGrad.addColorStop(1, "rgba(74, 222, 128, 0)");
+    ctx.fillStyle = exitGrad;
+    ctx.fillRect(0, 12 * 16 - 14, 42, 52);
+
+    ctx.restore();
+    if (lightningFlash) {
+      pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(224, 242, 254, 0.14)");
+    }
+    return;
+  }
+
+  // 2b. Ambient indoor lighting based on Bolivia day period & weather
   if (weather === "apocalypse") {
     pxRect(ctx, 0, 0, WORLD_W, WORLD_H, lightningFlash ? "rgba(252, 165, 165, 0.22)" : "rgba(185, 28, 28, 0.14)");
   } else if (weather === "heatwave") {
@@ -1371,7 +1501,9 @@ export function drawWindowWeatherAndLighting(
     ctx.restore();
   }
 
-  if (lightningFlash) {
+  if (blackoutFlash) {
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(254, 249, 195, 0.30)");
+  } else if (lightningFlash) {
     pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(224, 242, 254, 0.08)");
   }
 }
@@ -2459,12 +2591,13 @@ export interface WingDynamicPropsOptions {
   ciscoAlertActive: boolean;
   bloomedPlants: Record<string, number>;
   jelloDeskId: string | null;
+  dailyDeskTasks?: Record<string, number>;
   animTime: number;
 }
 
 /**
  * Draws dynamic wing-specific props: Odoo folder stacks & OK stamp, Pam's easel artwork variations,
- * Cisco rack alert border, bloomed flowers on watered plants, and the rare Jello stapler prank.
+ * Cisco rack alert border, bloomed flowers on watered plants, rare Jello stapler prank, and daily desk life (#26).
  */
 export function drawWingDynamicProps(
   ctx: CanvasRenderingContext2D,
@@ -2571,6 +2704,44 @@ export function drawWingDynamicProps(
     pxRect(ctx, jx + 2, jy + 2, 5, 1, "#cbd5e1");
     pxRect(ctx, jx + 3, jy + 3, 4, 1, "#475569");
   }
+
+  // 6. #26 Daily Desk Life: desks subtly accumulate mugs, folders & sticky notes over a productive day (spotless each morning!)
+  if (opts.dailyDeskTasks) {
+    for (const [deskId, rawCount] of Object.entries(opts.dailyDeskTasks)) {
+      const count = Math.max(0, Math.floor(rawCount));
+      const station = DESK_STATIONS[deskId];
+      if (!station || count <= 0) continue;
+      const mx = station.monitorPx.x;
+      const my = station.monitorPx.y;
+
+      // Level 1+: Used ceramic coffee mug on left side of desk
+      pxRect(ctx, mx - 8, my + 3, 4, 4, "#f8fafc");
+      pxRect(ctx, mx - 7, my + 3, 2, 1, "#78350f");
+      pxRect(ctx, mx - 4, my + 4, 1, 2, "#cbd5e1");
+
+      // Level 2+: Stacked project folders neatly beside the mug
+      if (count >= 2) {
+        pxRect(ctx, mx - 16, my + 4, 7, 2, "#d97706");
+        pxRect(ctx, mx - 15, my + 2, 7, 2, "#0d9488");
+        pxRect(ctx, mx - 14, my + 2, 5, 1, "#99f6e4");
+      }
+
+      // Level 3+: Bright yellow sticky-note pad + tiny pen cup on right side (avoids Jello if active!)
+      if (count >= 3) {
+        const rightFree = opts.jelloDeskId !== deskId;
+        const sx = rightFree ? mx + 12 : mx - 15;
+        const sy = rightFree ? my + 3 : my - 1;
+        pxRect(ctx, sx, sy, 4, 4, "#fde047");
+        pxRect(ctx, sx + 1, sy + 1, 2, 1, "#ca8a04");
+        if (rightFree) {
+          // Tiny pen cup with red/blue pen tips
+          pxRect(ctx, sx + 5, sy + 1, 3, 3, "#475569");
+          pxRect(ctx, sx + 5, sy - 1, 1, 2, "#ef4444");
+          pxRect(ctx, sx + 7, sy - 1, 1, 2, "#38bdf8");
+        }
+      }
+    }
+  }
 }
 
 export interface OfficeV15PropsOptions {
@@ -2583,20 +2754,27 @@ export interface OfficeV15PropsOptions {
   automationsCount: number;
   employeeOfMonth?: { name: string; zone: ZoneId; tasksCompleted: number } | null;
   temperatureC: number;
+  weatherCondition?: WeatherCondition;
   fireDrillActive: boolean;
-  deliveryKind: "saltenas" | "pizza" | null;
+  deliveryKind: "saltenas" | "pizza" | "hardware" | null;
   deliveryTableTimer: number;
+  xeroxJammed?: boolean;
+  pingPongActive?: boolean;
+  birthdayActive?: boolean;
+  techRoomOccupied?: boolean;
+  hardwareBoxPresent?: boolean;
 }
 
 /**
- * Renders v1.5.0 dynamic office props:
+ * Renders dynamic office props:
  * - #11 Live Whiteboard Bar Chart by Wing + Sticky-Notes
- * - #10 Reception Streak Plant growing with explosion-free days (sprout -> flowers -> Mini Palmera Cruceña)
- * - #19 Break-table Salteñas / Pizza delivery box
- * - #20 Hot-weather spinning fan
- * - #22 Illuminated Reception Dundie Trophy Showcase
- * - #24 Wall-mounted Red Fire Extinguisher (3-click Easter egg)
- * - #26 "Empleado del Mes" Wall Portrait Plaque
+ * - #10 Reception Streak Plant growing with explosion-free days
+ * - #15 Technical closet door with green/red "Ocupado" lamp
+ * - #20 Wall-mounted Split AC unit with fluttering ribbons (>=29°C / heatwave)
+ * - #10 Xerox Copier paper jam sheets & blinking red/orange LED
+ * - #12 Break Room mini Ping-Pong table with animated ball
+ * - #14 Birthday Cake with flickering candles
+ * - #24 Reception hardware delivery box
  */
 export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV15PropsOptions): void {
   // 1. #11 Live Whiteboard Bar Chart by Wing + Sticky Notes on Conference Back Wall (14*16+2 .. +70, y: 12..32)
@@ -2686,6 +2864,55 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
   // Twinkling gold star badge in frame corner
   const starBright = Math.floor(opts.animTime * 3) % 2 === 0;
   pxRect(ctx, pxFrameX + 12, pxFrameY + 3, 3, 3, starBright ? "#fef08a" : "#facc15");
+
+  // 2b. #15 Technical Closet Door + Green/Red "Ocupado" Status Lamp on Back Wall at tx: 29 (x: 465, y: 16)
+  const trX = 29 * 16 + 1;
+  const trY = 16;
+  // Status lamp housing right above doorframe (y: 10..14)
+  pxRect(ctx, trX + 4, trY - 6, 6, 4, "#1e293b");
+  const trOccupied = Boolean(opts.techRoomOccupied);
+  const trBlink = Math.floor(opts.animTime * 4) % 2 === 0;
+  pxRect(ctx, trX + 5, trY - 5, 4, 2, trOccupied ? (trBlink ? "#ef4444" : "#b91c1c") : "#22c55e");
+  if (trOccupied) {
+    pxRect(ctx, trX + 3, trY - 6, 8, 5, "rgba(239, 68, 68, 0.24)");
+  } else {
+    pxRect(ctx, trX + 4, trY - 6, 6, 4, "rgba(34, 197, 94, 0.16)");
+  }
+  // Steel utility door frame + panel + louver vents + brass handle
+  pxRect(ctx, trX, trY, 14, 31, "#334155");
+  pxRect(ctx, trX + 1, trY + 1, 12, 30, "#64748b");
+  pxRect(ctx, trX + 2, trY + 2, 10, 28, "#475569");
+  pxRect(ctx, trX + 4, trY + 5, 6, 1, "#1e293b");
+  pxRect(ctx, trX + 4, trY + 7, 6, 1, "#1e293b");
+  pxRect(ctx, trX + 4, trY + 9, 6, 1, "#1e293b");
+  pxRect(ctx, trX + 10, trY + 16, 2, 3, "#facc15"); // handle
+
+  // 2c. #20 Wall-Mounted Split AC Unit on Back Wall (tx: 32..33, y: 11) + Fluttering Ribbons in Heat!
+  const acX = 32 * 16 + 2;
+  const acY = 11;
+  const acCooling = opts.temperatureC >= 29 || opts.weatherCondition === "heatwave";
+  pxRect(ctx, acX, acY + 10, 30, 2, "rgba(0,0,0,0.18)"); // subtle drop shadow
+  pxRect(ctx, acX, acY, 30, 10, "#e2e8f0");
+  pxRect(ctx, acX + 1, acY + 1, 28, 7, "#f8fafc");
+  pxRect(ctx, acX + 2, acY + 7, 26, 2, "#334155"); // dark airflow louver vent
+  pxRect(ctx, acX + 25, acY + 3, 2, 2, acCooling ? "#38bdf8" : "#94a3b8"); // power LED
+  if (acCooling) {
+    // Active cool breeze louver highlight + 2 animated fluttering ribbons underneath!
+    pxRect(ctx, acX + 3, acY + 8, 24, 1, "#7dd3fc");
+    const waveA = Math.round(Math.sin(opts.animTime * 11) * 1.4);
+    const waveB = Math.round(Math.cos(opts.animTime * 12.5) * 1.4);
+    // Left fluttering ribbon
+    pxRect(ctx, acX + 7, acY + 10, 1, 3, "#38bdf8");
+    pxRect(ctx, acX + 7 + waveA, acY + 13, 1, 3, "#bae6fd");
+    pxRect(ctx, acX + 7 - waveA, acY + 16, 1, 2, "rgba(186, 230, 253, 0.7)");
+    // Right fluttering ribbon
+    pxRect(ctx, acX + 21, acY + 10, 1, 3, "#38bdf8");
+    pxRect(ctx, acX + 21 + waveB, acY + 13, 1, 3, "#bae6fd");
+    pxRect(ctx, acX + 21 - waveB, acY + 16, 1, 2, "rgba(186, 230, 253, 0.7)");
+    // Crisp drifting cold mist pixel
+    const chillDrop = Math.floor(opts.animTime * 9) % 7;
+    pxRect(ctx, acX + 14 + waveA, acY + 11 + chillDrop, 2, 1, "rgba(224, 242, 254, 0.65)");
+  }
 
   // 3. Reception Illuminated Dundie Glass Showcase (#22) at tx: 2..3, ty: 11..12
   const sx = 2 * 16 + 2;
@@ -2780,6 +3007,34 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
   pxRect(ctx, ex + 2 + shakeX, ey, 2, 2, "#cbd5e1"); // Valve
   pxRect(ctx, ex + 4 + shakeX, ey + 1, 3, 1, "#0f172a"); // Hose nozzle
 
+  // 4b. #10 Xerox Copier Paper Jam Alert LED + Stuck Flying Sheets (tx: 10, ty: 11)
+  if (opts.xeroxJammed) {
+    const cx = 10 * 16;
+    const cy = 11 * 16 - 2;
+    const jamBlink = Math.floor(opts.animTime * 8) % 2 === 0;
+    const rattle = jamBlink ? 1 : 0;
+    // Blinking red/orange jam LED on copier lid
+    pxRect(ctx, cx + 13 + rattle, cy + 2, 3, 2, jamBlink ? "#ef4444" : "#f97316");
+    pxRect(ctx, cx + 12 + rattle, cy + 1, 5, 4, jamBlink ? "rgba(239, 68, 68, 0.35)" : "rgba(249, 115, 22, 0.25)");
+    // Crooked jammed paper sheets sticking out & fluttering from top tray!
+    const flap = Math.round(Math.sin(opts.animTime * 14));
+    pxRect(ctx, cx + 3 + rattle, cy - 3, 7, 4, "#ffffff");
+    pxRect(ctx, cx + 4 + rattle, cy - 2, 5, 1, "#cbd5e1");
+    pxRect(ctx, cx + 16, cy + 2 + flap, 6, 4, "#f8fafc");
+    pxRect(ctx, cx + 18, cy - 2 - flap, 5, 3, "#ffffff");
+  }
+
+  // 4c. #24 Reception Hardware Delivery Box resting on Reception Counter (tx: 7, ty: 14)
+  if (opts.hardwareBoxPresent) {
+    const hx = 7 * 16 + 2;
+    const hy = 14 * 16 - 6;
+    pxRect(ctx, hx, hy + 1, 10, 7, "#92400e");
+    pxRect(ctx, hx + 1, hy, 8, 6, "#d97706");
+    pxRect(ctx, hx + 1, hy + 2, 8, 1, "#fef3c7"); // packing tape
+    pxRect(ctx, hx + 6, hy + 3, 3, 2, "#22c55e"); // green shipping barcode tag
+    pxRect(ctx, hx + 2, hy + 4, 2, 1, "#38bdf8"); // Cisco cyan tech mark
+  }
+
   // 5. Hot-Weather Desk/Pedestal Fan (#20) near Reception when temp >= 29C
   if (opts.temperatureC >= 29) {
     const fx = 9 * 16 + 2;
@@ -2797,8 +3052,37 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
     }
   }
 
+  // 5b. #12 Mini Pixel Ping-Pong Table on Open Break Room Floor (tx: 28..29, ty: 6)
+  if (opts.pingPongActive) {
+    const px = 28 * 16 + 2;
+    const py = 6 * 16 + 1;
+    // Drop shadow + dark folding legs
+    pxRect(ctx, px + 1, py + 13, 26, 3, "rgba(0,0,0,0.24)");
+    pxRect(ctx, px + 3, py + 11, 2, 4, "#334155");
+    pxRect(ctx, px + 23, py + 11, 2, 4, "#334155");
+    // Tournament-blue table top with crisp white outline & center stripe
+    pxRect(ctx, px, py, 28, 12, "#1e3a8a");
+    pxRect(ctx, px + 1, py + 1, 26, 10, "#2563eb");
+    pxRect(ctx, px + 1, py + 1, 26, 1, "#f8fafc");
+    pxRect(ctx, px + 1, py + 10, 26, 1, "#f8fafc");
+    pxRect(ctx, px + 1, py + 5, 26, 1, "rgba(248, 250, 252, 0.55)");
+    // Center mesh net
+    pxRect(ctx, px + 13, py - 1, 2, 13, "#e2e8f0");
+    pxRect(ctx, px + 13, py, 2, 11, "rgba(15, 23, 42, 0.45)");
+    // Animated bouncing white ping-pong ball arcing back and forth!
+    const t = (opts.animTime * 2.2) % 2;
+    const prog = t < 1 ? t : 2 - t; // 0 -> 1 -> 0
+    const ballX = Math.round(px + 3 + prog * 21);
+    const arc = Math.abs(Math.sin(prog * Math.PI)) * 6;
+    const ballY = Math.round(py + 4 - arc);
+    pxRect(ctx, ballX, py + 6, 2, 1, "rgba(0,0,0,0.28)"); // tiny ball shadow on table
+    pxRect(ctx, ballX, ballY, 2, 2, "#ffffff");
+  }
+
   // 6. Delivery Salteñas / Pizza Box on Break Table (#19)
-  if (opts.deliveryTableTimer > 0 && opts.deliveryKind) {
+  const hasFoodOnTableA =
+    opts.deliveryTableTimer > 0 && (opts.deliveryKind === "saltenas" || opts.deliveryKind === "pizza");
+  if (hasFoodOnTableA) {
     const bx = 32 * 16 + 2;
     const by = 6 * 16 + 4;
     pxRect(ctx, bx, by, 11, 7, "#78350f");
@@ -2807,6 +3091,29 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
     const st = Math.floor(opts.animTime * 4) % 2;
     pxRect(ctx, bx + 3 + st, by - 2, 1, 2, "rgba(255,255,255,0.8)");
     pxRect(ctx, bx + 7 - st, by - 3, 1, 2, "rgba(255,255,255,0.65)");
+  }
+
+  // 7. #14 Birthday Cake with Flickering Candles on Break Table A (or Table B if food box is on Table A!)
+  if (opts.birthdayActive) {
+    const cakeTx = hasFoodOnTableA ? 36 : 32;
+    const cx = cakeTx * 16 + 2;
+    const cy = 6 * 16 + 2;
+    // Ceramic plate + bottom frosted layer + top berry layer
+    pxRect(ctx, cx, cy + 7, 12, 2, "#e2e8f0");
+    pxRect(ctx, cx + 1, cy + 4, 10, 4, "#f472b6");
+    pxRect(ctx, cx + 1, cy + 3, 10, 2, "#fff1f2"); // cream icing drip
+    pxRect(ctx, cx + 2, cy + 1, 8, 3, "#fef3c7");
+    pxRect(ctx, cx + 3, cy + 5, 1, 1, "#38bdf8"); // sprinkles
+    pxRect(ctx, cx + 6, cy + 5, 1, 1, "#facc15");
+    pxRect(ctx, cx + 8, cy + 5, 1, 1, "#4ade80");
+    // 3 tiny candles with dancing golden flames!
+    const flk = Math.floor(opts.animTime * 9) % 2;
+    for (let c = 0; c < 3; c++) {
+      const lx = cx + 3 + c * 3;
+      pxRect(ctx, lx, cy - 2, 1, 3, c === 1 ? "#38bdf8" : "#ec4899");
+      pxRect(ctx, lx, cy - 4 + ((flk + c) % 2), 1, 2, "#facc15");
+      pxRect(ctx, lx, cy - 4, 1, 1, "#fef9c3");
+    }
   }
 }
 
@@ -2943,6 +3250,8 @@ export function renderParkingLot(
     activeWings?: ReadonlySet<ZoneId>;
     lunchCarX?: number | null;
     reinforcementCarX?: number | null;
+    festiveFireworks?: boolean;
+    forceAirplane?: boolean;
   },
 ): void {
   const isNight = opts.dayPeriod === "night";
@@ -3323,6 +3632,107 @@ export function renderParkingLot(
       }
     }
   }
+
+  // #13a Living Sky Horizon: Distant Santa Cruz palm tree silhouettes along lower skyline (y: 36..56)
+  const palmCol =
+    w === "apocalypse"
+      ? "#450a0a"
+      : isNight || w === "eclipse" || w === "meteor_shower"
+        ? "#0f172a"
+        : w === "ice_age"
+          ? "#475569"
+          : isDusk && (w === "clear" || w === "partly_cloudy")
+            ? "#7c2d12"
+            : isOvercast
+              ? "#475569"
+              : "#1e5645";
+  const palmXs = [16, 40, 102, 138];
+  const palmSway = w === "tornado" ? Math.round(Math.sin(opts.animTime * 16) * 2) : w === "windy" ? Math.round(Math.sin(opts.animTime * 6)) : 0;
+  for (let i = 0; i < palmXs.length; i++) {
+    const pxX = palmXs[i];
+    const tall = i % 2 === 0 ? 18 : 14;
+    const topY = 56 - tall;
+    // Slender curved palm trunk
+    pxRect(ctx, pxX, topY + 4, 2, tall - 4, palmCol);
+    pxRect(ctx, pxX + (i % 2 === 0 ? 1 : -1), topY + 2, 2, 4, palmCol);
+    // Arching palm frond silhouette
+    const fx = pxX + palmSway;
+    pxRect(ctx, fx - 5, topY + 1, 5, 2, palmCol);
+    pxRect(ctx, fx - 6, topY + 3, 2, 2, palmCol);
+    pxRect(ctx, fx + 2, topY + 1, 5, 2, palmCol);
+    pxRect(ctx, fx + 6, topY + 3, 2, 2, palmCol);
+    pxRect(ctx, fx - 3, topY - 1, 8, 2, palmCol);
+  }
+
+  // #13b Occasional gliding tiny pixel airplane with dotted white contrail on fair days!
+  const fairSky = w === "clear" || w === "partly_cloudy" || w === "rainbow" || w === "windy";
+  if ((!isNight && fairSky) || opts.forceAirplane) {
+    const cycle = opts.forceAirplane ? (opts.animTime % 9) : (opts.animTime % 26);
+    if (cycle < 9) {
+      const planeX = Math.round(-16 + (cycle / 9) * (PARKING_W + 44));
+      const planeY = 12 + Math.round(Math.sin(cycle * 0.6) * 2);
+      // Dotted white contrail stretching behind airplane
+      for (let t = 1; t <= 10; t++) {
+        const tx = planeX - t * 4;
+        if (tx >= 0 && tx < PARKING_W) {
+          const alpha = Math.max(0.12, 0.72 - t * 0.06);
+          pxRect(ctx, tx, planeY + 1, 2, 1, `rgba(255, 255, 255, ${alpha.toFixed(2)})`);
+        }
+      }
+      // Crisp tiny pixel jet fuselage + wing + tailfin
+      pxRect(ctx, planeX, planeY + 1, 6, 1, "#f8fafc");
+      pxRect(ctx, planeX + 2, planeY, 2, 3, "#e2e8f0");
+      pxRect(ctx, planeX, planeY, 1, 1, "#ef4444"); // tailfin accent
+    }
+  }
+
+  // #13c Festive Night Fireworks bursting colorfully across the skyline!
+  if (opts.festiveFireworks) {
+    const bursts = [
+      { cx: 34, cy: 18, phase: 0, cols: ["#22c55e", "#facc15", "#ffffff"] },
+      { cx: 88, cy: 14, phase: 0.34, cols: ["#f43f5e", "#38bdf8", "#fef08a"] },
+      { cx: 132, cy: 20, phase: 0.68, cols: ["#a855f7", "#4ade80", "#f97316"] },
+    ];
+    for (const b of bursts) {
+      const p = (opts.animTime * 0.55 + b.phase) % 1;
+      if (p < 0.72) {
+        const r = Math.round(2 + (p / 0.72) * 12);
+        const col = p < 0.2 ? "#ffffff" : b.cols[Math.floor(p * 6) % b.cols.length];
+        const offsets = [
+          [r, 0], [-r, 0], [0, r], [0, -r],
+          [Math.round(r * 0.7), Math.round(r * 0.7)],
+          [-Math.round(r * 0.7), Math.round(r * 0.7)],
+          [Math.round(r * 0.7), -Math.round(r * 0.7)],
+          [-Math.round(r * 0.7), -Math.round(r * 0.7)],
+        ];
+        for (const [ox, oy] of offsets) {
+          pxRect(ctx, b.cx + ox, b.cy + oy, 2, 2, col);
+        }
+        if (p < 0.35) {
+          pxRect(ctx, b.cx, b.cy, 2, 2, "#fef9c3");
+        }
+      }
+    }
+  }
+
+  // #18a Morning Sky Fauna: 3 tiny flapping pixel birds gliding over the morning horizon!
+  if (!isNight && !isDusk && (w === "clear" || w === "partly_cloudy" || w === "rainbow")) {
+    const flap = Math.floor(opts.animTime * 6) % 2 === 0;
+    for (let i = 0; i < 3; i++) {
+      const bx = Math.round(((opts.animTime * (15 + i * 2.5) + i * 48) % (PARKING_W + 24)) - 12);
+      const by = 18 + i * 7 + Math.round(Math.sin(opts.animTime * 2.2 + i * 1.4) * 3);
+      const col = "#1e293b";
+      if (flap) {
+        pxRect(ctx, bx - 2, by - 1, 2, 1, col);
+        pxRect(ctx, bx, by, 1, 1, col);
+        pxRect(ctx, bx + 1, by - 1, 2, 1, col);
+      } else {
+        pxRect(ctx, bx - 2, by + 1, 2, 1, col);
+        pxRect(ctx, bx, by, 1, 1, col);
+        pxRect(ctx, bx + 1, by + 1, 2, 1, col);
+      }
+    }
+  }
   ctx.restore();
 
   // Fence & bushes separating sky from parking lot (y: 52..68)
@@ -3383,6 +3793,49 @@ export function renderParkingLot(
     if (isSnowy) {
       pxRect(ctx, bx + 2, 48, 16, w === "ice_age" ? 6 : 4, "#f8fafc");
       pxRect(ctx, bx, 52, 20, w === "ice_age" ? 4 : 2, "#e0f2fe");
+    }
+  }
+
+  // #18b Fair Afternoon Fauna: 2 colorful pixel butterflies fluttering over bushes!
+  if (isDusk && (w === "clear" || w === "partly_cloudy" || w === "rainbow")) {
+    const bFlap = Math.floor(opts.animTime * 9) % 2 === 0;
+    const butterflies = [
+      { baseX: 30, baseY: 54, col: "#facc15", ampX: 18, sp: 1.3 },
+      { baseX: 98, baseY: 50, col: "#38bdf8", ampX: 22, sp: 1.05 },
+    ];
+    for (const bf of butterflies) {
+      const fx = Math.round(bf.baseX + Math.sin(opts.animTime * bf.sp) * bf.ampX);
+      const fy = Math.round(bf.baseY + Math.cos(opts.animTime * bf.sp * 2.1) * 5);
+      if (bFlap) {
+        pxRect(ctx, fx - 2, fy - 1, 2, 2, bf.col);
+        pxRect(ctx, fx + 1, fy - 1, 2, 2, bf.col);
+        pxRect(ctx, fx, fy, 1, 2, "#0f172a");
+      } else {
+        pxRect(ctx, fx - 1, fy, 1, 2, bf.col);
+        pxRect(ctx, fx + 1, fy, 1, 2, bf.col);
+        pxRect(ctx, fx, fy, 1, 2, "#0f172a");
+      }
+    }
+  }
+
+  // #18c Clear Night Fauna: 6 gently blinking golden-lime fireflies over bushes & sidewalk!
+  if (isNight && (w === "clear" || w === "partly_cloudy" || w === "windy")) {
+    const flies = [
+      { x: 20, y: 54, ph: 0.0 },
+      { x: 56, y: 48, ph: 1.3 },
+      { x: 92, y: 56, ph: 2.5 },
+      { x: 126, y: 52, ph: 3.7 },
+      { x: 142, y: 88, ph: 4.6 },
+      { x: 146, y: 126, ph: 5.4 },
+    ];
+    for (const fl of flies) {
+      const glow = 0.5 + 0.5 * Math.sin(opts.animTime * 3.2 + fl.ph);
+      if (glow > 0.35) {
+        const fx = Math.round(fl.x + Math.sin(opts.animTime * 1.1 + fl.ph) * 6);
+        const fy = Math.round(fl.y + Math.cos(opts.animTime * 1.4 + fl.ph) * 4);
+        pxRect(ctx, fx - 1, fy - 1, 4, 4, `rgba(190, 242, 100, ${(glow * 0.28).toFixed(2)})`);
+        pxRect(ctx, fx, fy, 2, 2, glow > 0.72 ? "#fef08a" : "#bef264");
+      }
     }
   }
 

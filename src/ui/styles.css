@@ -1943,3 +1943,126 @@ body {
   gap: 6px;
   font-size: 11px;
 }
+
+/* ==================== #1 MODO SOLO MAPA / PANTALLA VIVA ==================== */
+
+#stage-slot {
+  position: relative;
+}
+
+.map-only-exit-btn {
+  display: none;
+}
+
+#app[data-map-only="true"] {
+  max-width: none !important;
+  min-height: 100vh;
+  padding: 6px !important;
+  gap: 0 !important;
+  justify-content: center;
+}
+
+#app[data-map-only="true"] #top-slot,
+#app[data-map-only="true"] #bottom-slot,
+#app[data-map-only="true"] #stage-toolbar {
+  display: none !important;
+}
+
+#app[data-map-only="true"] #stage-slot {
+  flex: 1;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  min-height: calc(100vh - 12px);
+}
+
+#app[data-map-only="true"] .pixel-viewport {
+  width: 100%;
+  max-height: calc(100vh - 20px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#app[data-map-only="true"] .pixel-office-canvas {
+  max-height: calc(100vh - 24px);
+  max-width: 100%;
+  width: auto;
+  height: auto;
+}
+
+#app[data-map-only="true"] .map-only-exit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 30;
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 11px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.12s ease, background 0.14s ease;
+}
+
+#app[data-map-only="true"] .map-only-exit-btn:hover {
+  background: rgba(30, 41, 59, 0.96);
+  transform: translateY(-1px);
+}
+
+/* ==================== #6 HORA PICO (24H BO HISTOGRAM) ==================== */
+
+.hourly-chart {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: end;
+  gap: 3px;
+  height: 58px;
+  padding: 6px 4px 2px;
+  border-radius: 8px;
+  background: var(--ao-bg);
+  border: 1px solid var(--ao-border);
+}
+
+.hourly-bar-col {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+
+.hourly-bar-fill {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 3px 3px 1px 1px;
+  background: var(--ao-border);
+  transition: height 0.25s ease;
+}
+
+.hourly-bar-fill.active {
+  background: #38bdf8;
+}
+
+.hourly-bar-fill.peak {
+  background: linear-gradient(180deg, #facc15 0%, #f97316 100%);
+  box-shadow: 0 0 6px rgba(250, 204, 21, 0.45);
+}
+
+.hourly-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-family: var(--ao-mono);
+  font-size: 9.5px;
+  color: var(--ao-muted);
+}
+

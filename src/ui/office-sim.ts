@@ -45,7 +45,9 @@ import {
   drawPixelCharacter,
   drawPixelOfficePet,
   drawPixelReactionAndTag,
+  drawPixelRoomba,
   drawThinkingGearsOrBulb,
+  getAuditorNpcAppearance,
   getDecoratorNpcAppearance,
   getPixelAppearance,
   type CharacterEffects,
@@ -85,6 +87,15 @@ type ActorRoutine =
   | "spraying_extinguisher"
   | "walking_to_saltenas"
   | "eating_saltena"
+  | "walking_to_breaker"
+  | "fixing_breaker"
+  | "walking_to_xerox"
+  | "fixing_xerox"
+  | "playing_ping_pong"
+  | "walking_to_tech_room"
+  | "inside_tech_room"
+  | "walking_pickup_hardware"
+  | "carrying_hardware_wing"
   | "exiting_door";
 
 interface RescueTarget {
@@ -190,12 +201,38 @@ interface CourierNpc {
   ty: number;
   facing: Facing;
   path: GridPoint[];
-  kind: "saltenas" | "pizza";
+  kind: "saltenas" | "pizza" | "hardware";
   phase: "arriving_outside" | "arriving" | "waiting" | "leaving" | "leaving_outside";
   waitTimer: number;
   reaction: string | null;
   reactionTimer: number;
   appearance: PixelAppearance;
+}
+
+interface AuditorNpc {
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  facing: Facing;
+  path: GridPoint[];
+  stage: "arriving_outside" | "touring" | "inspecting" | "leaving" | "leaving_outside";
+  stopIndex: number;
+  inspectTimer: number;
+  verdict: "clean" | "panic";
+  appearance: PixelAppearance;
+}
+
+interface RoombaEntity {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  petRiding: boolean;
+  petRideTimer: number;
+  petRideCooldown: number;
+  demoTimer: number;
 }
 
 interface DecoratorNpc {
@@ -375,7 +412,7 @@ export class PixelOfficeSimulation {
   private officePetKind: OfficePetKind = "dog";
   private petState: OfficePetEntity;
   private courierNpc: CourierNpc | null = null;
-  private deliveryKind: "saltenas" | "pizza" | null = null;
+  private deliveryKind: "saltenas" | "pizza" | "hardware" | null = null;
   private deliveryTableTimer = 0;
   private saltenasDispatchedForDelivery = false;
   private autoSaltenasLastDateBo = "";
@@ -386,7 +423,7 @@ export class PixelOfficeSimulation {
   private ciscoRackBoostTimer = 0;
   private gossipSession: { aId: string; bId: string; stage: 0 | 1 | 2; timer: number; topicIdx: number } | null = null;
   private gossipCooldown = 4;
-  private demoSeasonalHat: "camba" | "santa" | "carnaval" | "halloween" | null = null;
+  private demoSeasonalHat: "camba" | "santa" | "carnaval" | "halloween" | "party" | null = null;
 
   // Environment, seasonal & dynamic prop states synced from snapshot
   private weatherCondition: WeatherCondition = "clear";
@@ -441,6 +478,41 @@ export class PixelOfficeSimulation {
   private petPatioTarget: { x: number; y: number } | null = null;
   private agentCustomizations: Record<string, AgentCustomization> = {};
 
+  // Living Office Wave 2 features (#8, #9, #10, #12, #13, #14, #15, #16, #24, #26)
+  private blackoutActive = false;
+  private blackoutTimer = 0;
+  private blackoutFlashTimer = 0;
+  private blackoutRescuerId: string | null = null;
+  private blackoutCooldown = 40;
+  private auditorNpc: AuditorNpc | null = null;
+  private auditorCooldown = 90;
+  private xeroxJammed = false;
+  private xeroxFixerId: string | null = null;
+  private xeroxJamCooldown = 60;
+  private pingPongSession: { leftId: string; rightId: string; timer: number } | null = null;
+  private pingPongCooldown = 28;
+  private skyHorizonDemoTimer = 0;
+  private userBirthdayMMDD: string | null = null;
+  private birthdayDemoTimer = 0;
+  private techRoomActorId: string | null = null;
+  private techRoomCooldown = 36;
+  private roomba: RoombaEntity = {
+    active: false,
+    x: 215,
+    y: 176,
+    vx: 22,
+    vy: 5,
+    petRiding: false,
+    petRideTimer: 0,
+    petRideCooldown: 0,
+    demoTimer: 0,
+  };
+  private hardwareBoxPresent = false;
+  private hardwarePickupActorId: string | null = null;
+  private dailyDeskTasks: Record<string, number> = {};
+  private dailyDeskTasksDateBo = "";
+  private acFrostDemoStage = 0;
+
   constructor(options: PixelOfficeSimulationOptions) {
     this.isDark = options.isDark;
     this.skin = options.skin ?? "scranton";
@@ -494,6 +566,13 @@ export class PixelOfficeSimulation {
         this.deskExplosions.size > 0 ||
         this.fireDrillTimer > 0 ||
         this.courierNpc !== null ||
+        this.auditorNpc !== null ||
+        this.blackoutActive ||
+        this.xeroxJammed ||
+        this.pingPongSession !== null ||
+        this.roomba.demoTimer > 0 ||
+        this.birthdayDemoTimer > 0 ||
+        this.skyHorizonDemoTimer > 0 ||
         frameNow - this.lastPointerActivityMs < 10_000 ||
         Array.from(this.actors.values()).some((a) => {
           const st = this.effectiveStatus(a);
@@ -596,12 +675,17 @@ export class PixelOfficeSimulation {
     }
   }
 
-  public triggerDelivery(kind: "saltenas" | "pizza" = "saltenas"): void {
+  public triggerDelivery(kind: "saltenas" | "pizza" | "hardware" = "saltenas"): void {
     if (this.courierNpc) return;
     this.saltenasDispatchedForDelivery = false;
     const door = OFFICE_POIS.mainEntranceDoor;
     const motoStart = tileCenterPx(-5, 21);
-    const label = kind === "saltenas" ? "🥟 ¡Salteñas calentitas!" : "🍕 ¡Pizza de celebración!";
+    const label =
+      kind === "hardware"
+        ? "📦 Hardware Cisco/Insumos"
+        : kind === "saltenas"
+          ? "🥟 ¡Salteñas calentitas!"
+          : "🍕 ¡Pizza de celebración!";
     const npc: CourierNpc = {
       x: motoStart.x,
       y: motoStart.y,
@@ -615,7 +699,7 @@ export class PixelOfficeSimulation {
       ],
       kind,
       phase: "arriving_outside",
-      waitTimer: 4.5,
+      waitTimer: kind === "hardware" ? 2.4 : 4.5,
       reaction: label,
       reactionTimer: 4.8,
       appearance: {
@@ -623,19 +707,23 @@ export class PixelOfficeSimulation {
         hair: "#27272a",
         hairStyle: "short",
         jacket: null,
-        shirt: kind === "saltenas" ? "#f59e0b" : "#ef4444",
+        shirt: kind === "hardware" ? "#0284c7" : kind === "saltenas" ? "#f59e0b" : "#ef4444",
         tie: null,
         pants: "#1e293b",
         glasses: false,
         headset: false,
         beret: false,
-        cap: kind === "saltenas" ? "#d97706" : "#dc2626",
+        cap: kind === "hardware" ? "#0369a1" : kind === "saltenas" ? "#d97706" : "#dc2626",
         casual: true,
       },
     };
     this.courierNpc = npc;
     this.deliveryKind = kind;
     this.calmIdleSec = 0;
+
+    if (kind === "hardware") {
+      return;
+    }
 
     let attracted = 0;
     const loungeSpots: Array<keyof typeof OFFICE_POIS> = ["breakTableA", "breakTableB", "breakTableC"];
@@ -657,6 +745,292 @@ export class PixelOfficeSimulation {
       this.setReaction(actor, kind === "saltenas" ? "🥟 ¡Salteñita!" : "🍕 ¡Pizza!", 4.2);
       this.navigateActorTo(actor, OFFICE_POIS[loungeSpots[attracted]], 64);
       attracted++;
+    }
+  }
+
+  public setUserBirthdayMMDD(mmdd: string | null | undefined): void {
+    this.userBirthdayMMDD = mmdd && /^\d{2}-\d{2}$/.test(mmdd) ? mmdd : null;
+  }
+
+  private isBirthdayToday(): boolean {
+    if (this.birthdayDemoTimer > 0) return true;
+    if (!this.userBirthdayMMDD) return false;
+    const todayBoMMDD = new Date(Date.now() - 4 * 3600_000).toISOString().slice(5, 10);
+    return todayBoMMDD === this.userBirthdayMMDD;
+  }
+
+  // #8 Electrical Blackout + UPS backup glow + Cisco breaker sprint!
+  public triggerBlackout(): void {
+    this.calmIdleSec = 0;
+    this.blackoutActive = true;
+    this.blackoutTimer = 11.5;
+    this.blackoutFlashTimer = 0;
+    this.blackoutCooldown = 95;
+    this.ciscoRackBoostTimer = 12;
+
+    const ciscoCandidates = Array.from(this.actors.values()).filter(
+      (a) =>
+        !a.exiting &&
+        !a.onLunchOutside &&
+        a.agent.zone !== "automatizaciones" &&
+        this.effectiveStatus(a) !== "error" &&
+        this.effectiveStatus(a) !== "canceled",
+    );
+    const rescuer =
+      ciscoCandidates.find((a) => a.deskId === "desk-cisco-analista") ??
+      ciscoCandidates.find((a) => a.deskId === "desk-cisco-sandbox") ??
+      ciscoCandidates.find((a) => a.deskId === "desk-cisco-revisor") ??
+      ciscoCandidates.find((a) => a.agent.zone === "cisco") ??
+      ciscoCandidates[0] ??
+      null;
+
+    if (rescuer) {
+      this.blackoutRescuerId = rescuer.id;
+      rescuer.idleConfirmTimer = 0;
+      rescuer.sleepyTimer = 0;
+      rescuer.chairSpinTimer = 0;
+      rescuer.routine = "walking_to_breaker";
+      rescuer.heldItem = "flashlight";
+      this.navigateActorTo(rescuer, OFFICE_POIS.ciscoRack, 84);
+      if (rescuer.path.length === 0) {
+        rescuer.routine = "fixing_breaker";
+        rescuer.routineTimer = 2.4;
+        rescuer.facing = "up";
+      }
+    } else {
+      this.blackoutRescuerId = null;
+      this.blackoutTimer = 5.5;
+    }
+  }
+
+  // #9 Regional Auditor surprise inspection NPC (zero text bubbles!)
+  public triggerAuditorVisit(): void {
+    if (this.auditorNpc) return;
+    this.calmIdleSec = 0;
+    this.auditorCooldown = 160;
+    const door = OFFICE_POIS.mainEntranceDoor;
+    const startPx = tileCenterPx(-3.5, door.ty);
+    const recentError =
+      this.deskExplosions.size > 0 ||
+      this.explosionFlashTimer > 0 ||
+      Array.from(this.actors.values()).some((a) => {
+        const st = this.effectiveStatus(a);
+        return st === "error" || st === "canceled";
+      });
+
+    if (this.reinforcementCarState === "hidden" || this.reinforcementCarState === "leaving") {
+      this.reinforcementCarX = -52;
+      this.reinforcementCarState = "arriving";
+    }
+    this.reinforcementCarHoldTimer = Math.max(this.reinforcementCarHoldTimer, 22);
+
+    this.auditorNpc = {
+      x: startPx.x,
+      y: startPx.y,
+      tx: -3,
+      ty: door.ty,
+      facing: "right",
+      path: [{ tx: door.tx, ty: door.ty }],
+      stage: "arriving_outside",
+      stopIndex: 0,
+      inspectTimer: 0,
+      verdict: recentError ? "panic" : "clean",
+      appearance: getAuditorNpcAppearance(),
+    };
+  }
+
+  // #10 Xerox Copier paper jam + idle coworker percussive tap fix
+  public triggerXeroxJam(): void {
+    this.calmIdleSec = 0;
+    this.xeroxJammed = true;
+    this.xeroxJamCooldown = 110;
+    const originX = 10 * 16 + 10;
+    const originY = 11 * 16 + 2;
+    for (let i = 0; i < 12; i++) {
+      const ang = -Math.PI * (0.2 + Math.random() * 0.6);
+      const spd = 16 + Math.random() * 24;
+      this.pushParticle({
+        x: originX,
+        y: originY,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 6,
+        gravity: 34,
+        life: 0.75 + Math.random() * 0.4,
+        maxLife: 1.15,
+        color: i % 2 === 0 ? "#ffffff" : "#e2e8f0",
+        size: 2,
+      });
+    }
+
+    // Dispatch nearest idle coworker to percussive-tap the Xerox!
+    let best: SimActor | null = null;
+    let bestD = Infinity;
+    for (const actor of this.actors.values()) {
+      if (actor.exiting || actor.onLunchOutside || actor.walkingToLunchDoor) continue;
+      if (actor.agent.zone === "automatizaciones" || actor.deskId === "desk-principal-boss") continue;
+      if (this.effectiveStatus(actor) !== "idle" || actor.rescueTarget) continue;
+      if (actor.routine === "playing_ping_pong" || actor.routine === "inside_tech_room") continue;
+      const d = Math.hypot(actor.x - originX, actor.y - originY);
+      if (d < bestD) {
+        bestD = d;
+        best = actor;
+      }
+    }
+    if (best) {
+      this.xeroxFixerId = best.id;
+      best.idleConfirmTimer = 0;
+      best.sleepyTimer = 0;
+      best.chairSpinTimer = 0;
+      best.heldItem = "none";
+      best.routine = "walking_to_xerox";
+      this.navigateActorTo(best, OFFICE_POIS.copier, 62);
+      if (best.path.length === 0) {
+        best.routine = "fixing_xerox";
+        best.routineTimer = 2.0;
+        best.facing = "up";
+      }
+    }
+  }
+
+  private fixXeroxJam(): void {
+    this.xeroxJammed = false;
+    this.xeroxFixerId = null;
+    const originX = 10 * 16 + 10;
+    const originY = 11 * 16 + 2;
+    for (let i = 0; i < 10; i++) {
+      this.pushParticle({
+        x: originX + (Math.random() - 0.5) * 10,
+        y: originY,
+        vx: (Math.random() - 0.5) * 26,
+        vy: -14 - Math.random() * 14,
+        gravity: 28,
+        life: 0.65,
+        maxLife: 0.65,
+        color: i % 2 === 0 ? "#4ade80" : "#fef08a",
+        size: 2,
+      });
+    }
+  }
+
+  // #12 Break Room Ping-Pong Match between 2 idle coworkers!
+  public triggerPingPongMatch(): void {
+    if (this.pingPongSession) return;
+    const candidates = Array.from(this.actors.values()).filter(
+      (a) =>
+        !a.exiting &&
+        !a.onLunchOutside &&
+        !a.walkingToLunchDoor &&
+        a.agent.zone !== "automatizaciones" &&
+        this.effectiveStatus(a) === "idle" &&
+        !a.rescueTarget &&
+        a.routine !== "inside_tech_room" &&
+        a.routine !== "walking_to_tech_room",
+    );
+    if (candidates.length < 2) return;
+    const left = candidates[0];
+    const right = candidates[1];
+    this.calmIdleSec = 0;
+    this.pingPongCooldown = 75;
+    this.pingPongSession = { leftId: left.id, rightId: right.id, timer: 14 };
+
+    for (const [player, spot] of [
+      [left, OFFICE_POIS.pingPongLeft],
+      [right, OFFICE_POIS.pingPongRight],
+    ] as const) {
+      player.idleConfirmTimer = 0;
+      player.sleepyTimer = 0;
+      player.chairSpinTimer = 0;
+      player.stretchTimer = 0;
+      player.heldItem = "none";
+      player.routine = "playing_ping_pong";
+      player.routineTimer = 14.5;
+      this.navigateActorTo(player, spot, 66);
+    }
+  }
+
+  private cancelPingPongMatch(): void {
+    if (!this.pingPongSession) return;
+    const { leftId, rightId } = this.pingPongSession;
+    this.pingPongSession = null;
+    for (const actor of this.actors.values()) {
+      if (actor.id !== leftId && actor.id !== rightId) continue;
+      if (actor.routine === "playing_ping_pong") {
+        const st = this.effectiveStatus(actor);
+        actor.routine = st === "working" ? "walking_to_desk_task" : "at_desk_idle";
+        actor.routineTimer = 2.0;
+        this.navigateActorTo(actor, actor.assignedSeat, st === "working" ? 74 : 52);
+      }
+    }
+  }
+
+  // #15 Technical Closet Visit with red/green status lamp
+  public triggerTechRoomVisit(preferred?: SimActor): void {
+    if (this.techRoomActorId) return;
+    const candidate =
+      preferred ??
+      Array.from(this.actors.values()).find(
+        (a) =>
+          !a.exiting &&
+          !a.onLunchOutside &&
+          !a.walkingToLunchDoor &&
+          a.agent.zone !== "automatizaciones" &&
+          this.effectiveStatus(a) === "idle" &&
+          !a.rescueTarget &&
+          a.routine !== "playing_ping_pong",
+      ) ??
+      null;
+    if (!candidate) return;
+    this.calmIdleSec = 0;
+    this.techRoomCooldown = 65;
+    this.techRoomActorId = candidate.id;
+    candidate.idleConfirmTimer = 0;
+    candidate.sleepyTimer = 0;
+    candidate.chairSpinTimer = 0;
+    candidate.heldItem = "wrench";
+    candidate.routine = "walking_to_tech_room";
+    this.navigateActorTo(candidate, OFFICE_POIS.techRoom, 60);
+    if (candidate.path.length === 0) {
+      candidate.routine = "inside_tech_room";
+      candidate.routineTimer = 4.6;
+    }
+  }
+
+  // #24 Dispatch Cisco or Odoo agent to pick up hardware delivery box from reception!
+  private dispatchHardwarePickup(): void {
+    if (!this.hardwareBoxPresent || this.hardwarePickupActorId) return;
+    const staff = Array.from(this.actors.values()).filter(
+      (a) =>
+        !a.exiting &&
+        !a.onLunchOutside &&
+        !a.walkingToLunchDoor &&
+        a.agent.zone !== "automatizaciones" &&
+        this.effectiveStatus(a) !== "error" &&
+        this.effectiveStatus(a) !== "canceled" &&
+        !a.rescueTarget &&
+        a.routine !== "inside_tech_room" &&
+        a.routine !== "playing_ping_pong",
+    );
+    const picker =
+      staff.find((a) => a.agent.zone === "cisco" && this.effectiveStatus(a) === "idle") ??
+      staff.find((a) => a.agent.zone === "odoo" && this.effectiveStatus(a) === "idle") ??
+      staff.find((a) => a.agent.zone === "cisco") ??
+      staff.find((a) => a.agent.zone === "odoo") ??
+      staff[0] ??
+      null;
+    if (!picker) return;
+    this.hardwarePickupActorId = picker.id;
+    picker.idleConfirmTimer = 0;
+    picker.sleepyTimer = 0;
+    picker.chairSpinTimer = 0;
+    picker.heldItem = "none";
+    picker.routine = "walking_pickup_hardware";
+    this.navigateActorTo(picker, OFFICE_POIS.receptionFront, 66);
+    if (picker.path.length === 0) {
+      this.hardwareBoxPresent = false;
+      picker.heldItem = "delivery_box";
+      picker.routine = "carrying_hardware_wing";
+      const targetWingSpot = picker.agent.zone === "odoo" ? OFFICE_POIS.odooCabinets : OFFICE_POIS.ciscoRack;
+      this.navigateActorTo(picker, targetWingSpot, 60);
     }
   }
 
@@ -777,6 +1151,46 @@ export class PixelOfficeSimulation {
         label: "😳 Sobresalto",
         text: "Sorprendido mirando la explosión del escritorio vecino.",
         tone: "canceled",
+      };
+    }
+
+    if (target.routine === "walking_to_breaker" || target.routine === "fixing_breaker") {
+      return {
+        label: "⚡ Respaldo UPS",
+        text: "Corriendo al rack Cisco para restablecer la energía tras el apagón.",
+        tone: "working",
+      };
+    }
+
+    if (target.routine === "walking_to_xerox" || target.routine === "fixing_xerox") {
+      return {
+        label: "🖨️ Fotocopiadora",
+        text: "Destrabando un atasco de papel en la fotocopiadora Xerox.",
+        tone: "idle",
+      };
+    }
+
+    if (target.routine === "playing_ping_pong") {
+      return {
+        label: "🏓 Ping-Pong",
+        text: "Jugando una partida rápida de ping-pong en la sala de descanso.",
+        tone: "idle",
+      };
+    }
+
+    if (target.routine === "walking_to_tech_room" || target.routine === "inside_tech_room") {
+      return {
+        label: "🔧 Cuarto Técnico",
+        text: "Revisando el tablero interno dentro del cuarto técnico.",
+        tone: "idle",
+      };
+    }
+
+    if (target.routine === "walking_pickup_hardware" || target.routine === "carrying_hardware_wing") {
+      return {
+        label: "📦 Hardware",
+        text: "Retirando insumos y equipos recién entregados en recepción.",
+        tone: "working",
       };
     }
 
@@ -1845,11 +2259,12 @@ export class PixelOfficeSimulation {
 
     if (demoId === "hats") {
       // #24 Cycle seasonal hats: Sombrero de Sao Camba -> Gorrito Navideño -> Carnaval -> Halloween -> Normal!
-      const order: Array<"camba" | "santa" | "carnaval" | "halloween" | null> = [
+      const order: Array<"camba" | "santa" | "carnaval" | "halloween" | "party" | null> = [
         "camba",
         "santa",
         "carnaval",
         "halloween",
+        "party",
         null,
       ];
       const curIdx = order.indexOf(this.demoSeasonalHat);
@@ -1990,6 +2405,163 @@ export class PixelOfficeSimulation {
       this.petState.roamTimer = 10;
       return;
     }
+
+    if (demoId === "blackout") {
+      // #8 Full office blackout + UPS monitor pools + Cisco agent sprinting to flip breaker!
+      const workers = [byDesk("desk-principal-boss"), byDesk("desk-odoo-qa")].filter(Boolean) as SimActor[];
+      for (const w of workers) {
+        placeAt(w, w.assignedSeat);
+        w.overrideStatus = "working";
+        w.overrideAction = "Respaldo UPS activo";
+        w.overrideTimer = 9;
+        w.routine = "at_desk_working";
+      }
+      this.triggerBlackout();
+      return;
+    }
+
+    if (demoId === "auditor") {
+      // #9 Regional Auditor surprise visit + visitor car arriving outside!
+      this.auditorNpc = null;
+      this.setParkingUnlocked(true);
+      this.triggerAuditorVisit();
+      return;
+    }
+
+    if (demoId === "xerox-jam") {
+      // #10 Xerox Copier paper jam with blinking red/orange LED + idle coworker tap fix!
+      this.xeroxJammed = false;
+      this.xeroxFixerId = null;
+      this.triggerXeroxJam();
+      return;
+    }
+
+    if (demoId === "ping-pong") {
+      // #12 Mini Ping-Pong match in Break Room between 2 idle agents!
+      this.cancelPingPongMatch();
+      const players = [byDesk("desk-cisco-analista"), byDesk("desk-odoo-qa")].filter(Boolean) as SimActor[];
+      for (const p of players.length >= 2 ? players : staff.slice(0, 2)) {
+        p.overrideStatus = "idle";
+        p.overrideTimer = 14;
+      }
+      this.triggerPingPongMatch();
+      return;
+    }
+
+    if (demoId === "sky-horizon") {
+      // #13 + #18 Unlock Parking Lot + show distant Santa Cruz palms, gliding airplane + festive fireworks + fauna!
+      this.setParkingUnlocked(true);
+      this.skyHorizonDemoTimer = 16;
+      return;
+    }
+
+    if (demoId === "birthday") {
+      // #14 Birthday Cake with flickering candles + party cone hats + confetti burst!
+      this.birthdayDemoTimer = 16;
+      const confettiCols = ["#ec4899", "#38bdf8", "#facc15", "#4ade80", "#a855f7"];
+      for (const a of staff) {
+        a.celebrateTimer = 2.6;
+        for (let i = 0; i < 6; i++) {
+          this.pushParticle({
+            x: a.x + (Math.random() - 0.5) * 14,
+            y: a.y - 22,
+            vx: (Math.random() - 0.5) * 32,
+            vy: -18 - Math.random() * 18,
+            gravity: 34,
+            life: 0.9 + Math.random() * 0.5,
+            maxLife: 1.4,
+            color: confettiCols[Math.floor(Math.random() * confettiCols.length)],
+            size: 2,
+          });
+        }
+      }
+      return;
+    }
+
+    if (demoId === "tech-room") {
+      // #15 Technical closet door with red/green status lamp + agent stepping inside!
+      this.techRoomActorId = null;
+      const tech = byDesk("desk-cisco-revisor") ?? staff[1] ?? staff[0];
+      if (tech) {
+        tech.overrideStatus = "idle";
+        tech.overrideTimer = 10;
+        placeAt(tech, { tx: 28, ty: 5, facing: "up" });
+        this.triggerTechRoomVisit(tech);
+      }
+      return;
+    }
+
+    if (demoId === "roomba") {
+      // #16 Robotic vacuum patrolling central hallway + office pet hopping on for a ride!
+      this.roomba.active = true;
+      this.roomba.demoTimer = 18;
+      this.roomba.x = 200;
+      this.roomba.y = 176;
+      this.roomba.vx = 28;
+      this.roomba.vy = 4;
+      this.roomba.petRideCooldown = 0;
+      if (this.officePetKind === "none") this.officePetKind = "cat";
+      this.petOutsidePatio = false;
+      this.petPatioTarget = null;
+      this.petState.sleeping = false;
+      this.petState.startledTimer = 0;
+      this.petState.path = [];
+      this.petState.x = 204;
+      this.petState.y = 176;
+      this.roomba.petRiding = true;
+      this.roomba.petRideTimer = 8.0;
+      return;
+    }
+
+    if (demoId === "ac-frost") {
+      // #19 + #20 Toggle Hot sunny beam + Split AC fluttering ribbons (36°C) <-> Chilly frosty window (14°C)!
+      this.acFrostDemoStage = (this.acFrostDemoStage + 1) % 2;
+      if (this.acFrostDemoStage === 1) {
+        this.weatherTempC = 36;
+        this.weatherCondition = "clear";
+        this.dayPeriod = "afternoon";
+      } else {
+        this.weatherTempC = 14;
+        this.weatherCondition = "snow";
+        this.dayPeriod = "morning";
+      }
+      return;
+    }
+
+    if (demoId === "huddle") {
+      // #23 Express 3+ agent Huddle around Conference Table before sprinting to desks!
+      const team = staff.slice(0, 4);
+      team.forEach((a, idx) => {
+        a.overrideStatus = "working";
+        a.overrideAction = "Reunión express (Huddle)";
+        a.overrideTimer = 6.5;
+        a.routine = "conference_meeting";
+        a.routineTimer = 2.4;
+        a.heldItem = "folder";
+        this.navigateActorTo(a, OFFICE_POIS[CONF_SEATS[(idx + 1) % CONF_SEATS.length]], 78);
+      });
+      return;
+    }
+
+    if (demoId === "hardware-delivery") {
+      // #24 Hardware / Cisco supply box delivered to Reception + Cisco/Odoo agent picks it up!
+      this.courierNpc = null;
+      this.hardwareBoxPresent = false;
+      this.hardwarePickupActorId = null;
+      this.setParkingUnlocked(true);
+      this.triggerDelivery("hardware");
+      return;
+    }
+
+    if (demoId === "desk-life") {
+      // #26 Cycle daily desk wear accumulation across all desks: 0 (Limpio) -> 1 (Taza) -> 2 (Carpetas) -> 3 (Post-its & Lápices)!
+      const sample = this.dailyDeskTasks["desk-principal-boss"] ?? 0;
+      const nextLvl = (sample + 1) % 4;
+      for (const deskId of Object.keys(DESK_STATIONS)) {
+        this.dailyDeskTasks[deskId] = nextLvl;
+      }
+      return;
+    }
   }
 
   private addPropReaction(x: number, y: number, text: string, duration = 3.0): void {
@@ -2078,12 +2650,17 @@ export class PixelOfficeSimulation {
     this.boliviaHHMM = snapshot.seasonal?.boliviaTimeHHMM ?? "";
     this.automationsCount = (snapshot.automations ?? []).length;
     this.officePetKind = snapshot.preferences.officePet ?? "dog";
+    this.setUserBirthdayMMDD(snapshot.preferences.userBirthdayMMDD);
     this.agentCustomizations = snapshot.preferences.agentCustomizations
       ? { ...snapshot.preferences.agentCustomizations }
       : {};
     this.setEcoModeEnabled(snapshot.preferences.ecoMode !== false);
 
     const todayBoDate = new Date(Date.now() - 4 * 3600_000).toISOString().slice(0, 10);
+    if (this.dailyDeskTasksDateBo !== todayBoDate) {
+      this.dailyDeskTasksDateBo = todayBoDate;
+      this.dailyDeskTasks = {};
+    }
     if (
       this.autoSaltenasLastDateBo !== todayBoDate &&
       this.boliviaHHMM >= "16:00" &&
@@ -2151,6 +2728,7 @@ export class PixelOfficeSimulation {
       this.triggerWeatherReactions(this.weatherCondition);
     }
     const newlyWorkingSubagents: SimActor[] = [];
+    const newlyWorkingStaff: SimActor[] = [];
     let cameraFocusCandidate: { x: number; y: number; reason: string; priority: number } | null = null;
     const queueCameraFocus = (x: number, y: number, reason: string, priority: number) => {
       if (!cameraFocusCandidate || priority > cameraFocusCandidate.priority) {
@@ -2442,8 +3020,17 @@ export class PixelOfficeSimulation {
           const creativeText = `${agent.currentAction} ${agent.activeTool ?? ""} ${agent.conversationTitle ?? ""}`;
           actor.creativeVideoMode = /video|clip|animaci|reel|mp4|remotion|ffmpeg|creador-videos/i.test(creativeText);
         }
+        if (agent.zone !== "automatizaciones") {
+          newlyWorkingStaff.push(actor);
+        }
         if (agent.isSubagent && agent.deskId !== "desk-principal-boss" && agent.zone !== "automatizaciones") {
           newlyWorkingSubagents.push(actor);
+        }
+        if (this.pingPongSession && (actor.id === this.pingPongSession.leftId || actor.id === this.pingPongSession.rightId)) {
+          this.cancelPingPongMatch();
+        }
+        if (this.techRoomActorId === actor.id) {
+          this.techRoomActorId = null;
         }
         this.dispatchTaskMovement(actor, seat, agent.isSubagent);
         if (wasSleeping) {
@@ -2472,6 +3059,9 @@ export class PixelOfficeSimulation {
         actor.wasSwarmTurn = false;
 
         if (!wasCanceledSettle && !wasUnansweredSettle) {
+          if (DESK_STATIONS[actor.deskId]) {
+            this.dailyDeskTasks[actor.deskId] = Math.min(3, (this.dailyDeskTasks[actor.deskId] ?? 0) + 1);
+          }
           if (agent.zone === "odoo") {
             this.odooFolders = (this.odooFolders % 4) + 1;
             this.triggerOdooStampEffect(actor);
@@ -2525,15 +3115,20 @@ export class PixelOfficeSimulation {
       }
     });
 
-    // #15 Flash Conference Huddle when 2+ subagents spin up together!
-    if (newlyWorkingSubagents.length >= 2) {
-      newlyWorkingSubagents.slice(0, CONF_SEATS.length).forEach((sub, hIdx) => {
-        if (sub.exiting || sub.onLunchOutside || sub.overrideTimer > 0) return;
-        sub.routine = "conference_meeting";
-        sub.routineTimer = 3.2;
-        sub.heldItem = "folder";
-        this.setReaction(sub, "📋 Sincronizando plan", 3.2);
-        this.navigateActorTo(sub, OFFICE_POIS[CONF_SEATS[hIdx]], 76);
+    // #23 Express Huddle around Conference Table when 3+ staff (or 2+ subagents) spin up simultaneously!
+    const huddleGroup =
+      newlyWorkingStaff.length >= 3
+        ? newlyWorkingStaff
+        : newlyWorkingSubagents.length >= 2
+          ? newlyWorkingSubagents
+          : [];
+    if (huddleGroup.length >= 2) {
+      huddleGroup.slice(0, CONF_SEATS.length).forEach((member, hIdx) => {
+        if (member.exiting || member.onLunchOutside || member.overrideTimer > 0) return;
+        member.routine = "conference_meeting";
+        member.routineTimer = 2.2;
+        member.heldItem = "folder";
+        this.navigateActorTo(member, OFFICE_POIS[CONF_SEATS[hIdx]], 78);
       });
     }
 
@@ -3545,6 +4140,156 @@ export class PixelOfficeSimulation {
     if (this.gossipCooldown > 0) {
       this.gossipCooldown = Math.max(0, this.gossipCooldown - dt);
     }
+    if (this.blackoutFlashTimer > 0) {
+      this.blackoutFlashTimer = Math.max(0, this.blackoutFlashTimer - dt);
+    }
+    if (this.blackoutCooldown > 0) {
+      this.blackoutCooldown = Math.max(0, this.blackoutCooldown - dt);
+    }
+    if (this.auditorCooldown > 0) {
+      this.auditorCooldown = Math.max(0, this.auditorCooldown - dt);
+    }
+    if (this.xeroxJamCooldown > 0) {
+      this.xeroxJamCooldown = Math.max(0, this.xeroxJamCooldown - dt);
+    }
+    if (this.pingPongCooldown > 0) {
+      this.pingPongCooldown = Math.max(0, this.pingPongCooldown - dt);
+    }
+    if (this.skyHorizonDemoTimer > 0) {
+      this.skyHorizonDemoTimer = Math.max(0, this.skyHorizonDemoTimer - dt);
+    }
+    if (this.birthdayDemoTimer > 0) {
+      this.birthdayDemoTimer = Math.max(0, this.birthdayDemoTimer - dt);
+    }
+    if (this.techRoomCooldown > 0) {
+      this.techRoomCooldown = Math.max(0, this.techRoomCooldown - dt);
+    }
+    if (this.roomba.demoTimer > 0) {
+      this.roomba.demoTimer = Math.max(0, this.roomba.demoTimer - dt);
+    }
+    if (this.roomba.petRideCooldown > 0) {
+      this.roomba.petRideCooldown = Math.max(0, this.roomba.petRideCooldown - dt);
+    }
+
+    // #8 Blackout fail-safe timer + rare storm/tornado auto-blackout
+    if (this.blackoutActive) {
+      this.blackoutTimer = Math.max(0, this.blackoutTimer - dt);
+      if (this.blackoutTimer === 0) {
+        this.blackoutActive = false;
+        this.blackoutFlashTimer = 0.45;
+        this.blackoutRescuerId = null;
+      }
+    } else if (
+      (this.weatherCondition === "storm" || this.weatherCondition === "tornado") &&
+      this.blackoutCooldown <= 0 &&
+      Math.random() < 0.015 * dt
+    ) {
+      this.triggerBlackout();
+    }
+
+    // #10 Rare ambient Xerox paper jam + #12 Ping-Pong match + #15 Tech room visit
+    if (!this.xeroxJammed && this.xeroxJamCooldown <= 0 && Math.random() < 0.008 * dt) {
+      this.triggerXeroxJam();
+    }
+    if (!this.pingPongSession && this.pingPongCooldown <= 0) {
+      const ppChance = this.isCasualFriday && this.dayPeriod === "afternoon" ? 0.035 : 0.007;
+      if (Math.random() < ppChance * dt) {
+        this.triggerPingPongMatch();
+      }
+    } else if (this.pingPongSession) {
+      this.pingPongSession.timer -= dt;
+      const leftA = Array.from(this.actors.values()).find((a) => a.id === this.pingPongSession?.leftId);
+      const rightA = Array.from(this.actors.values()).find((a) => a.id === this.pingPongSession?.rightId);
+      if (
+        this.pingPongSession.timer <= 0 ||
+        !leftA ||
+        !rightA ||
+        this.effectiveStatus(leftA) !== "idle" ||
+        this.effectiveStatus(rightA) !== "idle"
+      ) {
+        this.cancelPingPongMatch();
+      }
+    }
+    if (!this.techRoomActorId && this.techRoomCooldown <= 0 && Math.random() < 0.009 * dt) {
+      this.triggerTechRoomVisit();
+    }
+    if (this.isBirthdayToday() && Math.random() < dt * 2.4) {
+      const cols = ["#ec4899", "#38bdf8", "#facc15", "#4ade80", "#a855f7"];
+      this.pushParticle({
+        x: 32 * 16 + (Math.random() - 0.5) * 44,
+        y: 5 * 16 + Math.random() * 14,
+        vx: (Math.random() - 0.5) * 14,
+        vy: -8 - Math.random() * 10,
+        gravity: 22,
+        life: 0.9,
+        maxLife: 0.9,
+        color: cols[Math.floor(Math.random() * cols.length)],
+        size: 2,
+      });
+    }
+
+    // #16 Night/Calm Roomba hallway patrol + Office Pet Ride Meme!
+    const wantRoomba = this.roomba.demoTimer > 0 || this.dayPeriod === "night" || this.calmIdleSec > 25;
+    this.roomba.active = wantRoomba;
+    if (this.roomba.active) {
+      this.roomba.x += this.roomba.vx * dt;
+      this.roomba.y += this.roomba.vy * dt;
+      if (this.roomba.x < 120) {
+        this.roomba.x = 120;
+        this.roomba.vx = Math.abs(this.roomba.vx);
+      } else if (this.roomba.x > 406) {
+        this.roomba.x = 406;
+        this.roomba.vx = -Math.abs(this.roomba.vx);
+      }
+      if (this.roomba.y < 168) {
+        this.roomba.y = 168;
+        this.roomba.vy = Math.abs(this.roomba.vy);
+      } else if (this.roomba.y > 184) {
+        this.roomba.y = 184;
+        this.roomba.vy = -Math.abs(this.roomba.vy);
+      }
+      if (this.roomba.petRiding) {
+        this.roomba.petRideTimer -= dt;
+        if (this.officePetKind === "none" || this.petState.startledTimer > 0 || this.roomba.petRideTimer <= 0) {
+          this.roomba.petRiding = false;
+          this.roomba.petRideCooldown = 16;
+          this.petState.roamTimer = 3.5;
+        } else {
+          this.petOutsidePatio = false;
+          this.petPatioTarget = null;
+          this.petState.path = [];
+          this.petState.sleeping = false;
+          this.petState.x = this.roomba.x;
+          this.petState.y = this.roomba.y - 4;
+          this.petState.facing = this.roomba.vx >= 0 ? "right" : "left";
+          if (Math.random() < dt * 2.2) {
+            this.pushParticle({
+              x: this.roomba.x + (Math.random() - 0.5) * 6,
+              y: this.roomba.y - 12,
+              vx: (Math.random() - 0.5) * 8,
+              vy: -12,
+              life: 0.55,
+              maxLife: 0.55,
+              color: "#f472b6",
+              size: 2,
+            });
+          }
+        }
+      } else if (
+        this.officePetKind !== "none" &&
+        !this.petOutsidePatio &&
+        !this.petState.sleeping &&
+        this.petState.startledTimer <= 0 &&
+        this.roomba.petRideCooldown <= 0 &&
+        Math.hypot(this.petState.x - this.roomba.x, this.petState.y - this.roomba.y) <= 28
+      ) {
+        this.roomba.petRiding = true;
+        this.roomba.petRideTimer = 4.8;
+      }
+    } else if (this.roomba.petRiding) {
+      this.roomba.petRiding = false;
+    }
+
     this.tickWaterCoolerGossip(dt);
 
     if (this.deliveryTableTimer > 0) {
@@ -3569,7 +4314,82 @@ export class PixelOfficeSimulation {
       }
     }
 
-    // Update #19 Salteñas / Pizza Delivery Courier NPC
+    // Update #9 Visiting Regional Auditor NPC (Gerencia -> Cisco -> Odoo -> Exit, zero text bubbles!)
+    if (this.auditorNpc) {
+      const aud = this.auditorNpc;
+      const tourStops: GridPoint[] = [
+        OFFICE_POIS.bossGuestLeft,
+        OFFICE_POIS.ciscoRack,
+        OFFICE_POIS.odooHotDesk2,
+      ];
+      if (aud.path.length > 0) {
+        const nextTile = aud.path[0];
+        const targetPx = tileCenterPx(nextTile.tx, nextTile.ty);
+        const dx = targetPx.x - aud.x;
+        const dy = targetPx.y - aud.y;
+        const dist = Math.hypot(dx, dy);
+        if (Math.abs(dx) > Math.abs(dy)) {
+          aud.facing = dx < 0 ? "left" : "right";
+        } else if (dist > 0.5) {
+          aud.facing = dy < 0 ? "up" : "down";
+        }
+        const step = 58 * dt;
+        if (dist <= step) {
+          aud.x = targetPx.x;
+          aud.y = targetPx.y;
+          aud.tx = nextTile.tx;
+          aud.ty = nextTile.ty;
+          aud.path.shift();
+          if (aud.path.length === 0) {
+            if (aud.stage === "arriving_outside") {
+              aud.stage = "touring";
+              aud.stopIndex = 0;
+              aud.tx = OFFICE_POIS.mainEntranceDoor.tx;
+              aud.ty = OFFICE_POIS.mainEntranceDoor.ty;
+              this.navigatePointEntity(aud, tourStops[0]);
+            } else if (aud.stage === "touring") {
+              aud.stage = "inspecting";
+              aud.inspectTimer = 2.4;
+              aud.facing = tourStops[aud.stopIndex]?.facing ?? "up";
+            } else if (aud.stage === "leaving") {
+              aud.stage = "leaving_outside";
+              aud.path = [{ tx: -3.5, ty: OFFICE_POIS.mainEntranceDoor.ty }];
+            } else if (aud.stage === "leaving_outside") {
+              this.auditorNpc = null;
+            }
+          }
+        } else {
+          aud.x += (dx / dist) * step;
+          aud.y += (dy / dist) * step;
+        }
+      } else if (aud.stage === "inspecting") {
+        aud.inspectTimer -= dt;
+        if (Math.random() < dt * 5) {
+          this.pushParticle({
+            x: aud.x + (Math.random() - 0.5) * 12,
+            y: aud.y - 22,
+            vx: (Math.random() - 0.5) * 16,
+            vy: -12 - Math.random() * 10,
+            life: 0.55,
+            maxLife: 0.55,
+            color: aud.verdict === "panic" ? "#ef4444" : "#facc15",
+            size: 2,
+          });
+        }
+        if (aud.inspectTimer <= 0) {
+          aud.stopIndex++;
+          if (aud.stopIndex < tourStops.length) {
+            aud.stage = "touring";
+            this.navigatePointEntity(aud, tourStops[aud.stopIndex]);
+          } else {
+            aud.stage = "leaving";
+            this.navigatePointEntity(aud, OFFICE_POIS.mainEntranceDoor);
+          }
+        }
+      }
+    }
+
+    // Update #19 / #24 Salteñas / Pizza / Hardware Delivery Courier NPC
     if (this.courierNpc) {
       const c = this.courierNpc;
       if (c.reactionTimer > 0) {
@@ -3599,16 +4419,25 @@ export class PixelOfficeSimulation {
               c.phase = "arriving";
               c.tx = OFFICE_POIS.mainEntranceDoor.tx;
               c.ty = OFFICE_POIS.mainEntranceDoor.ty;
-              this.navigatePointEntity(c, OFFICE_POIS.breakTableA);
+              this.navigatePointEntity(
+                c,
+                c.kind === "hardware" ? OFFICE_POIS.receptionFront : OFFICE_POIS.breakTableA,
+              );
             } else if (c.phase === "arriving") {
               c.phase = "waiting";
-              c.waitTimer = 3.5;
-              this.deliveryTableTimer = 26;
-              c.reaction = c.kind === "saltenas" ? "🥟 ¡En la mesa del break!" : "🍕 ¡Pizza servida!";
-              c.reactionTimer = 3.2;
-              if (c.kind === "saltenas" && !this.saltenasDispatchedForDelivery) {
-                this.saltenasDispatchedForDelivery = true;
-                this.dispatchSaltenasMerienda();
+              if (c.kind === "hardware") {
+                c.waitTimer = 1.6;
+                this.hardwareBoxPresent = true;
+                this.dispatchHardwarePickup();
+              } else {
+                c.waitTimer = 3.5;
+                this.deliveryTableTimer = 26;
+                c.reaction = c.kind === "saltenas" ? "🥟 ¡En la mesa del break!" : "🍕 ¡Pizza servida!";
+                c.reactionTimer = 3.2;
+                if (c.kind === "saltenas" && !this.saltenasDispatchedForDelivery) {
+                  this.saltenasDispatchedForDelivery = true;
+                  this.dispatchSaltenasMerienda();
+                }
               }
             } else if (c.phase === "leaving") {
               c.phase = "leaving_outside";
@@ -3635,11 +4464,17 @@ export class PixelOfficeSimulation {
         }
       } else if (c.phase === "arriving") {
         c.phase = "waiting";
-        c.waitTimer = 3.2;
-        this.deliveryTableTimer = 26;
-        if (c.kind === "saltenas" && !this.saltenasDispatchedForDelivery) {
-          this.saltenasDispatchedForDelivery = true;
-          this.dispatchSaltenasMerienda();
+        if (c.kind === "hardware") {
+          c.waitTimer = 1.6;
+          this.hardwareBoxPresent = true;
+          this.dispatchHardwarePickup();
+        } else {
+          c.waitTimer = 3.2;
+          this.deliveryTableTimer = 26;
+          if (c.kind === "saltenas" && !this.saltenasDispatchedForDelivery) {
+            this.saltenasDispatchedForDelivery = true;
+            this.dispatchSaltenasMerienda();
+          }
         }
       } else {
         this.courierNpc = null;
@@ -3704,7 +4539,7 @@ export class PixelOfficeSimulation {
     }
 
     // Update #15 Office Pet (🐶 Dog / 🐱 Cat / 🦜 Lorito Cruceño — indoor patrol + sunny patio stroll + rain sprint!)
-    if (this.officePetKind !== "none") {
+    if (this.officePetKind !== "none" && !this.roomba.petRiding) {
       const pet = this.petState;
       const fairWeatherOut =
         this.dayPeriod !== "night" &&
@@ -4571,6 +5406,93 @@ export class PixelOfficeSimulation {
         continue;
       }
 
+      if (actor.routine === "fixing_breaker") {
+        // #8 Cisco agent resetting UPS breaker with cyan/gold sparks!
+        if (Math.random() < dt * 11) {
+          this.pushParticle({
+            x: 22 * 16 + 10 + Math.random() * 14,
+            y: 10 * 16 + 22 + Math.random() * 12,
+            vx: (Math.random() - 0.5) * 28,
+            vy: -14 - Math.random() * 16,
+            gravity: 36,
+            life: 0.45,
+            maxLife: 0.45,
+            color: Math.random() < 0.5 ? "#38bdf8" : "#facc15",
+            size: 2,
+          });
+        }
+        if (actor.routineTimer <= 0) {
+          this.blackoutActive = false;
+          this.blackoutTimer = 0;
+          this.blackoutFlashTimer = 0.45;
+          this.blackoutRescuerId = null;
+          actor.heldItem = "none";
+          actor.celebrateTimer = 1.6;
+          actor.routine = status === "working" ? "walking_to_desk_task" : "at_desk_idle";
+          this.navigateActorTo(actor, seat, 62);
+        }
+        continue;
+      }
+
+      if (actor.routine === "fixing_xerox") {
+        if (Math.random() < dt * 8) {
+          this.pushParticle({
+            x: 10 * 16 + 8 + (Math.random() - 0.5) * 8,
+            y: 11 * 16 + 2,
+            vx: (Math.random() - 0.5) * 20,
+            vy: -12 - Math.random() * 10,
+            life: 0.4,
+            maxLife: 0.4,
+            color: Math.random() < 0.5 ? "#facc15" : "#ffffff",
+            size: 2,
+          });
+        }
+        if (actor.routineTimer <= 0) {
+          this.fixXeroxJam();
+          actor.celebrateTimer = 1.0;
+          actor.routine = status === "working" ? "walking_to_desk_task" : "at_desk_idle";
+          this.navigateActorTo(actor, seat, 54);
+        }
+        continue;
+      }
+
+      if (actor.routine === "inside_tech_room") {
+        if (status !== "idle" || actor.routineTimer <= 0) {
+          if (this.techRoomActorId === actor.id) {
+            this.techRoomActorId = null;
+          }
+          actor.heldItem = "none";
+          actor.facing = "down";
+          actor.routine = status === "working" ? "walking_to_desk_task" : "at_desk_idle";
+          this.navigateActorTo(actor, seat, status === "working" ? 72 : 52);
+        }
+        continue;
+      }
+
+      if (actor.routine === "playing_ping_pong") {
+        if (!this.pingPongSession || status !== "idle") {
+          actor.routine = status === "working" ? "walking_to_desk_task" : "at_desk_idle";
+          this.navigateActorTo(actor, seat, status === "working" ? 74 : 52);
+        } else {
+          actor.facing = actor.id === this.pingPongSession.leftId ? "right" : "left";
+        }
+        continue;
+      }
+
+      if (actor.routine === "conference_meeting" && Math.random() < dt * 3.5) {
+        // #23 Express huddle coordination sparkles over the conference table!
+        this.pushParticle({
+          x: 18 * 16 + (Math.random() - 0.5) * 28,
+          y: 5 * 16 + 6 + (Math.random() - 0.5) * 10,
+          vx: (Math.random() - 0.5) * 10,
+          vy: -10 - Math.random() * 8,
+          life: 0.55,
+          maxLife: 0.55,
+          color: Math.random() < 0.5 ? "#38bdf8" : "#facc15",
+          size: 2,
+        });
+      }
+
       if (actor.routine === "at_desk_working" && Math.random() < dt * (actor.agent.isSwarm || actor.turboTimer > 0 ? 7.0 : 3.5)) {
         this.pushParticle({
           x: actor.x + (Math.random() * 10 - 5),
@@ -4856,6 +5778,68 @@ export class PixelOfficeSimulation {
       return;
     }
 
+    if (actor.routine === "walking_to_breaker") {
+      actor.routine = "fixing_breaker";
+      actor.routineTimer = 2.2;
+      actor.facing = "up";
+      actor.rackInspectTimer = 2.2;
+      return;
+    }
+
+    if (actor.routine === "walking_to_xerox") {
+      actor.routine = "fixing_xerox";
+      actor.routineTimer = 1.8;
+      actor.facing = "up";
+      return;
+    }
+
+    if (actor.routine === "walking_to_tech_room") {
+      actor.routine = "inside_tech_room";
+      actor.routineTimer = 4.6;
+      actor.facing = "up";
+      this.techRoomActorId = actor.id;
+      return;
+    }
+
+    if (actor.routine === "playing_ping_pong") {
+      actor.facing = this.pingPongSession && actor.id === this.pingPongSession.leftId ? "right" : "left";
+      actor.routineTimer = 12;
+      return;
+    }
+
+    if (actor.routine === "walking_pickup_hardware") {
+      this.hardwareBoxPresent = false;
+      actor.heldItem = "delivery_box";
+      actor.routine = "carrying_hardware_wing";
+      const targetWingSpot = actor.agent.zone === "odoo" ? OFFICE_POIS.odooCabinets : OFFICE_POIS.ciscoRack;
+      this.navigateActorTo(actor, targetWingSpot, 62);
+      return;
+    }
+
+    if (actor.routine === "carrying_hardware_wing") {
+      actor.heldItem = "none";
+      if (this.hardwarePickupActorId === actor.id) {
+        this.hardwarePickupActorId = null;
+      }
+      actor.celebrateTimer = 1.2;
+      for (let i = 0; i < 10; i++) {
+        this.pushParticle({
+          x: actor.x + (Math.random() - 0.5) * 14,
+          y: actor.y - 16,
+          vx: (Math.random() - 0.5) * 24,
+          vy: -12 - Math.random() * 14,
+          gravity: 28,
+          life: 0.65,
+          maxLife: 0.65,
+          color: i % 2 === 0 ? "#4ade80" : "#38bdf8",
+          size: 2,
+        });
+      }
+      actor.routine = status === "working" ? "walking_to_desk_task" : "at_desk_idle";
+      this.navigateActorTo(actor, seat, 58);
+      return;
+    }
+
     if (actor.routine === "walking_deliver_report") {
       actor.heldItem = "none";
       actor.idleConfirmTimer = 0;
@@ -4895,7 +5879,7 @@ export class PixelOfficeSimulation {
     }
 
     if (actor.routine === "conference_meeting") {
-      actor.routineTimer = actor.overrideTimer > 0 ? 10 : 2.2;
+      actor.routineTimer = 2.2;
       return;
     }
 
@@ -4954,7 +5938,12 @@ export class PixelOfficeSimulation {
         return st === "error" || st === "canceled";
       });
 
-    // 0. Render exterior Parking Lot only when door is unlocked (#8 wing vehicles + reinforcement & lunch cars!)
+    // 0. Render exterior Parking Lot only when door is unlocked (#8 wing vehicles + #13 sky horizon + #18 patio fauna!)
+    const isFestiveNightEvent =
+      this.seasonalEventId === "patria_bo_6ago" ||
+      this.seasonalEventId === "santa_cruz_24sep" ||
+      this.seasonalEventId === "ano_nuevo" ||
+      this.seasonalEventId === "navidad";
     if (this.parkingUnlocked) {
       renderParkingLot(ctx, {
         dayPeriod: this.dayPeriod,
@@ -4964,6 +5953,8 @@ export class PixelOfficeSimulation {
         activeWings,
         lunchCarX: this.lunchCarState === "parked" ? 38 : this.lunchCarX,
         reinforcementCarX: this.reinforcementCarState === "hidden" ? null : this.reinforcementCarX,
+        festiveFireworks: this.skyHorizonDemoTimer > 0 || (this.dayPeriod === "night" && isFestiveNightEvent),
+        forceAirplane: this.skyHorizonDemoTimer > 0,
       });
     }
 
@@ -4998,13 +5989,15 @@ export class PixelOfficeSimulation {
     drawExplosionStreakSign(ctx, this.daysWithoutExplosion, this.explosionFlashTimer > 0);
     drawDundieShelfOverlay(ctx, this.unlockedDundiesCount);
 
-    // 5. Draw Wing Dynamic Props (Odoo folders + OK stamp, Creative Easel art, Cisco alert, bloomed plants, Jello stapler)
-    const ciscoAlertActive = sortedActors.some(
-      (a) =>
-        !a.exiting &&
-        a.agent.zone === "cisco" &&
-        (this.effectiveStatus(a) === "error" || this.effectiveStatus(a) === "canceled"),
-    );
+    // 5. Draw Wing Dynamic Props (Odoo folders + OK stamp, Creative Easel art, Cisco alert, bloomed plants, Jello stapler, #26 Daily Desk Life)
+    const ciscoAlertActive =
+      this.blackoutActive ||
+      sortedActors.some(
+        (a) =>
+          !a.exiting &&
+          a.agent.zone === "cisco" &&
+          (this.effectiveStatus(a) === "error" || this.effectiveStatus(a) === "canceled"),
+      );
     drawWingDynamicProps(ctx, {
       odooFolders: this.odooFolders,
       odooStampActive: this.odooStampTimer > 0,
@@ -5012,8 +6005,14 @@ export class PixelOfficeSimulation {
       ciscoAlertActive,
       bloomedPlants: this.bloomedPlants,
       jelloDeskId: this.jelloDeskId,
+      dailyDeskTasks: this.dailyDeskTasks,
       animTime: this.elapsedSec,
     });
+
+    const techRoomOccupied =
+      this.techRoomActorId !== null &&
+      sortedActors.some((a) => a.id === this.techRoomActorId && a.routine === "inside_tech_room");
+    const birthdayToday = this.isBirthdayToday();
 
     drawOfficeV15Props(ctx, {
       animTime: this.elapsedSec,
@@ -5031,9 +6030,15 @@ export class PixelOfficeSimulation {
           }
         : null,
       temperatureC: this.weatherTempC,
+      weatherCondition: this.weatherCondition,
       fireDrillActive: this.fireDrillTimer > 0,
       deliveryKind: this.deliveryKind,
       deliveryTableTimer: this.deliveryTableTimer,
+      xeroxJammed: this.xeroxJammed,
+      pingPongActive: this.pingPongSession !== null,
+      birthdayActive: birthdayToday,
+      techRoomOccupied,
+      hardwareBoxPresent: this.hardwareBoxPresent,
     });
 
     // 6. Draw animated environmental props (Reactive TV, Cisco Rack LEDs, Live Coffee Carafe, Water cooler)
@@ -5046,6 +6051,7 @@ export class PixelOfficeSimulation {
       const seatPx = tileCenterPx(station.seat.tx, station.seat.ty);
       const sittingHere =
         !actor.onLunchOutside &&
+        actor.routine !== "inside_tech_room" &&
         actor.path.length === 0 &&
         Math.abs(actor.x - seatPx.x) < 4 &&
         Math.abs(actor.y - seatPx.y) < 4;
@@ -5054,17 +6060,19 @@ export class PixelOfficeSimulation {
       }
     }
 
-    // 7. Y-sort characters (actors + decorators + rescuers + courier + pet), monitors, gears/bulb/hourglass/on_fire, explosions & particles
+    // 7. Y-sort characters (actors + decorators + rescuers + courier + auditor + roomba + pet)
     type DrawEntity =
       | { kind: "actor"; y: number; actor: SimActor }
       | { kind: "decorator"; y: number; npc: DecoratorNpc }
       | { kind: "rescuer"; y: number; rescuer: TempRescuer }
       | { kind: "courier"; y: number; npc: CourierNpc }
+      | { kind: "auditor"; y: number; npc: AuditorNpc }
+      | { kind: "roomba"; y: number }
       | { kind: "pet"; y: number };
 
     const renderables: DrawEntity[] = [];
     for (const actor of sortedActors) {
-      if (!actor.onLunchOutside) {
+      if (!actor.onLunchOutside && actor.routine !== "inside_tech_room") {
         renderables.push({ kind: "actor", y: actor.y, actor });
       }
     }
@@ -5077,38 +6085,84 @@ export class PixelOfficeSimulation {
     if (this.courierNpc) {
       renderables.push({ kind: "courier", y: this.courierNpc.y, npc: this.courierNpc });
     }
+    if (this.auditorNpc && (this.parkingUnlocked || this.auditorNpc.x >= -6)) {
+      renderables.push({ kind: "auditor", y: this.auditorNpc.y, npc: this.auditorNpc });
+    }
+    if (this.roomba.active) {
+      renderables.push({
+        kind: "roomba",
+        y: this.roomba.petRiding ? this.petState.y - 0.1 : this.roomba.y,
+      });
+    }
     if (this.officePetKind !== "none" && (this.parkingUnlocked || this.petState.x >= -6)) {
       renderables.push({ kind: "pet", y: this.petState.y });
     }
     renderables.sort((a, b) => a.y - b.y);
 
     const activeMonitors: Array<{ x: number; y: number }> = [];
-    const activeSeasonalHat: "camba" | "santa" | "carnaval" | "halloween" | null =
+    const activeSeasonalHat: "camba" | "santa" | "carnaval" | "halloween" | "party" | null =
       this.demoSeasonalHat ??
-      (this.seasonalPhase !== "none"
-        ? this.seasonalEventId === "santa_cruz_24sep"
-          ? "camba"
-          : this.seasonalEventId === "navidad"
-            ? "santa"
-            : this.seasonalEventId === "carnaval_bo"
-              ? "carnaval"
-              : this.seasonalEventId === "halloween"
-                ? "halloween"
-                : null
-        : null);
+      (birthdayToday
+        ? "party"
+        : this.seasonalPhase !== "none"
+          ? this.seasonalEventId === "santa_cruz_24sep"
+            ? "camba"
+            : this.seasonalEventId === "navidad"
+              ? "santa"
+              : this.seasonalEventId === "carnaval_bo"
+                ? "carnaval"
+                : this.seasonalEventId === "halloween"
+                  ? "halloween"
+                  : null
+          : null);
 
     for (const item of renderables) {
+      if (item.kind === "roomba") {
+        drawPixelRoomba(ctx, this.roomba.x, this.roomba.y, this.elapsedSec);
+        continue;
+      }
+
       if (item.kind === "pet") {
-        const petMoving = this.petState.path.length > 0 || this.petPatioTarget !== null;
+        const petMoving =
+          !this.roomba.petRiding && (this.petState.path.length > 0 || this.petPatioTarget !== null);
         drawPixelOfficePet(ctx, {
           x: this.petState.x,
           y: this.petState.y,
           kind: this.officePetKind === "cat" ? "cat" : this.officePetKind === "parrot" ? "parrot" : "dog",
-          sleeping: this.petState.sleeping && !petMoving && this.petState.startledTimer <= 0,
+          sleeping: this.petState.sleeping && !petMoving && !this.roomba.petRiding && this.petState.startledTimer <= 0,
           startled: this.petState.startledTimer > 0,
           moving: petMoving,
           facing: this.petState.facing,
           animTime: this.elapsedSec,
+        });
+        continue;
+      }
+
+      if (item.kind === "auditor") {
+        const aud = item.npc;
+        const audPose: SpritePose =
+          aud.path.length > 0
+            ? "walk"
+            : aud.stage === "inspecting"
+              ? aud.verdict === "panic"
+                ? "panic"
+                : "celebrate"
+              : "idle";
+        drawPixelCharacter({
+          ctx,
+          x: aud.x,
+          y: aud.y,
+          facing: aud.facing,
+          pose: audPose,
+          animTime: this.elapsedSec,
+          appearance: aud.appearance,
+          heldItem: "folder",
+          selected: false,
+          dimmed: false,
+          effects: {
+            sunglasses: true,
+            sweat: aud.stage === "inspecting" && aud.verdict === "panic",
+          },
         });
         continue;
       }
@@ -5123,7 +6177,7 @@ export class PixelOfficeSimulation {
           pose: c.path.length > 0 ? "walk" : "interact",
           animTime: this.elapsedSec,
           appearance: c.appearance,
-          heldItem: c.phase === "leaving" ? "none" : "delivery_box",
+          heldItem: c.phase === "leaving" || c.phase === "leaving_outside" ? "none" : "delivery_box",
           selected: false,
           dimmed: false,
         });
@@ -5263,8 +6317,10 @@ export class PixelOfficeSimulation {
         pose = "pet_animal";
       } else if (actor.routine === "eating_saltena") {
         pose = "eat_saltena";
-      } else if (actor.rackInspectTimer > 0) {
+      } else if (actor.rackInspectTimer > 0 || actor.routine === "fixing_breaker") {
         pose = "rack_inspect";
+      } else if (actor.routine === "fixing_xerox" || actor.routine === "playing_ping_pong") {
+        pose = "interact";
       } else if (isDuckWeather) {
         pose = "duck_cover";
       } else if (isCreativeVideoActive) {
@@ -5466,7 +6522,7 @@ export class PixelOfficeSimulation {
       ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
     }
 
-    // 8. Draw Window Weather & Atmospheric Day/Night Lighting overlay (#9 Late-Night Coding zone lights!)
+    // 8. Draw Window Weather & Atmospheric Day/Night Lighting overlay (#8 Blackout UPS, #9 Late-Night, #19 Sunbeams, #20 Frost!)
     drawWindowWeatherAndLighting(
       ctx,
       this.dayPeriod,
@@ -5474,6 +6530,11 @@ export class PixelOfficeSimulation {
       this.elapsedSec,
       activeMonitors,
       activeWings,
+      {
+        temperatureC: this.weatherTempC,
+        blackoutActive: this.blackoutActive,
+        blackoutFlash: this.blackoutFlashTimer > 0,
+      },
     );
 
     // 9. Keep the 2D office ultra-clean: compact name pills under feet only (live activity lives inside each agent card!)
@@ -5486,7 +6547,7 @@ export class PixelOfficeSimulation {
 
     const labelEntries: LabelEntry[] = [];
     for (const actor of sortedActors) {
-      if (actor.onLunchOutside) continue;
+      if (actor.onLunchOutside || actor.routine === "inside_tech_room") continue;
       const dimmed = this.activeZoneFilter !== "all" && actor.agent.zone !== this.activeZoneFilter;
       if (dimmed) continue;
       const status = this.effectiveStatus(actor);
@@ -5558,12 +6619,33 @@ export class PixelOfficeSimulation {
       });
     }
 
+    if (this.auditorNpc && (this.parkingUnlocked || this.auditorNpc.x >= -4)) {
+      drawPixelReactionAndTag({
+        ctx,
+        x: this.auditorNpc.x,
+        y: this.auditorNpc.y,
+        name: "Auditor Regional",
+        reaction: null,
+        statusTag: null,
+        isError: this.auditorNpc.verdict === "panic" && this.auditorNpc.stage === "inspecting",
+        isWorking: true,
+        selected: false,
+        animTime: this.elapsedSec,
+        hideIdleStatusTag: true,
+      });
+    }
+
     if (this.courierNpc && (this.parkingUnlocked || this.courierNpc.x >= -4)) {
       drawPixelReactionAndTag({
         ctx,
         x: this.courierNpc.x,
         y: this.courierNpc.y,
-        name: this.courierNpc.kind === "saltenas" ? "Delivery Salteñas" : "Delivery Pizza",
+        name:
+          this.courierNpc.kind === "hardware"
+            ? "Delivery Hardware"
+            : this.courierNpc.kind === "saltenas"
+              ? "Delivery Salteñas"
+              : "Delivery Pizza",
         reaction: null,
         statusTag: null,
         isError: false,
@@ -6076,6 +7158,16 @@ export class PixelOfficeSimulation {
     }
 
     if (prop.id === "copier") {
+      if (this.xeroxJammed) {
+        this.fixXeroxJam();
+        for (const actor of this.actors.values()) {
+          if (actor.routine === "walking_to_xerox" || actor.routine === "fixing_xerox") {
+            actor.routine = "at_desk_idle";
+            this.navigateActorTo(actor, actor.assignedSeat, 54);
+          }
+        }
+        return;
+      }
       const originX = 10 * 16 + 10;
       const originY = 11 * 16 + 3;
       const paperColors = ["#ffffff", "#f8fafc", "#e2e8f0"];

@@ -34,6 +34,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   ambientSound: false,
   officePet: "dog",
   agentCustomizations: {},
+  userBirthdayMMDD: null,
 };
 
 let preferences: OfficePreferences = { ...DEFAULT_PREFERENCES };

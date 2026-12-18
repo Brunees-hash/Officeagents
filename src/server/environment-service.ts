@@ -79,6 +79,7 @@ interface PersistedOfficeStats {
   seenTurnKeys: string[];
   dailyZoneCountsBo: Record<string, Partial<Record<ZoneId, number>>>;
   deskTaskCounts: Record<string, DeskPerfRecord>;
+  hourlyCountsBo: number[];
 }
 
 interface PersistedActivityDisk {
@@ -312,6 +313,7 @@ function createEmptyStats(): PersistedOfficeStats {
     seenTurnKeys: [],
     dailyZoneCountsBo: {},
     deskTaskCounts: {},
+    hourlyCountsBo: Array.from({ length: 24 }, () => 0),
   };
 }
 
@@ -447,6 +449,10 @@ export class EnvironmentService {
               raw.dailyZoneCountsBo && typeof raw.dailyZoneCountsBo === "object" ? { ...raw.dailyZoneCountsBo } : {},
             deskTaskCounts:
               raw.deskTaskCounts && typeof raw.deskTaskCounts === "object" ? { ...raw.deskTaskCounts } : {},
+            hourlyCountsBo:
+              Array.isArray(raw.hourlyCountsBo) && raw.hourlyCountsBo.length === 24
+                ? raw.hourlyCountsBo.map((v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0))
+                : Array.from({ length: 24 }, () => 0),
           };
         }
       }
@@ -581,6 +587,7 @@ export class EnvironmentService {
       nightOwlCount: this.stats.nightOwlCount,
       dundies,
       weeklyByZone: this.computeWeeklyByZone(todayBo),
+      hourlyActivity: [...this.stats.hourlyCountsBo],
       employeeOfTheMonth: this.pickEmployeeOfMonth(),
     };
   }
@@ -897,6 +904,9 @@ export class EnvironmentService {
           }
           const dayBucket = this.stats.dailyZoneCountsBo[todayBo];
           dayBucket[agent.zone] = (dayBucket[agent.zone] ?? 0) + 1;
+          if (clock.hour >= 0 && clock.hour < 24) {
+            this.stats.hourlyCountsBo[clock.hour] = (this.stats.hourlyCountsBo[clock.hour] ?? 0) + 1;
+          }
 
           // Prune daily buckets older than 14 days
           for (const k of Object.keys(this.stats.dailyZoneCountsBo)) {

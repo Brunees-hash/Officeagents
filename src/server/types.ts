@@ -147,6 +147,7 @@ export interface OfficeStats {
   nightOwlCount: number;
   dundies: DundieTrophy[];
   weeklyByZone?: Record<ZoneId, number>;
+  hourlyActivity?: number[];
   employeeOfTheMonth?: EmployeeOfMonthInfo | null;
 }
 
@@ -284,6 +285,7 @@ export interface OfficePreferences {
   ambientSound?: boolean;
   officePet?: OfficePetKind;
   agentCustomizations?: Record<string, AgentCustomization>;
+  userBirthdayMMDD?: string | null;
 }
 
 export interface OfficeSnapshot {

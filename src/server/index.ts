@@ -73,6 +73,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   ambientSound: false,
   officePet: "dog",
   agentCustomizations: {},
+  userBirthdayMMDD: null,
 };
 
 function resolveDataDir(): string {
@@ -355,6 +356,7 @@ async function main(): Promise<void> {
             }),
           )
           .optional(),
+        userBirthdayMMDD: z.string().max(10).nullable().optional(),
       },
       _meta: {
         ui: {
@@ -363,6 +365,12 @@ async function main(): Promise<void> {
       },
     },
     async (args) => {
+      const cleanedBirthday =
+        args.userBirthdayMMDD !== undefined
+          ? args.userBirthdayMMDD && /^\d{2}-\d{2}$/.test(args.userBirthdayMMDD.trim())
+            ? args.userBirthdayMMDD.trim()
+            : null
+          : undefined;
       const cleanedCustomizations =
         args.agentCustomizations !== undefined
           ? Object.fromEntries(
@@ -403,6 +411,7 @@ async function main(): Promise<void> {
         ...(args.ambientSound !== undefined ? { ambientSound: args.ambientSound } : {}),
         ...(args.officePet !== undefined ? { officePet: args.officePet } : {}),
         ...(cleanedCustomizations !== undefined ? { agentCustomizations: cleanedCustomizations } : {}),
+        ...(cleanedBirthday !== undefined ? { userBirthdayMMDD: cleanedBirthday } : {}),
       };
       savePreferences(dataDir, preferences);
 
