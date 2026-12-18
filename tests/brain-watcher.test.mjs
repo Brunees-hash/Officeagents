@@ -3516,6 +3516,31 @@ test("v1.5.0 expanded climates: WMO realistic weather mapping and Fin del Mundo 
     const autoSnap = autoRes.result.structuredContent;
     assert.equal(autoSnap.preferences.weatherOverride, "auto");
     assert.notEqual(autoSnap.weather.source, "override");
+
+    // #15 & #16: Verify Lorito Cruceño ("parrot") pet & agentCustomizations persistence via MCP!
+    const customRes = await rpc("tools/call", {
+      name: "app_set_preferences",
+      arguments: {
+        officePet: "parrot",
+        agentCustomizations: {
+          "desk-principal-boss": {
+            nickname: "Jefe Camba",
+            shirt: "#15803d",
+            hair: "#5c3d22",
+            hairStyle: "tousled",
+          },
+          "desk-empty": {
+            nickname: "   ",
+          },
+        },
+      },
+    });
+    const customSnap = customRes.result.structuredContent;
+    assert.equal(customSnap.preferences.officePet, "parrot");
+    assert.equal(customSnap.preferences.agentCustomizations["desk-principal-boss"].nickname, "Jefe Camba");
+    assert.equal(customSnap.preferences.agentCustomizations["desk-principal-boss"].shirt, "#15803d");
+    assert.equal(customSnap.preferences.agentCustomizations["desk-principal-boss"].hairStyle, "tousled");
+    assert.equal(customSnap.preferences.agentCustomizations["desk-empty"], undefined);
   } finally {
     proc.kill();
     fs.rmSync(tempRoot, { recursive: true, force: true });

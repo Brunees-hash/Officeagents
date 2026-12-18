@@ -33,6 +33,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   desktopNotifications: false,
   ambientSound: false,
   officePet: "dog",
+  agentCustomizations: {},
 };
 
 let preferences: OfficePreferences = { ...DEFAULT_PREFERENCES };

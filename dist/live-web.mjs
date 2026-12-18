@@ -4324,7 +4324,8 @@ var DEFAULT_PREFERENCES = {
   ecoMode: true,
   desktopNotifications: false,
   ambientSound: false,
-  officePet: "dog"
+  officePet: "dog",
+  agentCustomizations: {}
 };
 var preferences = { ...DEFAULT_PREFERENCES };
 var watcher = new BrainWatcher(dataDir);

@@ -33138,7 +33138,8 @@ var DEFAULT_PREFERENCES = {
   ecoMode: true,
   desktopNotifications: false,
   ambientSound: false,
-  officePet: "dog"
+  officePet: "dog",
+  agentCustomizations: {}
 };
 function resolveDataDir() {
   const args = process.argv.slice(2);
@@ -33380,7 +33381,16 @@ async function main() {
         ecoMode: external_exports.boolean().optional(),
         desktopNotifications: external_exports.boolean().optional(),
         ambientSound: external_exports.boolean().optional(),
-        officePet: external_exports.enum(["dog", "cat", "none"]).optional()
+        officePet: external_exports.enum(["dog", "cat", "parrot", "none"]).optional(),
+        agentCustomizations: external_exports.record(
+          external_exports.string(),
+          external_exports.object({
+            nickname: external_exports.string().max(24).optional(),
+            shirt: external_exports.string().max(16).optional(),
+            hair: external_exports.string().max(16).optional(),
+            hairStyle: external_exports.enum(["short", "long", "bun", "center_part", "tousled"]).optional()
+          })
+        ).optional()
       },
       _meta: {
         ui: {
@@ -33389,6 +33399,17 @@ async function main() {
       }
     },
     async (args) => {
+      const cleanedCustomizations = args.agentCustomizations !== void 0 ? Object.fromEntries(
+        Object.entries(args.agentCustomizations).map(([k2, v2]) => {
+          const clean = {
+            ...v2.nickname?.trim() ? { nickname: v2.nickname.trim().slice(0, 24) } : {},
+            ...v2.shirt?.trim() ? { shirt: v2.shirt.trim().slice(0, 16) } : {},
+            ...v2.hair?.trim() ? { hair: v2.hair.trim().slice(0, 16) } : {},
+            ...v2.hairStyle ? { hairStyle: v2.hairStyle } : {}
+          };
+          return [k2, clean];
+        }).filter(([, v2]) => Object.keys(v2).length > 0)
+      ) : void 0;
       preferences = {
         ...preferences,
         ...args.viewMode !== void 0 ? { viewMode: args.viewMode } : {},
@@ -33409,7 +33430,8 @@ async function main() {
         ...args.ecoMode !== void 0 ? { ecoMode: args.ecoMode } : {},
         ...args.desktopNotifications !== void 0 ? { desktopNotifications: args.desktopNotifications } : {},
         ...args.ambientSound !== void 0 ? { ambientSound: args.ambientSound } : {},
-        ...args.officePet !== void 0 ? { officePet: args.officePet } : {}
+        ...args.officePet !== void 0 ? { officePet: args.officePet } : {},
+        ...cleanedCustomizations !== void 0 ? { agentCustomizations: cleanedCustomizations } : {}
       };
       savePreferences(dataDir, preferences);
       const snapshot = getSnapshot();

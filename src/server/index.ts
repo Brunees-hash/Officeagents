@@ -72,6 +72,7 @@ const DEFAULT_PREFERENCES: OfficePreferences = {
   desktopNotifications: false,
   ambientSound: false,
   officePet: "dog",
+  agentCustomizations: {},
 };
 
 function resolveDataDir(): string {
@@ -342,7 +343,18 @@ async function main(): Promise<void> {
         ecoMode: z.boolean().optional(),
         desktopNotifications: z.boolean().optional(),
         ambientSound: z.boolean().optional(),
-        officePet: z.enum(["dog", "cat", "none"]).optional(),
+        officePet: z.enum(["dog", "cat", "parrot", "none"]).optional(),
+        agentCustomizations: z
+          .record(
+            z.string(),
+            z.object({
+              nickname: z.string().max(24).optional(),
+              shirt: z.string().max(16).optional(),
+              hair: z.string().max(16).optional(),
+              hairStyle: z.enum(["short", "long", "bun", "center_part", "tousled"]).optional(),
+            }),
+          )
+          .optional(),
       },
       _meta: {
         ui: {
@@ -351,6 +363,22 @@ async function main(): Promise<void> {
       },
     },
     async (args) => {
+      const cleanedCustomizations =
+        args.agentCustomizations !== undefined
+          ? Object.fromEntries(
+              Object.entries(args.agentCustomizations)
+                .map(([k, v]) => {
+                  const clean = {
+                    ...(v.nickname?.trim() ? { nickname: v.nickname.trim().slice(0, 24) } : {}),
+                    ...(v.shirt?.trim() ? { shirt: v.shirt.trim().slice(0, 16) } : {}),
+                    ...(v.hair?.trim() ? { hair: v.hair.trim().slice(0, 16) } : {}),
+                    ...(v.hairStyle ? { hairStyle: v.hairStyle } : {}),
+                  };
+                  return [k, clean] as const;
+                })
+                .filter(([, v]) => Object.keys(v).length > 0),
+            )
+          : undefined;
       preferences = {
         ...preferences,
         ...(args.viewMode !== undefined ? { viewMode: args.viewMode } : {}),
@@ -374,6 +402,7 @@ async function main(): Promise<void> {
         ...(args.desktopNotifications !== undefined ? { desktopNotifications: args.desktopNotifications } : {}),
         ...(args.ambientSound !== undefined ? { ambientSound: args.ambientSound } : {}),
         ...(args.officePet !== undefined ? { officePet: args.officePet } : {}),
+        ...(cleanedCustomizations !== undefined ? { agentCustomizations: cleanedCustomizations } : {}),
       };
       savePreferences(dataDir, preferences);
 

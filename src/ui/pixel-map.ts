@@ -1073,6 +1073,7 @@ export function drawWindowWeatherAndLighting(
   weather: WeatherCondition,
   animTime: number,
   activeMonitors: Array<{ x: number; y: number }>,
+  activeWings?: ReadonlySet<ZoneId>,
 ): void {
   const wx = 3 * 16 + 1;
   const wy = 11;
@@ -1306,29 +1307,63 @@ export function drawWindowWeatherAndLighting(
     pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(71, 85, 105, 0.06)");
   } else if (effectiveDarkIndoor) {
     ctx.save();
-    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(15, 23, 42, 0.24)");
+    // Base ambient evening twilight
+    pxRect(ctx, 0, 0, WORLD_W, WORLD_H, "rgba(10, 15, 32, 0.16)");
 
-    // Warm yellow lamp glow halo over Gerencia desk (6*16, 5*16)
-    const bossGrad = ctx.createRadialGradient(6 * 16, 5 * 16, 4, 6 * 16, 5 * 16, 46);
-    bossGrad.addColorStop(0, "rgba(250, 204, 21, 0.22)");
-    bossGrad.addColorStop(0.55, "rgba(251, 191, 36, 0.09)");
+    // #9 Late-Night Coding: quiet/inactive wings dim their overhead lights, active wings stay lit!
+    const wings = activeWings ?? new Set<ZoneId>();
+    const dimRect = (x: number, y: number, w: number, h: number, alpha = 0.34) => {
+      pxRect(ctx, x, y, w, h, `rgba(6, 10, 24, ${alpha})`);
+    };
+    if (!wings.has("principal")) {
+      dimRect(14, 48, 146, 104, 0.35); // Gerencia dimmed when boss idle
+    }
+    if (!wings.has("principal") && activeMonitors.length === 0) {
+      dimRect(174, 48, 198, 86, 0.32); // Sala de Juntas dimmed
+    }
+    dimRect(382, 48, 244, 102, 0.28); // Break Room cozy dim at night
+    dimRect(14, 152, 174, 134, 0.26); // Reception quiet dim
+    if (!wings.has("cisco")) {
+      dimRect(190, 152, 228, 136, 0.35); // Ala Cisco dimmed when empty
+    }
+    if (!wings.has("odoo")) {
+      dimRect(420, 152, 206, 136, 0.35); // Ala Odoo dimmed when empty
+    }
+    if (!wings.has("creativo")) {
+      dimRect(14, 288, 212, 100, 0.36); // Rincón Creativo dimmed when empty
+    }
+    if (!wings.has("automatizaciones")) {
+      dimRect(420, 288, 206, 100, 0.34); // Anexo dimmed when empty
+    }
+
+    // Warm yellow executive desk lamp glow in Gerencia (stronger when boss active)
+    const bossGrad = ctx.createRadialGradient(6 * 16, 5 * 16, 4, 6 * 16, 5 * 16, wings.has("principal") ? 56 : 36);
+    bossGrad.addColorStop(0, wings.has("principal") ? "rgba(253, 224, 71, 0.30)" : "rgba(250, 204, 21, 0.14)");
+    bossGrad.addColorStop(0.55, "rgba(251, 191, 36, 0.08)");
     bossGrad.addColorStop(1, "rgba(250, 204, 21, 0)");
     ctx.fillStyle = bossGrad;
-    ctx.fillRect(6 * 16 - 46, 5 * 16 - 46, 92, 92);
+    ctx.fillRect(6 * 16 - 56, 5 * 16 - 56, 112, 112);
 
-    // Subtle green/warm glow over Accounting banker's lamp
-    const odooLamp = ctx.createRadialGradient(31 * 16 + 9, 13 * 16 + 4, 2, 31 * 16 + 9, 13 * 16 + 4, 22);
-    odooLamp.addColorStop(0, "rgba(74, 222, 128, 0.16)");
+    // Subtle green glow over Accounting banker's lamp when Odoo active (or faint nightlight)
+    const odooLamp = ctx.createRadialGradient(31 * 16 + 9, 13 * 16 + 4, 2, 31 * 16 + 9, 13 * 16 + 4, wings.has("odoo") ? 30 : 18);
+    odooLamp.addColorStop(0, wings.has("odoo") ? "rgba(74, 222, 128, 0.26)" : "rgba(74, 222, 128, 0.10)");
     odooLamp.addColorStop(1, "rgba(74, 222, 128, 0)");
     ctx.fillStyle = odooLamp;
-    ctx.fillRect(31 * 16 - 13, 13 * 16 - 18, 44, 44);
+    ctx.fillRect(31 * 16 - 21, 13 * 16 - 26, 60, 60);
 
-    // Subtle cyan monitor light pools at active monitors
+    // Warm desk lamp cone + crisp cyan monitor pool around EVERY active late-night coder!
     for (const mon of activeMonitors) {
       const mx = mon.x + 5;
       const my = mon.y + 4;
+      const warmDesk = ctx.createRadialGradient(mx, my - 4, 3, mx, my - 4, 34);
+      warmDesk.addColorStop(0, "rgba(254, 240, 138, 0.24)");
+      warmDesk.addColorStop(0.6, "rgba(251, 191, 36, 0.09)");
+      warmDesk.addColorStop(1, "rgba(251, 191, 36, 0)");
+      ctx.fillStyle = warmDesk;
+      ctx.fillRect(mx - 34, my - 38, 68, 68);
+
       const monGrad = ctx.createRadialGradient(mx, my, 2, mx, my, 20);
-      monGrad.addColorStop(0, "rgba(56, 189, 248, 0.2)");
+      monGrad.addColorStop(0, "rgba(56, 189, 248, 0.26)");
       monGrad.addColorStop(1, "rgba(56, 189, 248, 0)");
       ctx.fillStyle = monGrad;
       ctx.fillRect(mx - 20, my - 20, 40, 40);
@@ -2542,6 +2577,9 @@ export interface OfficeV15PropsOptions {
   animTime: number;
   unlockedDundiesCount: number;
   activeNotesByZone: Partial<Record<ZoneId, number>>;
+  weeklyByZone?: Partial<Record<ZoneId, number>>;
+  daysWithoutExplosion?: number;
+  streakPlantStageOverride?: 0 | 1 | 2 | 3 | null;
   automationsCount: number;
   employeeOfMonth?: { name: string; zone: ZoneId; tasksCompleted: number } | null;
   temperatureC: number;
@@ -2552,7 +2590,8 @@ export interface OfficeV15PropsOptions {
 
 /**
  * Renders v1.5.0 dynamic office props:
- * - #17 Live Whiteboard Post-Its
+ * - #11 Live Whiteboard Bar Chart by Wing + Sticky-Notes
+ * - #10 Reception Streak Plant growing with explosion-free days (sprout -> flowers -> Mini Palmera Cruceña)
  * - #19 Break-table Salteñas / Pizza delivery box
  * - #20 Hot-weather spinning fan
  * - #22 Illuminated Reception Dundie Trophy Showcase
@@ -2560,9 +2599,47 @@ export interface OfficeV15PropsOptions {
  * - #26 "Empleado del Mes" Wall Portrait Plaque
  */
 export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV15PropsOptions): void {
-  // 1. Live Whiteboard Sticky-Notes (#17) on Conference Back Wall (14*16+2 .. +68, y: 12..32)
-  const wbX = 14 * 16 + 4;
-  const wbY = 14;
+  // 1. #11 Live Whiteboard Bar Chart by Wing + Sticky Notes on Conference Back Wall (14*16+2 .. +70, y: 12..32)
+  const wbX = 14 * 16 + 2;
+  const wbY = 12;
+  // Clean dynamic dashboard canvas over the left-center of whiteboard (36x18)
+  pxRect(ctx, wbX + 1, wbY + 1, 36, 18, "#f8fafc");
+  pxRect(ctx, wbX + 2, wbY + 16, 33, 1, "#64748b"); // X-axis baseline
+  pxRect(ctx, wbX + 2, wbY + 3, 1, 14, "#94a3b8"); // Y-axis
+  // Blinking live green telemetry LED in top-left of whiteboard
+  const livePulse = Math.floor(opts.animTime * 2.5) % 2 === 0;
+  pxRect(ctx, wbX + 34, wbY + 2, 2, 2, livePulse ? "#22c55e" : "#15803d");
+
+  const wingBars: Array<{ zone: ZoneId; color: string; hi: string; fallback: number }> = [
+    { zone: "principal", color: "#2563eb", hi: "#60a5fa", fallback: 2 },
+    { zone: "odoo", color: "#0d9488", hi: "#2dd4bf", fallback: 3 },
+    { zone: "cisco", color: "#d97706", hi: "#fbbf24", fallback: 2 },
+    { zone: "creativo", color: "#e11d48", hi: "#fb7185", fallback: 1 },
+  ];
+  const rawVals = wingBars.map((b) => {
+    const wVal = opts.weeklyByZone?.[b.zone] ?? 0;
+    const activeVal = opts.activeNotesByZone[b.zone] ?? 0;
+    return wVal + activeVal * 2;
+  });
+  const anyReal = rawVals.some((v) => v > 0);
+  const vals = wingBars.map((b, idx) => (anyReal ? Math.max(1, rawVals[idx]) : b.fallback));
+  const maxVal = Math.max(4, ...vals);
+
+  for (let i = 0; i < wingBars.length; i++) {
+    const b = wingBars[i];
+    const activeNow = (opts.activeNotesByZone[b.zone] ?? 0) > 0;
+    const shimmer = activeNow && Math.floor(opts.animTime * 4 + i) % 2 === 0 ? 1 : 0;
+    const h = Math.max(2, Math.min(12, Math.round((vals[i] / maxVal) * 11) + shimmer));
+    const bx = wbX + 5 + i * 7;
+    const by = wbY + 16 - h;
+    pxRect(ctx, bx, by, 5, h, b.color);
+    pxRect(ctx, bx, by, 5, 1, b.hi);
+    if (activeNow) {
+      pxRect(ctx, bx + 2, by - 2, 1, 1, "#22c55e");
+    }
+  }
+
+  // Right-side Sticky-Notes for active wings & automations (x: wbX + 39 .. +66)
   const noteColors: Array<{ zone: ZoneId; color: string }> = [
     { zone: "principal", color: "#3b82f6" },
     { zone: "odoo", color: "#14b8a6" },
@@ -2577,10 +2654,12 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
         ? opts.automationsCount
         : (opts.activeNotesByZone[item.zone] ?? 0);
     for (let c = 0; c < Math.min(2, count); c++) {
-      const nx = wbX + 20 + (noteCol % 5) * 7;
-      const ny = wbY + 1 + Math.floor(noteCol / 5) * 6;
-      pxRect(ctx, nx, ny, 5, 5, item.color);
-      pxRect(ctx, nx + 1, ny + 1, 3, 1, "rgba(255,255,255,0.65)");
+      const nx = wbX + 40 + (noteCol % 4) * 6;
+      const ny = wbY + 2 + Math.floor(noteCol / 4) * 6;
+      if (nx + 5 <= wbX + 67 && ny + 5 <= wbY + 19) {
+        pxRect(ctx, nx, ny, 5, 5, item.color);
+        pxRect(ctx, nx + 1, ny + 1, 3, 1, "rgba(255,255,255,0.65)");
+      }
       noteCol++;
     }
   }
@@ -2624,6 +2703,71 @@ export function drawOfficeV15Props(ctx: CanvasRenderingContext2D, opts: OfficeV1
     pxRect(ctx, tx, ty - 1, 4, 1, "#b45309");
     pxRect(ctx, tx + 1, ty - 4, 2, 3, "#facc15");
     pxRect(ctx, tx, ty - 5, 4, 2, "#fef08a");
+  }
+
+  // 3b. #10 Reception Explosion-Free Streak Plant (tx: 4, ty: 12 — beside Dundie showcase & reception desk)
+  const spX = 4 * 16 + 3;
+  const spY = 12 * 16 + 6;
+  const streakDays = opts.daysWithoutExplosion ?? 0;
+  const plantStage: 0 | 1 | 2 | 3 =
+    opts.streakPlantStageOverride !== undefined && opts.streakPlantStageOverride !== null
+      ? opts.streakPlantStageOverride
+      : streakDays >= 7
+        ? 3
+        : streakDays >= 3
+          ? 2
+          : streakDays >= 1
+            ? 1
+            : 0;
+  // Ground shadow + Terracotta pot
+  pxRect(ctx, spX - 1, spY + 6, 12, 3, "rgba(0,0,0,0.22)");
+  pxRect(ctx, spX + 1, spY + 1, 8, 6, "#c2410c");
+  pxRect(ctx, spX, spY, 10, 2, "#ea580c");
+  pxRect(ctx, spX + 2, spY + 1, 6, 1, "#451a03"); // dark soil
+  const breeze = Math.round(Math.sin(opts.animTime * 2.4));
+
+  if (plantStage === 0) {
+    // Stage 0 (0 días / tras explosión): hojita chamuscada + brotecito verde + humito!
+    pxRect(ctx, spX + 3, spY - 3, 2, 3, "#334155"); // charred leaf
+    pxRect(ctx, spX + 2, spY - 4, 2, 2, "#1e293b");
+    pxRect(ctx, spX + 6, spY - 2, 2, 2, "#22c55e"); // tiny hopeful green sprout
+    pxRect(ctx, spX + 7, spY - 3, 1, 1, "#86efac");
+    const puff = Math.floor(opts.animTime * 3.5) % 4;
+    pxRect(ctx, spX + 3 + (puff % 2), spY - 6 - puff, 2, 2, "rgba(148, 163, 184, 0.6)");
+  } else if (plantStage === 1) {
+    // Stage 1 (1–2 días): plantita joven sana
+    pxRect(ctx, spX + 4, spY - 5, 2, 5, "#15803d");
+    pxRect(ctx, spX + 1, spY - 4, 4, 2, "#22c55e");
+    pxRect(ctx, spX + 5, spY - 6, 4, 2, "#4ade80");
+    pxRect(ctx, spX + 3, spY - 7, 3, 2, "#22c55e");
+  } else if (plantStage === 2) {
+    // Stage 2 (3–6 días): planta frondosa con flores coloridas
+    pxRect(ctx, spX + 1, spY - 8, 8, 8, "#15803d");
+    pxRect(ctx, spX, spY - 6, 10, 5, "#16a34a");
+    pxRect(ctx, spX + 2, spY - 10, 6, 4, "#22c55e");
+    // Blooming blossoms
+    pxRect(ctx, spX + 1, spY - 7, 2, 2, "#f43f5e");
+    pxRect(ctx, spX + 7, spY - 6, 2, 2, "#facc15");
+    pxRect(ctx, spX + 4, spY - 10, 2, 2, "#38bdf8");
+    pxRect(ctx, spX + 5, spY - 10, 1, 1, "#ffffff");
+  } else {
+    // Stage 3 (7+ días): ¡Mini Palmerita Cruceña meciendo sus hojas con coquitos!
+    // Curved tropical palm trunk
+    pxRect(ctx, spX + 4, spY - 4, 2, 4, "#78350f");
+    pxRect(ctx, spX + 4, spY - 8, 2, 4, "#92400e");
+    pxRect(ctx, spX + 5, spY - 11, 2, 3, "#a16207");
+    // Tiny golden coconuts under crown
+    pxRect(ctx, spX + 4, spY - 11, 2, 2, "#ca8a04");
+    pxRect(ctx, spX + 6, spY - 10, 2, 2, "#eab308");
+    // Swaying emerald palm fronds!
+    const fx = spX + 5 + (breeze > 0 ? 1 : 0);
+    pxRect(ctx, fx - 6, spY - 13, 6, 2, "#16a34a");
+    pxRect(ctx, fx - 7, spY - 11, 3, 2, "#15803d");
+    pxRect(ctx, fx + 1, spY - 13, 6, 2, "#22c55e");
+    pxRect(ctx, fx + 5, spY - 11, 3, 2, "#16a34a");
+    pxRect(ctx, fx - 4, spY - 16, 4, 2, "#4ade80");
+    pxRect(ctx, fx + 1, spY - 16, 4, 2, "#4ade80");
+    pxRect(ctx, fx - 1, spY - 15, 3, 3, "#22c55e");
   }
 
   // 4. Red Wall Fire Extinguisher (#24) mounted near Conference Hallway (23*16+2, 8*16+2)
@@ -2704,6 +2848,73 @@ function drawPixelCar(
   }
 }
 
+function drawPixelCiscoVan(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  nightOn: boolean,
+  alarmBlink: boolean,
+  animTime: number,
+): void {
+  // Shadow
+  pxRect(ctx, x - 1, y + 2, 48, 21, "rgba(2, 6, 23, 0.36)");
+  // Wheels
+  pxRect(ctx, x + 5, y, 8, 3, "#0f172a");
+  pxRect(ctx, x + 33, y, 8, 3, "#0f172a");
+  pxRect(ctx, x + 5, y + 20, 8, 3, "#0f172a");
+  pxRect(ctx, x + 33, y + 20, 8, 3, "#0f172a");
+  // Boxy IT service van body (white + amber Cisco stripe)
+  pxRect(ctx, x, y + 2, 46, 19, "#e2e8f0");
+  pxRect(ctx, x + 1, y + 3, 44, 17, "#f8fafc");
+  pxRect(ctx, x + 2, y + 10, 32, 3, "#f59e0b"); // Cisco amber accent stripe
+  // Front windshield
+  pxRect(ctx, x + 34, y + 4, 6, 15, "#38bdf8");
+  pxRect(ctx, x + 35, y + 5, 3, 13, "#bae6fd");
+  // Roof ladder rack!
+  pxRect(ctx, x + 4, y + 5, 26, 2, "#64748b");
+  pxRect(ctx, x + 4, y + 16, 26, 2, "#64748b");
+  for (let rx = 7; rx <= 27; rx += 5) {
+    pxRect(ctx, x + rx, y + 6, 2, 11, "#94a3b8");
+  }
+  // Blinking cyan telecom antenna beacon on roof!
+  const blink = Math.floor(animTime * 4) % 2 === 0;
+  pxRect(ctx, x + 16, y + 10, 3, 3, "#1e293b");
+  pxRect(ctx, x + 17, y + 11, 2, 2, blink ? "#38bdf8" : "#0284c7");
+  // Headlights & taillights
+  pxRect(ctx, x + 44, y + 4, 2, 4, nightOn ? "#fef08a" : "#cbd5e1");
+  pxRect(ctx, x + 44, y + 15, 2, 4, nightOn ? "#fef08a" : "#cbd5e1");
+  pxRect(ctx, x, y + 4, 2, 4, alarmBlink ? "#ef4444" : "#991b1b");
+  pxRect(ctx, x, y + 15, 2, 4, alarmBlink ? "#ef4444" : "#991b1b");
+  if (nightOn) {
+    pxRect(ctx, x + 46, y + 2, 16, 7, "rgba(254, 240, 138, 0.18)");
+    pxRect(ctx, x + 46, y + 14, 16, 7, "rgba(254, 240, 138, 0.18)");
+  }
+}
+
+function drawPixelCreativeVespa(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  nightOn: boolean,
+): void {
+  pxRect(ctx, x + 2, y + 2, 24, 10, "rgba(2, 6, 23, 0.3)");
+  // Tires
+  pxRect(ctx, x + 2, y + 4, 5, 5, "#0f172a");
+  pxRect(ctx, x + 20, y + 4, 5, 5, "#0f172a");
+  // Creative magenta Vespa body + retro cream seat + paint case
+  pxRect(ctx, x + 4, y + 2, 18, 9, "#e11d48");
+  pxRect(ctx, x + 5, y + 3, 14, 7, "#f43f5e");
+  pxRect(ctx, x + 9, y + 3, 7, 7, "#fef3c7"); // cream seat
+  pxRect(ctx, x + 1, y + 3, 5, 7, "#facc15"); // artist sketchbook box on back rack
+  pxRect(ctx, x + 2, y + 4, 3, 5, "#38bdf8");
+  // Chrome handlebars
+  pxRect(ctx, x + 19, y, 3, 13, "#e2e8f0");
+  pxRect(ctx, x + 21, y + 4, 3, 4, nightOn ? "#fef08a" : "#cbd5e1");
+  if (nightOn) {
+    pxRect(ctx, x + 24, y + 2, 12, 8, "rgba(254, 240, 138, 0.18)");
+  }
+}
+
 function drawLayeredPixelCloud(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -2729,6 +2940,9 @@ export function renderParkingLot(
     weather: WeatherCondition;
     animTime: number;
     alarmActive: boolean;
+    activeWings?: ReadonlySet<ZoneId>;
+    lunchCarX?: number | null;
+    reinforcementCarX?: number | null;
   },
 ): void {
   const isNight = opts.dayPeriod === "night";
@@ -3204,29 +3418,51 @@ export function renderParkingLot(
   }
   pxRect(ctx, 18, 84, 2, 296, lineCol);
 
-  // 4. Parked cars & delivery moto
+  // 4. #8 Wing-specific parked vehicles + reinforcement arrival car + lunch car!
   const alarmBlink = panicAlarms && Math.floor(opts.animTime * 6) % 2 === 0;
   const allPanicBlink = (w === "apocalypse" || w === "tornado") && Math.floor(opts.animTime * 6) % 2 === 0;
-  drawPixelCar(ctx, 38, 100, "#cbd5e1", "#94a3b8", lightsOn, alarmBlink); // Michael's Sebring
-  drawPixelCar(ctx, 38, 156, "#7f1d1d", "#991b1b", lightsOn, allPanicBlink); // Dwight's Trans Am
-  drawPixelCar(ctx, 38, 282, "#1d4ed8", "#3b82f6", lightsOn, allPanicBlink); // Jim/Pam's sedan
+  const wings = opts.activeWings ?? new Set<ZoneId>();
 
-  // Snow caps piled neatly on parked car roofs!
+  // Bay 0 (y=100): Gerencia executive dark-navy sedan
+  const bossLights = lightsOn || (isNight && wings.has("principal"));
+  drawPixelCar(ctx, 38, 100, "#1e3a8a", "#3b82f6", bossLights, alarmBlink);
+
+  // Bay 1 (y=156): Ala Redes / Cisco white IT service van with ladder & blinking antenna!
+  const ciscoLights = lightsOn || (isNight && wings.has("cisco"));
+  drawPixelCiscoVan(ctx, 37, 156, ciscoLights, allPanicBlink, opts.animTime);
+
+  // Bay 2 (y=212): Ala Odoo ERP compact emerald hatchback (drives out for 12:30 BO lunch!)
+  const odooCarX = opts.lunchCarX !== undefined && opts.lunchCarX !== null ? Math.round(opts.lunchCarX) : 38;
+  const odooMoving = opts.lunchCarX !== undefined && opts.lunchCarX !== null && Math.abs(odooCarX - 38) > 1;
+  if (odooCarX > -52) {
+    drawPixelCar(ctx, odooCarX, 212, "#0f766e", "#14b8a6", lightsOn || odooMoving || (isNight && wings.has("odoo")), allPanicBlink);
+  }
+
+  // Bay 3 (y=282): Reinforcement / Visitor car arrives dynamically when clones/subagents or demo active!
+  if (opts.reinforcementCarX !== undefined && opts.reinforcementCarX !== null && opts.reinforcementCarX > -52) {
+    const rx = Math.round(opts.reinforcementCarX);
+    const rMoving = Math.abs(rx - 38) > 1;
+    drawPixelCar(ctx, rx, 282, "#7c3aed", "#a78bfa", lightsOn || rMoving, allPanicBlink);
+  }
+
+  // Snow caps piled neatly on stationary parked car roofs!
   if (isSnowy) {
     const capH = w === "ice_age" ? 10 : 6;
-    for (const cy of [100, 156, 282]) {
+    const snowYs = [100, 156];
+    if (!odooMoving && odooCarX > 10) snowYs.push(212);
+    if (opts.reinforcementCarX !== undefined && opts.reinforcementCarX !== null && Math.abs(opts.reinforcementCarX - 38) <= 1) {
+      snowYs.push(282);
+    }
+    for (const cy of snowYs) {
       pxRect(ctx, 41, cy + 2, 36, capH, "#f8fafc");
       pxRect(ctx, 43, cy + 2 + capH, 32, 2, "#bae6fd");
     }
   }
 
-  // Delivery moto in bay 4 (y: 332..360)
-  pxRect(ctx, 56, 344, 22, 8, "#0f172a");
-  pxRect(ctx, 60, 342, 14, 6, "#ef4444");
-  pxRect(ctx, 52, 342, 6, 8, "#b91c1c");
-  pxRect(ctx, 76, 343, 3, 4, lightsOn ? "#fef08a" : "#e2e8f0");
+  // Bay 4 (y=338): Rincón Creativo magenta Vespa scooter!
+  drawPixelCreativeVespa(ctx, 54, 338, lightsOn || (isNight && wings.has("creativo")));
   if (isSnowy) {
-    pxRect(ctx, 52, 340, 24, 3, "#f8fafc");
+    pxRect(ctx, 56, 338, 22, 3, "#f8fafc");
   }
 
   // 5. Traffic cone (flies away during a Tornado!!) & streetlamp

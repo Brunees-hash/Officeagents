@@ -1,4 +1,4 @@
-import type { CharacterStyle } from "../server/types.js";
+import type { AgentCustomization, CharacterStyle } from "../server/types.js";
 import type { Facing } from "./pixel-map.js";
 
 export type SpritePose =
@@ -9,7 +9,25 @@ export type SpritePose =
   | "panic"
   | "interact"
   | "camera_look"
-  | "celebrate";
+  | "celebrate"
+  | "yawn_sleep"
+  | "stretch"
+  | "watch_check"
+  | "sip_coffee"
+  | "pet_animal"
+  | "high_five"
+  | "stamp_desk"
+  | "eat_saltena"
+  | "clapperboard"
+  | "paint_easel"
+  | "rack_inspect"
+  | "turbo_type"
+  | "phone_call"
+  | "pace_think"
+  | "whiteboard_present"
+  | "fan_heat"
+  | "duck_cover"
+  | "chair_spin";
 
 export type HeldItem =
   | "none"
@@ -21,7 +39,28 @@ export type HeldItem =
   | "box"
   | "garland"
   | "umbrella"
-  | "delivery_box";
+  | "delivery_box"
+  | "saltena"
+  | "clapperboard"
+  | "stamp"
+  | "flashlight";
+
+export interface CharacterEffects {
+  seated?: boolean;
+  soot?: boolean;
+  sweat?: boolean;
+  sleepyZzz?: boolean;
+  annexStandby?: boolean;
+  annexSpark?: boolean;
+  waveHand?: boolean;
+  shockedGaze?: boolean;
+  turbo?: boolean;
+  shiverScarf?: boolean;
+  sunglasses?: boolean;
+  seasonalHat?: "camba" | "santa" | "carnaval" | "halloween" | null;
+  gossipBeat?: 0 | 1 | 2 | null;
+  sprintBob?: boolean;
+}
 
 export interface PixelAppearance {
   skin: string;
@@ -42,6 +81,7 @@ export function getPixelAppearance(
   deskId: string,
   fallback: CharacterStyle,
   casualFriday = false,
+  custom?: AgentCustomization | null,
 ): PixelAppearance {
   let base: PixelAppearance;
 
@@ -158,31 +198,38 @@ export function getPixelAppearance(
     };
   }
 
-  if (!casualFriday) return base;
+  const resolved: PixelAppearance = !casualFriday
+    ? base
+    : {
+        ...base,
+        jacket: null,
+        tie: null,
+        shirt: deskId.startsWith("desk-principal-boss")
+          ? "#2563eb"
+          : deskId.startsWith("desk-cisco-sandbox")
+            ? "#ca8a04"
+            : deskId.startsWith("desk-cisco-analista")
+              ? "#60a5fa"
+              : deskId.startsWith("desk-cisco-revisor")
+                ? "#b91c1c"
+                : deskId.startsWith("desk-odoo-qa")
+                  ? "#a855f7"
+                  : deskId.startsWith("desk-odoo-finanzas")
+                    ? "#0ea5e9"
+                    : deskId.startsWith("desk-creativo-gen")
+                      ? "#f43f5e"
+                      : base.shirt,
+        pants: "#1e3a5f",
+        casual: true,
+      };
 
-  const fridayShirt = deskId.startsWith("desk-principal-boss")
-    ? "#2563eb"
-    : deskId.startsWith("desk-cisco-sandbox")
-      ? "#ca8a04"
-      : deskId.startsWith("desk-cisco-analista")
-        ? "#60a5fa"
-        : deskId.startsWith("desk-cisco-revisor")
-          ? "#b91c1c"
-          : deskId.startsWith("desk-odoo-qa")
-            ? "#a855f7"
-            : deskId.startsWith("desk-odoo-finanzas")
-              ? "#0ea5e9"
-              : deskId.startsWith("desk-creativo-gen")
-                ? "#f43f5e"
-                : base.shirt;
+  if (!custom) return resolved;
 
   return {
-    ...base,
-    jacket: null,
-    tie: null,
-    shirt: fridayShirt,
-    pants: "#1e3a5f",
-    casual: true,
+    ...resolved,
+    ...(custom.shirt ? { shirt: custom.shirt, jacket: null } : {}),
+    ...(custom.hair ? { hair: custom.hair } : {}),
+    ...(custom.hairStyle ? { hairStyle: custom.hairStyle } : {}),
   };
 }
 
@@ -236,48 +283,105 @@ export interface DrawCharacterParams {
   heldItem: HeldItem;
   selected: boolean;
   dimmed: boolean;
+  effects?: CharacterEffects;
 }
 
 /**
  * Draws an expressive 16x24 pixel-art character sprite with 4-way walking,
  * chair sitting, keyboard typing, panic waving, camera look, celebrate bounce,
- * and held props (coffee mug, folder, brush, extinguisher, wrench, box).
+ * facial expressions (soot, sweat, yawn/Zzz, shocked), social & role poses,
+ * and held props (coffee, folder, brush, clapperboard, stamp, salteña, flashlight, etc.).
  */
 export function drawPixelCharacter(params: DrawCharacterParams): void {
-  const { ctx, x, y, facing, pose, animTime, appearance, heldItem, selected, dimmed } = params;
+  const { ctx, x, y, facing, pose, animTime, appearance, heldItem, selected, dimmed, effects } = params;
 
   ctx.save();
   if (dimmed) {
     ctx.globalAlpha = 0.3;
   }
 
-  const isWalking = pose === "walk";
-  const isSitting = pose === "sit_type" || pose === "sit_idle";
+  const isWalking = pose === "walk" || pose === "pace_think";
   const isTyping = pose === "sit_type";
+  const isTurboType = pose === "turbo_type";
   const isPanic = pose === "panic";
   const isInteract = pose === "interact";
   const isCameraLook = pose === "camera_look";
   const isCelebrate = pose === "celebrate";
+  const isYawnSleep = pose === "yawn_sleep";
+  const isStretch = pose === "stretch";
+  const isWatchCheck = pose === "watch_check";
+  const isSipCoffee = pose === "sip_coffee";
+  const isPetAnimal = pose === "pet_animal";
+  const isHighFive = pose === "high_five";
+  const isStampDesk = pose === "stamp_desk";
+  const isEatSaltena = pose === "eat_saltena";
+  const isClapperboard = pose === "clapperboard";
+  const isPaintEasel = pose === "paint_easel";
+  const isRackInspect = pose === "rack_inspect";
+  const isPhoneCall = pose === "phone_call";
+  const isPaceThink = pose === "pace_think";
+  const isWhiteboardPresent = pose === "whiteboard_present";
+  const isFanHeat = pose === "fan_heat";
+  const isDuckCover = pose === "duck_cover";
+  const isChairSpin = pose === "chair_spin";
+
+  const isSitting =
+    pose === "sit_type" ||
+    pose === "turbo_type" ||
+    pose === "sit_idle" ||
+    isChairSpin ||
+    Boolean(
+      effects?.seated &&
+        (isYawnSleep ||
+          isStretch ||
+          isWatchCheck ||
+          isSipCoffee ||
+          isStampDesk ||
+          isClapperboard ||
+          isPhoneCall ||
+          isFanHeat ||
+          isDuckCover),
+    );
   const effectiveFacing: Facing = isCameraLook ? "down" : facing;
 
   // Walk cycle 0..3
-  const walkStep = isWalking ? Math.floor(animTime * 9) % 4 : 0;
+  const walkStep = isWalking ? Math.floor(animTime * (isPaceThink ? 6 : 9)) % 4 : 0;
   const bobY = isWalking
     ? walkStep % 2 === 1
       ? -1
       : 0
-    : isPanic
-      ? Math.floor(animTime * 14) % 2 === 0
-        ? -2
+    : isChairSpin
+      ? Math.floor(animTime * 11) % 2 === 0
+        ? -1
         : 0
-      : isCelebrate
-        ? Math.round(-Math.abs(Math.sin(animTime * 10)) * 2.4)
-        : isInteract
-          ? Math.floor(animTime * 8) % 2 === 0
-            ? -1
+      : isDuckCover
+        ? 2
+        : isPanic
+          ? Math.floor(animTime * 14) % 2 === 0
+            ? -2
             : 0
-          : 0;
-  const panicShakeX = isPanic ? (Math.floor(animTime * 18) % 2 === 0 ? -1 : 1) : 0;
+          : isCelebrate
+            ? Math.round(-Math.abs(Math.sin(animTime * 10)) * 2.8)
+            : isStretch
+              ? -1
+              : isPetAnimal
+                ? 1
+                : isInteract || isPaintEasel || isRackInspect
+                  ? Math.floor(animTime * 8) % 2 === 0
+                    ? -1
+                    : 0
+                  : 0;
+  const panicShakeX = isPanic
+    ? Math.floor(animTime * 18) % 2 === 0
+      ? -1
+      : 1
+    : isChairSpin
+      ? Math.round(Math.sin(animTime * 14))
+      : effects?.shiverScarf && Math.floor(animTime * 16) % 3 === 0
+        ? Math.floor(animTime * 32) % 2 === 0
+          ? -1
+          : 1
+        : 0;
 
   const cx = Math.round(x + panicShakeX);
   const cy = Math.round(y);
@@ -289,21 +393,47 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, cx - 7, cy + 3, 14, 1, "#60a5fa");
   }
 
-  // Ground pixel shadow
-  px(ctx, cx - 6, cy - 1, 12, 3, "rgba(0, 0, 0, 0.28)");
+  // #25 Dynamic ground pixel shadow (shrinks slightly when jumping or sprinting!)
+  const shadowShrink = (isCelebrate && bobY < -1) || (effects?.sprintBob && walkStep % 2 === 1) ? 1 : 0;
+  px(ctx, cx - 6 + shadowShrink, cy - 1, 12 - shadowShrink * 2, 3, "rgba(0, 0, 0, 0.28)");
 
-  // Rolling office chair backrest when seated
+  // Rolling office chair backrest when seated (including high-contrast side profiles & armrests while chair_spin!)
   if (isSitting && effectiveFacing === "down") {
-    px(ctx, cx - 6, cy - 15, 12, 10, "#1e293b");
-    px(ctx, cx - 5, cy - 14, 10, 8, "#334155");
+    px(ctx, cx - 6, cy - 15, 12, 10, "#0f172a");
+    px(ctx, cx - 5, cy - 14, 10, 8, isChairSpin ? "#475569" : "#334155");
+    if (isChairSpin) {
+      px(ctx, cx - 4, cy - 13, 8, 2, "#64748b");
+      // Outstretched chair armrests flanking seat
+      px(ctx, cx - 8, cy - 8, 2, 4, "#1e293b");
+      px(ctx, cx + 6, cy - 8, 2, 4, "#1e293b");
+    }
+  } else if (isChairSpin && effectiveFacing === "left") {
+    px(ctx, cx + 4, cy - 16, 4, 12, "#0f172a");
+    px(ctx, cx + 5, cy - 15, 2, 10, "#475569");
+    px(ctx, cx + 5, cy - 14, 1, 6, "#94a3b8");
+  } else if (isChairSpin && effectiveFacing === "right") {
+    px(ctx, cx - 8, cy - 16, 4, 12, "#0f172a");
+    px(ctx, cx - 7, cy - 15, 2, 10, "#475569");
+    px(ctx, cx - 6, cy - 14, 1, 6, "#94a3b8");
   }
 
   const bodyBaseY = (isSitting ? cy - 2 : cy) + bobY;
 
   // 1. LEGS & SHOES
   if (!isSitting) {
+    const tapRightFoot = isWatchCheck && Math.floor(animTime * 6) % 2 === 0 ? -1 : 0;
     const leftLegOffset = isCelebrate ? (bobY < -1 ? -1 : 0) : walkStep === 1 ? -2 : walkStep === 3 ? 1 : 0;
-    const rightLegOffset = isCelebrate ? (bobY < -1 ? -1 : 0) : walkStep === 3 ? -2 : walkStep === 1 ? 1 : 0;
+    const rightLegOffset = isWatchCheck
+      ? tapRightFoot
+      : isCelebrate
+        ? bobY < -1
+          ? -1
+          : 0
+        : walkStep === 3
+          ? -2
+          : walkStep === 1
+            ? 1
+            : 0;
 
     // Left leg
     px(ctx, cx - 4, bodyBaseY - 6 + leftLegOffset, 3, 5, appearance.pants);
@@ -312,10 +442,34 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, cx + 1, bodyBaseY - 6 + rightLegOffset, 3, 5, appearance.pants);
     px(ctx, cx + 1, bodyBaseY - 1 + rightLegOffset, 3, 2, "#111827");
   } else {
-    // Seated chair base + legs
+    // Seated chair base + legs (impatient foot tap or spinning chair kicked-out feet!)
     px(ctx, cx - 5, cy - 4, 10, 3, "#1e293b");
     px(ctx, cx - 1, cy - 2, 2, 3, "#475569");
     px(ctx, cx - 4, cy, 8, 1, "#334155");
+    if (isChairSpin) {
+      // Spinning chrome star-base caster glints + kicked-out fluttering legs/shoes!
+      const wheelTick = Math.floor(animTime * 18) % 4;
+      const kickBob = Math.floor(animTime * 14) % 2;
+      px(ctx, cx - 5, cy, 10, 1, "#1e293b");
+      px(ctx, cx - 5 + wheelTick * 3, cy, 2, 1, "#e2e8f0");
+      px(ctx, cx + 3 - wheelTick * 2, cy - 1, 1, 1, "#94a3b8");
+      if (effectiveFacing === "left") {
+        px(ctx, cx - 9, cy - 6 + kickBob, 5, 2, appearance.pants);
+        px(ctx, cx - 11, cy - 6 + kickBob, 3, 2, "#0f172a");
+        px(ctx, cx - 11, cy - 6 + kickBob, 1, 1, "#f8fafc"); // shoe highlight
+      } else if (effectiveFacing === "right") {
+        px(ctx, cx + 4, cy - 6 + kickBob, 5, 2, appearance.pants);
+        px(ctx, cx + 8, cy - 6 + kickBob, 3, 2, "#0f172a");
+        px(ctx, cx + 10, cy - 6 + kickBob, 1, 1, "#f8fafc");
+      } else if (effectiveFacing === "down") {
+        px(ctx, cx - 8, cy - 5 + kickBob, 4, 2, appearance.pants);
+        px(ctx, cx - 10, cy - 4 + kickBob, 3, 2, "#0f172a");
+        px(ctx, cx + 4, cy - 5 + (1 - kickBob), 4, 2, appearance.pants);
+        px(ctx, cx + 7, cy - 4 + (1 - kickBob), 3, 2, "#0f172a");
+      }
+    } else if (isWatchCheck && Math.floor(animTime * 6) % 2 === 0) {
+      px(ctx, cx + 2, cy - 1, 2, 1, "#0f172a");
+    }
   }
 
   // 2. TORSO (Shirt, Jacket, Tie)
@@ -349,21 +503,161 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, tieX, torsoTop + 1, 2, 5, appearance.tie);
   }
 
-  // 3. ARMS & HANDS (Typing / Walking / Panic / Celebrate / Holding Mug!)
+  // #1 Soot smudges on shirt/jacket after PC explosion!
+  if (effects?.soot) {
+    px(ctx, cx - 4, torsoTop + 2, 3, 2, "rgba(15, 23, 42, 0.58)");
+    px(ctx, cx + 1, torsoTop + 4, 3, 2, "rgba(15, 23, 42, 0.52)");
+    px(ctx, cx - 1, torsoTop + 1, 2, 2, "rgba(30, 41, 59, 0.45)");
+  }
+
+  // 3. ARMS & HANDS
+  const sleeveColor = appearance.jacket ?? appearance.shirt;
   const typeBeat = isTyping ? Math.floor(animTime * 16) % 2 : 0;
   if (isPanic || isCelebrate) {
-    // Arms raised in panic or victory celebration!
     const celebrateWave = isCelebrate && Math.floor(animTime * 10) % 2 === 1 ? 1 : 0;
-    px(ctx, cx - 8, torsoTop - 4 + celebrateWave, 2, 6, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx - 8, torsoTop - 4 + celebrateWave, 2, 6, sleeveColor);
     px(ctx, cx - 8, torsoTop - 5 + celebrateWave, 2, 2, appearance.skin);
-    px(ctx, cx + 6, torsoTop - 4 - celebrateWave, 2, 6, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx + 6, torsoTop - 4 - celebrateWave, 2, 6, sleeveColor);
     px(ctx, cx + 6, torsoTop - 5 - celebrateWave, 2, 2, appearance.skin);
-  } else if (isTyping) {
-    // Rapid alternating keyboard hands
-    const lY = torsoTop + 3 + (typeBeat === 0 ? -1 : 1);
-    const rY = torsoTop + 3 + (typeBeat === 1 ? -1 : 1);
-    px(ctx, cx - 7, torsoTop + 1, 2, 4, appearance.jacket ?? appearance.shirt);
-    px(ctx, cx + 5, torsoTop + 1, 2, 4, appearance.jacket ?? appearance.shirt);
+  } else if (isStretch) {
+    // #4 Full Y-stretch overhead!
+    const stretchLift = Math.round(Math.sin(animTime * 3.5));
+    px(ctx, cx - 8, torsoTop - 6 + stretchLift, 2, 7, sleeveColor);
+    px(ctx, cx - 8, torsoTop - 8 + stretchLift, 2, 2, appearance.skin);
+    px(ctx, cx + 6, torsoTop - 6 + stretchLift, 2, 7, sleeveColor);
+    px(ctx, cx + 6, torsoTop - 8 + stretchLift, 2, 2, appearance.skin);
+  } else if (isHighFive) {
+    // #13 Snappy high-five arm shot upward toward partner!
+    const slap = Math.floor(animTime * 10) % 2 === 0 ? -1 : 0;
+    if (effectiveFacing === "left") {
+      px(ctx, cx - 8, torsoTop - 5 + slap, 2, 6, sleeveColor);
+      px(ctx, cx - 9, torsoTop - 7 + slap, 2, 2, appearance.skin);
+      px(ctx, cx + 5, torsoTop + 1, 2, 5, sleeveColor);
+      px(ctx, cx + 5, torsoTop + 5, 2, 2, appearance.skin);
+    } else {
+      px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+      px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+      px(ctx, cx + 6, torsoTop - 5 + slap, 2, 6, sleeveColor);
+      px(ctx, cx + 7, torsoTop - 7 + slap, 2, 2, appearance.skin);
+    }
+  } else if (isWatchCheck) {
+    // #5 Left wrist lifted to inspect watch!
+    px(ctx, cx - 6, torsoTop, 2, 4, sleeveColor);
+    px(ctx, cx - 4, torsoTop + 1, 3, 2, appearance.skin);
+    px(ctx, cx - 3, torsoTop + 1, 1, 2, "#94a3b8"); // shiny watch band
+    px(ctx, cx - 3, torsoTop + 1, 1, 1, "#38bdf8"); // watch dial glint
+    px(ctx, cx + 5, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx + 5, torsoTop + 5, 2, 2, appearance.skin);
+  } else if (isSipCoffee || isEatSaltena) {
+    // #6 / #18 Lifting coffee mug or salteña right up to mouth!
+    const lift = Math.floor(animTime * 4) % 2 === 0 ? -2 : -1;
+    px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 1 + lift, 2, 5, sleeveColor);
+    px(ctx, cx + 3, torsoTop - 2 + lift, 3, 2, appearance.skin);
+  } else if (isPetAnimal) {
+    // #16 Leaning down petting the dog/cat gently!
+    const stroke = Math.floor(animTime * 7) % 2 === 0 ? 0 : 1;
+    const reachDir = effectiveFacing === "left" ? -1 : 1;
+    px(ctx, cx - 7, torsoTop + 2, 2, 5, sleeveColor);
+    px(ctx, cx + 5, torsoTop + 2, 2, 5, sleeveColor);
+    px(ctx, cx + reachDir * 6 - 1, torsoTop + 7 + stroke, 3, 2, appearance.skin);
+  } else if (isStampDesk) {
+    // #20 Slamming Odoo rubber stamp down onto paperwork!
+    const slamPhase = Math.floor(animTime * 5) % 3; // 0: up, 1: slam down, 2: hold
+    const armY = slamPhase === 0 ? torsoTop - 4 : torsoTop + 2;
+    px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+    px(ctx, cx + 5, armY, 2, 5, sleeveColor);
+    px(ctx, cx + 5, armY + 4, 2, 2, appearance.skin);
+  } else if (isPaintEasel) {
+    // #21a Creative brush sweeping across easel canvas!
+    const sweepX = Math.round(Math.sin(animTime * 8) * 2);
+    const sweepY = Math.round(Math.cos(animTime * 6) * 2);
+    px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 2 + sweepY, 2, 5, sleeveColor);
+    px(ctx, cx + 6 + sweepX, torsoTop - 3 + sweepY, 2, 2, appearance.skin);
+  } else if (isClapperboard) {
+    // #21b Both hands holding cinema clapperboard out front!
+    px(ctx, cx - 7, torsoTop - 1, 2, 5, sleeveColor);
+    px(ctx, cx - 5, torsoTop + 1, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 1, 2, 5, sleeveColor);
+    px(ctx, cx + 3, torsoTop + 1, 2, 2, appearance.skin);
+  } else if (isRackInspect) {
+    // #19 Cisco tech inspecting server rack with wrench & flashlight!
+    const toolTick = Math.floor(animTime * 8) % 2;
+    px(ctx, cx - 7, torsoTop - 3 + toolTick, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop - 4 + toolTick, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 2 - toolTick, 2, 5, sleeveColor);
+    px(ctx, cx + 5, torsoTop - 3 - toolTick, 2, 2, appearance.skin);
+  } else if (isDuckCover) {
+    // #23 Tornado / Meteor Shower: arms folded tightly shielding head!
+    px(ctx, cx - 7, torsoTop - 4, 3, 5, sleeveColor);
+    px(ctx, cx - 5, torsoTop - 5, 4, 2, appearance.skin);
+    px(ctx, cx + 4, torsoTop - 4, 3, 5, sleeveColor);
+    px(ctx, cx + 1, torsoTop - 5, 4, 2, appearance.skin);
+  } else if (isFanHeat) {
+    // #23 Heatwave: fanning rapidly with a pixel paper/folder!
+    const flap = Math.floor(animTime * 11) % 2;
+    px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 2 + flap, 2, 5, sleeveColor);
+    px(ctx, cx + 5, torsoTop - 3 + flap, 2, 2, appearance.skin);
+    // Waving paper fan beside face
+    px(ctx, cx + 6 + flap, torsoTop - 7 + flap, 4, 5, "#fef3c7");
+    px(ctx, cx + 7 + flap, torsoTop - 6 + flap, 2, 3, "#f59e0b");
+  } else if (isPhoneCall) {
+    // #9 Holding telephone handset receiver up to ear!
+    px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 3, 2, 5, sleeveColor);
+    px(ctx, cx + 4, torsoTop - 4, 2, 2, appearance.skin);
+    // Crisp black telephone handset receiver
+    px(ctx, cx + 5, torsoTop - 7, 2, 6, "#0f172a");
+    px(ctx, cx + 4, torsoTop - 7, 2, 2, "#334155");
+    px(ctx, cx + 4, torsoTop - 3, 2, 2, "#334155");
+  } else if (isWhiteboardPresent) {
+    // #11 Pointing up at conference whiteboard with a pointer stick!
+    const ptrBeat = Math.floor(animTime * 5) % 2;
+    px(ctx, cx - 7, torsoTop + 1, 2, 5, sleeveColor);
+    px(ctx, cx - 7, torsoTop + 5, 2, 2, appearance.skin);
+    px(ctx, cx + 5, torsoTop - 5 + ptrBeat, 2, 6, sleeveColor);
+    px(ctx, cx + 6, torsoTop - 6 + ptrBeat, 2, 2, appearance.skin);
+    // Wooden/laser pointer stick extending upward
+    px(ctx, cx + 7, torsoTop - 12 + ptrBeat, 1, 7, "#e2e8f0");
+    px(ctx, cx + 7, torsoTop - 13 + ptrBeat, 2, 2, "#ef4444"); // laser dot tip!
+  } else if (isChairSpin) {
+    // #8 Wheee! Arms flung wide out horizontally while spinning on swivel chair!
+    const wingBob = Math.floor(animTime * 12) % 2 === 0 ? -1 : 1;
+    if (effectiveFacing === "left" || effectiveFacing === "right") {
+      // Side profile spin: arms swept boldly forward & back!
+      px(ctx, cx - 9, torsoTop + 1 + wingBob, 4, 2, sleeveColor);
+      px(ctx, cx - 11, torsoTop + 1 + wingBob, 2, 2, appearance.skin);
+      px(ctx, cx + 5, torsoTop + 1 - wingBob, 4, 2, sleeveColor);
+      px(ctx, cx + 9, torsoTop + 1 - wingBob, 2, 2, appearance.skin);
+    } else {
+      // Front/back spin: full airplane arms outstretched wide!
+      px(ctx, cx - 10, torsoTop + wingBob, 5, 2, sleeveColor);
+      px(ctx, cx - 12, torsoTop - 1 + wingBob, 2, 2, appearance.skin);
+      px(ctx, cx + 5, torsoTop - wingBob, 5, 2, sleeveColor);
+      px(ctx, cx + 10, torsoTop - 1 - wingBob, 2, 2, appearance.skin);
+    }
+  } else if (isPaceThink) {
+    // #10 Thoughtful pacing with hands clasped behind back!
+    px(ctx, cx - 6, torsoTop + 2, 2, 4, sleeveColor);
+    px(ctx, cx + 4, torsoTop + 2, 2, 4, sleeveColor);
+    if (effectiveFacing === "up") {
+      px(ctx, cx - 3, torsoTop + 4, 6, 2, appearance.skin);
+    }
+  } else if (isTyping || isTurboType) {
+    // Rapid alternating keyboard hands (#7 Turbo doubles speed + wider motion!)
+    const fastBeat = isTurboType ? Math.floor(animTime * 30) % 2 : typeBeat;
+    const amp = isTurboType ? 2 : 1;
+    const lY = torsoTop + 3 + (fastBeat === 0 ? -amp : amp);
+    const rY = torsoTop + 3 + (fastBeat === 1 ? -amp : amp);
+    px(ctx, cx - 7, torsoTop + 1, 2, 4, sleeveColor);
+    px(ctx, cx + 5, torsoTop + 1, 2, 4, sleeveColor);
     px(ctx, cx - 5, lY, 2, 2, appearance.skin);
     px(ctx, cx + 3, rY, 2, 2, appearance.skin);
   } else if (isInteract) {
@@ -371,20 +665,28 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     const workBeat = Math.floor(animTime * 9) % 4;
     const leftLift = workBeat === 0 || workBeat === 1 ? -4 : -1;
     const rightLift = workBeat === 2 || workBeat === 3 ? -4 : -1;
-    px(ctx, cx - 7, torsoTop + leftLift, 2, 5, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx - 7, torsoTop + leftLift, 2, 5, sleeveColor);
     px(ctx, cx - 7, torsoTop + leftLift - 1, 2, 2, appearance.skin);
-    px(ctx, cx + 5, torsoTop + rightLift, 2, 5, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx + 5, torsoTop + rightLift, 2, 5, sleeveColor);
     px(ctx, cx + 5, torsoTop + rightLift - 1, 2, 2, appearance.skin);
   } else {
     const armSwing = isWalking ? (walkStep === 1 ? -1 : walkStep === 3 ? 1 : 0) : 0;
-    px(ctx, cx - 7, torsoTop + 1 + armSwing, 2, 5, appearance.jacket ?? appearance.shirt);
+    px(ctx, cx - 7, torsoTop + 1 + armSwing, 2, 5, sleeveColor);
     px(ctx, cx - 7, torsoTop + 5 + armSwing, 2, 2, appearance.skin);
-    px(ctx, cx + 5, torsoTop + 1 - armSwing, 2, 5, appearance.jacket ?? appearance.shirt);
-    px(ctx, cx + 5, torsoTop + 5 - armSwing, 2, 2, appearance.skin);
+    if (effects?.waveHand) {
+      // #15 Quick hallway wave while passing a coworker!
+      const waveWag = Math.floor(animTime * 12) % 2 === 0 ? -1 : 1;
+      px(ctx, cx + 6, torsoTop - 4, 2, 5, sleeveColor);
+      px(ctx, cx + 6 + waveWag, torsoTop - 6, 2, 2, appearance.skin);
+    } else {
+      px(ctx, cx + 5, torsoTop + 1 - armSwing, 2, 5, sleeveColor);
+      px(ctx, cx + 5, torsoTop + 5 - armSwing, 2, 2, appearance.skin);
+    }
   }
 
   // 4. HEAD, FACE & HAIR
-  const headTop = torsoTop - 9;
+  const sleepyNod = isYawnSleep ? (Math.sin(animTime * 2.2) > 0.35 ? 1 : 0) : 0;
+  const headTop = torsoTop - 9 + sleepyNod;
   // Crisp dark head outline
   px(ctx, cx - 5, headTop, 10, 9, "#18181b");
   px(ctx, cx - 4, headTop + 1, 8, 7, appearance.skin);
@@ -400,7 +702,6 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     } else if (appearance.hairStyle === "bun") {
       px(ctx, cx - 2, headTop - 2, 4, 2, appearance.hair);
     } else if (appearance.hairStyle === "center_part") {
-      // Dwight center part!
       px(ctx, cx - 4, headTop + 1, 3, 2, appearance.hair);
       px(ctx, cx + 1, headTop + 1, 3, 2, appearance.hair);
       px(ctx, cx - 1, headTop + 1, 1, 2, appearance.skin);
@@ -409,17 +710,57 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
       px(ctx, cx + 3, headTop + 1, 2, 2, appearance.hair);
     }
 
+    // #1 Soot smudges on cheeks & forehead!
+    if (effects?.soot) {
+      px(ctx, cx - 4, headTop + 5, 2, 2, "rgba(15, 23, 42, 0.55)");
+      px(ctx, cx + 2, headTop + 5, 2, 2, "rgba(15, 23, 42, 0.55)");
+      px(ctx, cx - 2, headTop + 2, 4, 1, "rgba(15, 23, 42, 0.45)");
+    }
+
     // Eyes
-    const blink = !isCameraLook && Math.floor(animTime * 2.3 + cx) % 19 === 0;
-    if (isCameraLook) {
-      // Jim Halpert camera look: subtle raised eyebrow + sideways glance!
+    const blink = !isCameraLook && !isYawnSleep && !effects?.soot && !effects?.shockedGaze && Math.floor(animTime * 2.3 + cx) % 19 === 0;
+    if (effects?.soot) {
+      // #1 Dizzy spiral eyes (@_@) alternating pixels!
+      const spin = Math.floor(animTime * 8) % 2;
+      px(ctx, cx - 4, headTop + 4, 3, 2, "#f8fafc");
+      px(ctx, cx + 1, headTop + 4, 3, 2, "#f8fafc");
+      px(ctx, cx - 3 + spin, headTop + 4, 1, 1, "#0f172a");
+      px(ctx, cx - 2 - spin, headTop + 5, 1, 1, "#0f172a");
+      px(ctx, cx + 1 + spin, headTop + 4, 1, 1, "#0f172a");
+      px(ctx, cx + 2 - spin, headTop + 5, 1, 1, "#0f172a");
+      px(ctx, cx - 1, headTop + 6, 2, 1, "#334155");
+    } else if (effects?.shockedGaze) {
+      // #12 Wide-eyed shock looking toward explosion!
+      px(ctx, cx - 4, headTop + 3, 3, 3, "#ffffff");
+      px(ctx, cx + 1, headTop + 3, 3, 3, "#ffffff");
+      const pupilShift = effectiveFacing === "left" ? -1 : effectiveFacing === "right" ? 1 : 0;
+      px(ctx, cx - 3 + pupilShift, headTop + 4, 1, 1, "#0f172a");
+      px(ctx, cx + 2 + pupilShift, headTop + 4, 1, 1, "#0f172a");
+      px(ctx, cx - 1, headTop + 6, 2, 2, "#7f1d1d");
+    } else if (isYawnSleep) {
+      // #3 Closed drowsy eyelids + periodic big yawn!
+      px(ctx, cx - 3, headTop + 4, 2, 1, "#111827");
+      px(ctx, cx + 1, headTop + 4, 2, 1, "#111827");
+      const yawning = animTime % 3.6 < 1.1;
+      if (yawning && effectiveFacing === "down") {
+        px(ctx, cx - 1, headTop + 5, 2, 2, "#7f1d1d");
+      }
+    } else if (isCameraLook || isWatchCheck) {
+      // Jim Halpert camera look or impatient watch glance!
       px(ctx, cx - 3, headTop + 4, 2, 2, "#f8fafc");
       px(ctx, cx + 1, headTop + 4, 2, 2, "#f8fafc");
-      px(ctx, cx - 2, headTop + 4, 1, 2, "#111827");
-      px(ctx, cx + 2, headTop + 4, 1, 2, "#111827");
+      const lookX = isWatchCheck ? 0 : 1;
+      px(ctx, cx - 3 + lookX, headTop + 4, 1, 2, "#111827");
+      px(ctx, cx + 1 + lookX, headTop + 4, 1, 2, "#111827");
       px(ctx, cx - 3, headTop + 3, 2, 1, appearance.hair);
       px(ctx, cx + 1, headTop + 2, 2, 1, appearance.hair);
       px(ctx, cx - 1, headTop + 6, 3, 1, "#7c4a3a");
+    } else if (isChairSpin && effectiveFacing === "down") {
+      // #8 Gleeful spinning grin & happy squinting eyes!
+      px(ctx, cx - 3, headTop + 4, 2, 1, "#111827");
+      px(ctx, cx + 1, headTop + 4, 2, 1, "#111827");
+      px(ctx, cx - 4, headTop + 5, 1, 1, "#f43f5e"); // rosy spinning cheeks!
+      px(ctx, cx + 3, headTop + 5, 1, 1, "#f43f5e");
     } else if (!blink) {
       if (effectiveFacing === "down") {
         px(ctx, cx - 3, headTop + 4, 1, 2, "#111827");
@@ -431,15 +772,36 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
       }
     }
 
-    // Panic open mouth or victory smile!
-    if (isPanic && effectiveFacing === "down") {
-      px(ctx, cx - 1, headTop + 6, 2, 2, "#7f1d1d");
-    } else if (isCelebrate && effectiveFacing === "down") {
-      px(ctx, cx - 1, headTop + 6, 3, 1, "#7f1d1d");
+    // Expressive mouths
+    if (!effects?.soot && !effects?.shockedGaze && !isYawnSleep) {
+      if (isPanic && effectiveFacing === "down") {
+        px(ctx, cx - 1, headTop + 6, 2, 2, "#7f1d1d");
+      } else if (isChairSpin && effectiveFacing === "down") {
+        px(ctx, cx - 2, headTop + 6, 4, 2, "#7f1d1d");
+        px(ctx, cx - 1, headTop + 6, 2, 1, "#f8fafc"); // bright gleeful smile teeth!
+      } else if ((isCelebrate || isStretch || isHighFive || isPetAnimal) && effectiveFacing === "down") {
+        px(ctx, cx - 2, headTop + 6, 3, 1, "#7f1d1d");
+      } else if (isEatSaltena && Math.floor(animTime * 6) % 2 === 0 && effectiveFacing === "down") {
+        px(ctx, cx - 1, headTop + 6, 2, 2, "#9a3412");
+      }
     }
 
-    // Glasses
-    if (appearance.glasses) {
+    // Glasses or #23 Eclipse / Apocalypse dark sunglasses!
+    if (effects?.sunglasses) {
+      if (effectiveFacing === "down") {
+        px(ctx, cx - 4, headTop + 3, 4, 3, "#090d16");
+        px(ctx, cx + 1, headTop + 3, 4, 3, "#090d16");
+        px(ctx, cx, headTop + 4, 1, 1, "#334155");
+        px(ctx, cx - 3, headTop + 4, 1, 1, "#e2e8f0"); // lens glint
+        px(ctx, cx + 2, headTop + 4, 1, 1, "#e2e8f0");
+      } else if (effectiveFacing === "left") {
+        px(ctx, cx - 4, headTop + 3, 3, 3, "#090d16");
+        px(ctx, cx - 3, headTop + 4, 1, 1, "#e2e8f0");
+      } else {
+        px(ctx, cx + 1, headTop + 3, 3, 3, "#090d16");
+        px(ctx, cx + 2, headTop + 4, 1, 1, "#e2e8f0");
+      }
+    } else if (appearance.glasses) {
       if (effectiveFacing === "down") {
         px(ctx, cx - 4, headTop + 3, 3, 3, "rgba(255,255,255,0.35)");
         px(ctx, cx + 1, headTop + 3, 3, 3, "rgba(255,255,255,0.35)");
@@ -452,57 +814,163 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     }
   }
 
+  // #23 Cozy red/white winter scarf around neck in snow / ice_age!
+  if (effects?.shiverScarf) {
+    px(ctx, cx - 5, torsoTop, 10, 2, "#dc2626");
+    px(ctx, cx - 3, torsoTop, 2, 2, "#f8fafc");
+    px(ctx, cx + 1, torsoTop, 2, 2, "#f8fafc");
+    if (effectiveFacing !== "up") {
+      px(ctx, cx + 2, torsoTop + 2, 2, 3, "#dc2626");
+      px(ctx, cx + 2, torsoTop + 4, 2, 1, "#f8fafc");
+    }
+  }
+
   // Headset
   if (appearance.headset) {
     px(ctx, cx - 5, headTop + 3, 1, 3, "#f59e0b");
     px(ctx, cx + 4, headTop + 3, 1, 3, "#f59e0b");
   }
 
-  // Artist Beret
-  if (appearance.beret) {
-    px(ctx, cx - 5, headTop - 1, 9, 2, "#e11d48");
-    px(ctx, cx - 3, headTop - 2, 6, 1, "#be123c");
-  }
+  // #24 Seasonal Hats (Sombrero de Sao Camba, Gorrito Navideño, Carnaval, Halloween) take priority over beret/cap!
+  if (effects?.seasonalHat === "camba") {
+    // 24 Sep Santa Cruz: classic wide-brim straw Sombrero de Sao + green ribbon!
+    px(ctx, cx - 7, headTop, 14, 2, "#fde68a");
+    px(ctx, cx - 6, headTop + 1, 12, 1, "#d97706");
+    px(ctx, cx - 4, headTop - 3, 8, 3, "#fef3c7");
+    px(ctx, cx - 4, headTop - 1, 8, 1, "#15803d"); // Cinta verde cruceña!
+  } else if (effects?.seasonalHat === "santa") {
+    // Navidad: classic red Santa hat with white fur brim & pom-pom!
+    px(ctx, cx - 5, headTop - 1, 10, 2, "#f8fafc");
+    px(ctx, cx - 4, headTop - 3, 8, 2, "#dc2626");
+    px(ctx, cx - 2, headTop - 5, 5, 2, "#ef4444");
+    px(ctx, cx + 2, headTop - 5, 2, 2, "#ffffff"); // pom-pom
+  } else if (effects?.seasonalHat === "carnaval") {
+    // Carnaval Cruceño: colorful feathered party hat / mask!
+    px(ctx, cx - 4, headTop - 1, 8, 2, "#ec4899");
+    px(ctx, cx - 3, headTop - 3, 6, 2, "#06b6d4");
+    px(ctx, cx - 1, headTop - 5, 2, 2, "#facc15");
+    px(ctx, cx + 2, headTop - 5, 2, 3, "#22c55e");
+    if (effectiveFacing !== "up") {
+      px(ctx, cx - 4, headTop + 3, 8, 2, "rgba(168, 85, 247, 0.72)");
+    }
+  } else if (effects?.seasonalHat === "halloween") {
+    // Halloween: cute pumpkin & bat-ears headband!
+    px(ctx, cx - 5, headTop - 1, 10, 1, "#581c87");
+    px(ctx, cx - 5, headTop - 4, 2, 3, "#18181b");
+    px(ctx, cx + 3, headTop - 4, 2, 3, "#18181b");
+    px(ctx, cx - 1, headTop - 3, 3, 2, "#f97316");
+    px(ctx, cx, headTop - 4, 1, 1, "#22c55e");
+  } else {
+    // Artist Beret
+    if (appearance.beret) {
+      px(ctx, cx - 5, headTop - 1, 9, 2, "#e11d48");
+      px(ctx, cx - 3, headTop - 2, 6, 1, "#be123c");
+    }
 
-  // Maintenance / Decorator Cap
-  if (appearance.cap) {
-    px(ctx, cx - 5, headTop - 1, 10, 3, appearance.cap);
-    if (effectiveFacing === "left") {
-      px(ctx, cx - 7, headTop + 1, 3, 1, appearance.cap);
-    } else if (effectiveFacing === "right") {
-      px(ctx, cx + 4, headTop + 1, 3, 1, appearance.cap);
-    } else if (effectiveFacing === "down") {
-      px(ctx, cx - 4, headTop + 1, 8, 1, "#0f172a");
+    // Maintenance / Decorator Cap
+    if (appearance.cap) {
+      px(ctx, cx - 5, headTop - 1, 10, 3, appearance.cap);
+      if (effectiveFacing === "left") {
+        px(ctx, cx - 7, headTop + 1, 3, 1, appearance.cap);
+      } else if (effectiveFacing === "right") {
+        px(ctx, cx + 4, headTop + 1, 3, 1, appearance.cap);
+      } else if (effectiveFacing === "down") {
+        px(ctx, cx - 4, headTop + 1, 8, 1, "#0f172a");
+      }
     }
   }
 
-  // Front chair backrest if seated facing UP (e.g. Dwight's facing-up desk!)
+  // Front chair backrest if seated facing UP (e.g. Dwight's desk or spinning chair turning back!)
   if (isSitting && effectiveFacing === "up") {
-    px(ctx, cx - 5, cy - 9, 10, 7, "#1e293b");
-    px(ctx, cx - 4, cy - 8, 8, 5, "#334155");
+    if (isChairSpin) {
+      px(ctx, cx - 6, cy - 13, 12, 9, "#0f172a");
+      px(ctx, cx - 5, cy - 12, 10, 7, "#334155");
+      px(ctx, cx - 4, cy - 11, 8, 2, "#475569");
+    } else {
+      px(ctx, cx - 5, cy - 9, 10, 7, "#1e293b");
+      px(ctx, cx - 4, cy - 8, 8, 5, "#334155");
+    }
   }
 
-  // 5. HELD ITEMS IN HAND (Coffee Mug, Manila Folder, Paintbrush, Extinguisher, Wrench, Box!)
-  if (heldItem === "coffee") {
-    const mx = effectiveFacing === "left" ? cx - 9 : cx + 6;
-    const my = torsoTop + 2;
+  // 5. HELD ITEMS IN HAND
+  if (heldItem === "coffee" || isSipCoffee) {
+    const mx = isSipCoffee ? cx + 1 : effectiveFacing === "left" ? cx - 9 : cx + 6;
+    const my = isSipCoffee ? headTop + 4 + (Math.floor(animTime * 4) % 2 === 0 ? -1 : 0) : torsoTop + 2;
     px(ctx, mx, my, 4, 5, "#ffffff");
     px(ctx, mx + 1, my + 1, 2, 1, "#6b3e26");
     px(ctx, mx + 4, my + 1, 1, 3, "#cbd5e1");
-    // Animated rising pixel steam!
-    const steamShift = Math.floor(animTime * 4) % 2;
-    px(ctx, mx + 1 + steamShift, my - 3, 1, 2, "rgba(255,255,255,0.75)");
-    px(ctx, mx + 2 - steamShift, my - 5, 1, 1, "rgba(255,255,255,0.5)");
+    const steamShift = Math.floor(animTime * 5) % 2;
+    px(ctx, mx + 1 + steamShift, my - 3, 1, 2, "rgba(255,255,255,0.85)");
+    px(ctx, mx + 2 - steamShift, my - 5, 1, 2, "rgba(255,255,255,0.6)");
+    if (isSipCoffee) {
+      px(ctx, mx + steamShift, my - 7, 1, 1, "rgba(255,255,255,0.45)");
+    }
+  } else if (heldItem === "saltena" || isEatSaltena) {
+    // #18 Golden Bolivian salteña with crimped ridge!
+    const sx = isEatSaltena ? cx + 1 : effectiveFacing === "left" ? cx - 9 : cx + 6;
+    const sy = isEatSaltena ? headTop + 5 + (Math.floor(animTime * 5) % 2 === 0 ? -1 : 0) : torsoTop + 2;
+    px(ctx, sx, sy + 1, 5, 3, "#d97706");
+    px(ctx, sx + 1, sy, 3, 1, "#fbbf24"); // repulgue crust ridge
+    px(ctx, sx + 1, sy + 1, 3, 2, "#f59e0b");
+    px(ctx, sx + 2, sy + 1, 1, 1, "#fef08a"); // golden shine
+  } else if (heldItem === "clapperboard" || isClapperboard) {
+    // #21b Classic Cinema Clapperboard opening & clapping shut!
+    const clapped = Math.floor(animTime * 4) % 3 !== 0;
+    const bx = cx - 4;
+    const by = torsoTop - 1;
+    px(ctx, bx, by + 2, 9, 6, "#0f172a");
+    px(ctx, bx + 1, by + 4, 7, 1, "#475569");
+    px(ctx, bx + 1, by + 6, 4, 1, "#64748b");
+    // Hinged striped top clapper bar
+    const topY = clapped ? by + 1 : by - 2;
+    px(ctx, bx, topY, 9, 2, "#f8fafc");
+    px(ctx, bx + 1, topY, 2, 2, "#0f172a");
+    px(ctx, bx + 5, topY, 2, 2, "#0f172a");
+    if (clapped && Math.floor(animTime * 8) % 2 === 0) {
+      px(ctx, bx + 9, by, 2, 1, "#facc15");
+      px(ctx, bx + 8, by - 2, 1, 2, "#fef08a");
+    }
+  } else if (heldItem === "stamp" || isStampDesk) {
+    // #20 Odoo Accounting Rubber Stamp (wood handle + red ink base)
+    const slamPhase = Math.floor(animTime * 5) % 3;
+    const sx = cx + 5;
+    const sy = slamPhase === 0 ? torsoTop - 3 : torsoTop + 3;
+    px(ctx, sx + 1, sy - 2, 2, 3, "#92400e"); // wooden handle
+    px(ctx, sx, sy + 1, 4, 2, "#dc2626"); // stamp pad
+    if (slamPhase === 1 || slamPhase === 2) {
+      // Crisp green OK ink mark stamped onto desk!
+      px(ctx, sx - 1, sy + 3, 6, 2, "#22c55e");
+      px(ctx, sx, sy + 3, 4, 1, "#bbf7d0");
+    }
+  } else if (heldItem === "flashlight" || isRackInspect) {
+    // #19 Cisco Server Rack Flashlight + Wrench!
+    const fx = cx + 6;
+    const fy = torsoTop - 2;
+    px(ctx, fx, fy, 3, 4, "#94a3b8");
+    px(ctx, fx, fy - 1, 3, 1, "#fef08a");
+    // Translucent yellow inspection beam
+    const flicker = Math.floor(animTime * 10) % 2 === 0 ? 0.34 : 0.24;
+    ctx.fillStyle = `rgba(254, 240, 138, ${flicker})`;
+    ctx.fillRect(fx - 2, fy - 7, 7, 6);
+    // Wrench in left hand
+    const wx = cx - 9;
+    const wy = torsoTop - 4 + (Math.floor(animTime * 8) % 2);
+    px(ctx, wx + 1, wy + 2, 2, 5, "#cbd5e1");
+    px(ctx, wx, wy, 4, 2, "#e2e8f0");
   } else if (heldItem === "folder") {
     const fx = effectiveFacing === "left" ? cx - 10 : cx + 5;
     const fy = torsoTop + 2;
     px(ctx, fx, fy, 5, 6, "#f59e0b");
     px(ctx, fx + 1, fy + 1, 3, 4, "#fef3c7");
-  } else if (heldItem === "brush") {
-    const bx = cx + 6;
-    const by = torsoTop;
+  } else if (heldItem === "brush" || isPaintEasel) {
+    const sweepX = isPaintEasel ? Math.round(Math.sin(animTime * 8) * 2) : 0;
+    const sweepY = isPaintEasel ? Math.round(Math.cos(animTime * 6) * 2) : 0;
+    const paintColors = ["#ec4899", "#38bdf8", "#facc15", "#22c55e"];
+    const tipColor = paintColors[Math.floor(animTime * 3) % paintColors.length];
+    const bx = cx + 6 + sweepX;
+    const by = (isPaintEasel ? torsoTop - 4 : torsoTop) + sweepY;
     px(ctx, bx, by, 1, 6, "#78350f");
-    px(ctx, bx, by - 2, 2, 2, "#ec4899");
+    px(ctx, bx, by - 2, 2, 2, tipColor);
   } else if (heldItem === "extinguisher") {
     const dir = effectiveFacing === "left" ? -1 : 1;
     const ex = dir < 0 ? cx - 10 : cx + 6;
@@ -524,7 +992,6 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     const wave = Math.floor(animTime * 8) % 2 === 0 ? 0 : 1;
     const gx = cx - 7;
     const gy = (isInteract ? torsoTop - 7 : torsoTop) + wave;
-    // Festive 3-color hanging ribbon strip held up high!
     px(ctx, gx, gy, 14, 1, "#0f172a");
     px(ctx, gx + 1, gy + 1, 4, 3, "#ef4444");
     px(ctx, gx + 5, gy + 2, 4, 3, "#facc15");
@@ -565,6 +1032,189 @@ export function drawPixelCharacter(params: DrawCharacterParams): void {
     px(ctx, dx + 7 - steam, dy - 4, 1, 2, "rgba(255,255,255,0.6)");
   }
 
+  // 6. FLOATING MICRO-EFFECT OVERLAYS (Group A & D)
+  // #1 Faint soot smoke rising off head after PC explosion
+  if (effects?.soot) {
+    const puff = Math.floor(animTime * 5) % 4;
+    px(ctx, cx - 2 + (puff % 2), headTop - 3 - puff, 2, 2, "rgba(100, 116, 139, 0.7)");
+    px(ctx, cx + 2 - (puff % 2), headTop - 5 - ((puff + 2) % 4), 2, 2, "rgba(148, 163, 184, 0.55)");
+  }
+
+  // #2 Animated pixel sweat drop sliding down forehead!
+  if (effects?.sweat) {
+    const dropPhase = (animTime * 1.35) % 1;
+    const dropY = Math.round(headTop + 1 + dropPhase * 5);
+    const dropX = effectiveFacing === "left" ? cx + 4 : cx - 6;
+    px(ctx, dropX, dropY, 2, 2, "#38bdf8");
+    px(ctx, dropX, dropY + 1, 1, 2, "#bae6fd");
+    px(ctx, dropX + 1, dropY - 1, 1, 1, "#e0f2fe");
+  }
+
+  // #3 Nighttime floating Zzz drifting diagonally upward!
+  if (effects?.sleepyZzz || isYawnSleep) {
+    const drift = (animTime * 0.8) % 1;
+    const zx = Math.round(cx + 5 + drift * 5);
+    const zy = Math.round(headTop - 2 - drift * 8);
+    ctx.font = "bold 7px monospace";
+    ctx.fillStyle = "rgba(186, 230, 253, 0.92)";
+    ctx.fillText("Z", zx, zy);
+    if (drift > 0.35) {
+      ctx.font = "bold 5px monospace";
+      ctx.fillStyle = "rgba(125, 211, 252, 0.75)";
+      ctx.fillText("z", zx + 4, zy - 4);
+    }
+  }
+
+  // #22 Automation Annex live standby breathing LED + mini hourglass!
+  if (effects?.annexStandby) {
+    const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(animTime * 3.2));
+    const hx = cx + 7;
+    const hy = headTop - 3 + Math.round(Math.sin(animTime * 2.5));
+    // Soft breathing violet/cyan standby ring
+    ctx.fillStyle = `rgba(167, 139, 250, ${(pulse * 0.55).toFixed(2)})`;
+    ctx.fillRect(hx - 1, hy - 1, 7, 8);
+    // Crisp mini hourglass icon
+    px(ctx, hx, hy, 5, 1, "#c4b5fd");
+    px(ctx, hx, hy + 5, 5, 1, "#c4b5fd");
+    px(ctx, hx + 1, hy + 1, 3, 2, "#38bdf8");
+    px(ctx, hx + 2, hy + 3, 1, 1, "#facc15");
+    px(ctx, hx + 1, hy + 4, 3, 1, Math.floor(animTime * 2) % 2 === 0 ? "#a78bfa" : "#38bdf8");
+  }
+
+  // #22 Automation Annex startup activation spark!
+  if (effects?.annexSpark) {
+    const sp = Math.floor(animTime * 14) % 2;
+    const sx = cx;
+    const sy = headTop - 5;
+    px(ctx, sx - 1, sy - 3, 2, 7, sp === 0 ? "#facc15" : "#38bdf8");
+    px(ctx, sx - 4, sy, 8, 2, sp === 0 ? "#a78bfa" : "#fef08a");
+    px(ctx, sx - 2, sy - 1, 4, 3, "#ffffff");
+  }
+
+  // #7 Turbo typing speed sparks right over keyboard!
+  if (isTurboType || effects?.turbo) {
+    const tTick = Math.floor(animTime * 16);
+    const sx1 = cx - 5 + (tTick % 3) * 3;
+    const sy1 = torsoTop + 2 - (tTick % 2) * 2;
+    px(ctx, sx1, sy1, 2, 1, tTick % 2 === 0 ? "#facc15" : "#38bdf8");
+    px(ctx, cx + 4 - (tTick % 2) * 2, torsoTop + 1 - ((tTick + 1) % 3), 1, 2, "#fef08a");
+  }
+
+  // #9 Phone call animated sound wave arcs beside receiver!
+  if (isPhoneCall) {
+    const wave = Math.floor(animTime * 6) % 3;
+    const wx = cx + 8;
+    const wy = headTop + 2;
+    if (wave >= 1) {
+      px(ctx, wx, wy, 1, 3, "#38bdf8");
+    }
+    if (wave === 2) {
+      px(ctx, wx + 2, wy - 1, 1, 5, "#7dd3fc");
+    }
+  }
+
+  // #23 Cold breath puff exhaling in snow / ice_age!
+  if (effects?.shiverScarf && effectiveFacing !== "up") {
+    const breath = (animTime * 0.9 + (cx % 5) * 0.2) % 1;
+    if (breath < 0.65) {
+      const bDir = effectiveFacing === "left" ? -1 : 1;
+      const bx = Math.round(cx + bDir * (4 + breath * 6));
+      const by = Math.round(headTop + 6 - breath * 3);
+      px(ctx, bx, by, breath < 0.35 ? 2 : 3, 2, "rgba(224, 242, 254, 0.72)");
+    }
+  }
+
+  // #14 Ultra-compact pixel-only gossip icon (3 animated dots or happy sparkle — ZERO text clutter!)
+  if (effects?.gossipBeat !== undefined && effects.gossipBeat !== null) {
+    const gx = cx - 4;
+    const gy = headTop - 9;
+    px(ctx, gx - 1, gy - 1, 11, 7, "#1e293b");
+    px(ctx, gx, gy, 9, 5, "#f8fafc");
+    px(ctx, cx - 1, gy + 5, 2, 1, "#f8fafc");
+    if (effects.gossipBeat === 2) {
+      // Tiny pixel laugh sparkles (no text!)
+      const b = Math.floor(animTime * 8) % 2;
+      px(ctx, gx + 1, gy + 1 + b, 2, 2, "#f59e0b");
+      px(ctx, gx + 4, gy + 2 - b, 2, 2, "#f43f5e");
+      px(ctx, gx + 7, gy + 1 + b, 1, 2, "#38bdf8");
+    } else {
+      // Animated 3 talking dots ...
+      const dot = Math.floor(animTime * 6) % 3;
+      px(ctx, gx + 1, gy + 2 - (dot === 0 ? 1 : 0), 1, 1, "#334155");
+      px(ctx, gx + 4, gy + 2 - (dot === 1 ? 1 : 0), 1, 1, "#334155");
+      px(ctx, gx + 7, gy + 2 - (dot === 2 ? 1 : 0), 1, 1, "#334155");
+    }
+  }
+
+  // #8 Expressive pixel spin-whoosh motion arcs around swivel chair, torso & orbiting halo!
+  if (isChairSpin) {
+    const ph = Math.floor(animTime * 16) % 4;
+    const arcColorA = ph % 2 === 0 ? "rgba(255, 255, 255, 0.95)" : "rgba(125, 211, 252, 0.92)";
+    const arcColorB = ph % 2 === 0 ? "rgba(56, 189, 248, 0.88)" : "rgba(254, 240, 138, 0.92)";
+    // Sweeping curved circular motion lines wrapping around chair & legs
+    if (ph === 0 || ph === 2) {
+      // Left-upper to right-lower sweep
+      px(ctx, cx - 14, cy - 8, 5, 1, arcColorA);
+      px(ctx, cx - 12, cy - 7, 4, 1, arcColorB);
+      px(ctx, cx - 10, cy - 2, 5, 1, arcColorA);
+      px(ctx, cx + 9, cy - 9, 5, 1, arcColorB);
+      px(ctx, cx + 8, cy - 3, 6, 1, arcColorA);
+      px(ctx, cx + 6, cy - 2, 4, 1, arcColorB);
+    } else {
+      // Alternating fast wind streaks
+      px(ctx, cx - 13, cy - 4, 6, 1, arcColorB);
+      px(ctx, cx - 10, cy - 3, 4, 1, arcColorA);
+      px(ctx, cx - 12, cy - 10, 4, 1, arcColorA);
+      px(ctx, cx + 8, cy - 7, 6, 1, arcColorA);
+      px(ctx, cx + 10, cy - 6, 4, 1, arcColorB);
+      px(ctx, cx + 6, cy - 1, 5, 1, arcColorA);
+    }
+    // Crisp 360° orbiting double-halo & spin stars right above head!
+    const a1 = animTime * 14;
+    const a2 = a1 + Math.PI;
+    const ox1 = Math.round(Math.cos(a1) * 9);
+    const oy1 = Math.round(Math.sin(a1) * 2.5);
+    const ox2 = Math.round(Math.cos(a2) * 9);
+    const oy2 = Math.round(Math.sin(a2) * 2.5);
+    // Faint elliptical spin ring track above head
+    px(ctx, cx - 7, headTop - 5, 14, 1, "rgba(186, 230, 253, 0.35)");
+    px(ctx, cx - 6, headTop - 2, 12, 1, "rgba(186, 230, 253, 0.3)");
+    // Leading white/cyan motion comet + trailing pixel
+    px(ctx, cx + ox1 - 2, headTop - 4 + oy1, 4, 1, "#ffffff");
+    px(ctx, cx + ox1 - 1, headTop - 5 + oy1, 2, 2, "#fef08a");
+    // Opposite sky-blue motion comet
+    px(ctx, cx + ox2 - 2, headTop - 4 + oy2, 4, 1, "#38bdf8");
+    px(ctx, cx + ox2, headTop - 5 + oy2, 2, 2, "#e0f2fe");
+  }
+
+  ctx.restore();
+}
+
+/**
+ * #25 Draws an unoccupied rolling office chair subtly pushed back 3px behind a desk
+ * whenever its owner stands up and walks away!
+ */
+export function drawEmptyPushedBackChair(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  facing: Facing,
+): void {
+  const pushY = facing === "down" ? -3 : facing === "up" ? 3 : 0;
+  const pushX = facing === "left" ? 3 : facing === "right" ? -3 : 0;
+  const cx = Math.round(x + pushX);
+  const cy = Math.round(y + pushY);
+  ctx.save();
+  // Subtle wheel base shadow
+  px(ctx, cx - 5, cy - 1, 10, 3, "rgba(0, 0, 0, 0.18)");
+  // Seat cushion & base wheels
+  px(ctx, cx - 5, cy - 4, 10, 3, "#1e293b");
+  px(ctx, cx - 1, cy - 1, 2, 2, "#475569");
+  px(ctx, cx - 4, cy + 1, 8, 1, "#334155");
+  // Backrest
+  const backY = facing === "up" ? cy - 8 : cy - 13;
+  px(ctx, cx - 5, backY, 10, 7, "#1e293b");
+  px(ctx, cx - 4, backY + 1, 8, 5, "#334155");
   ctx.restore();
 }
 
@@ -647,21 +1297,27 @@ export function drawPixelOfficePet(
   opts: {
     x: number;
     y: number;
-    kind: "dog" | "cat";
+    kind: "dog" | "cat" | "parrot";
     sleeping: boolean;
     startled: boolean;
+    moving?: boolean;
     facing: Facing;
     animTime: number;
   },
 ): void {
   const cx = Math.round(opts.x);
   const jump = opts.startled ? -Math.abs(Math.round(Math.sin(opts.animTime * 16) * 4)) : 0;
+  const parrotHover =
+    opts.kind === "parrot" && !opts.sleeping && (opts.moving || opts.startled)
+      ? -3 - Math.round(Math.sin(opts.animTime * 18) * 1.5)
+      : 0;
   const step = !opts.sleeping && !opts.startled ? Math.round(Math.sin(opts.animTime * 10)) : 0;
-  const cy = Math.round(opts.y) + jump;
+  const cy = Math.round(opts.y) + jump + parrotHover;
   const dir = opts.facing === "left" ? -1 : 1;
 
   ctx.save();
-  px(ctx, cx - 5, Math.round(opts.y) + 1, 10, 3, "rgba(0,0,0,0.22)");
+  const shadowW = opts.kind === "parrot" && parrotHover < 0 ? 7 : 10;
+  px(ctx, cx - Math.floor(shadowW / 2), Math.round(opts.y) + 1, shadowW, 3, "rgba(0,0,0,0.22)");
 
   if (opts.kind === "dog") {
     const fur = "#d97706";
@@ -694,7 +1350,7 @@ export function drawPixelOfficePet(
       px(ctx, hx + (dir > 0 ? 3 : 1), cy - 9, 1, 1, "#18181b");
       px(ctx, hx + (dir > 0 ? 5 : 0), cy - 8, 1, 1, "#18181b");
     }
-  } else {
+  } else if (opts.kind === "cat") {
     // Sleek Scranton Tuxedo/Bandit Cat!
     const fur = "#1e293b";
     const chest = "#f8fafc";
@@ -720,6 +1376,60 @@ export function drawPixelOfficePet(
       px(ctx, hx, cy - 11, 1, 2, fur);
       px(ctx, hx + 4, cy - 11, 1, 2, fur);
       px(ctx, hx + (dir > 0 ? 3 : 1), cy - 8, 1, 1, "#4ade80");
+    }
+  } else {
+    // #15 Tropical Lorito Cruceño (Emerald green feathers + yellow/red camba crest & flapping wings!)
+    const green = "#16a34a";
+    const brightGreen = "#22c55e";
+    const darkGreen = "#14532d";
+    if (opts.sleeping) {
+      // Cozy perched green feather puff
+      px(ctx, cx - 4, cy - 6, 8, 6, green);
+      px(ctx, cx - 3, cy - 7, 6, 2, brightGreen);
+      px(ctx, cx - 1, cy - 6, 3, 1, "#facc15");
+      px(ctx, cx - 2, cy - 1, 2, 1, "#f59e0b");
+      px(ctx, cx + 1, cy - 1, 2, 1, "#f59e0b");
+      if (Math.floor(opts.animTime * 2) % 2 === 0) {
+        ctx.font = "bold 6px monospace";
+        ctx.fillStyle = "#e0f2fe";
+        ctx.fillText("z", cx + 4, cy - 8);
+      }
+    } else {
+      const flap = opts.moving || opts.startled ? Math.floor(opts.animTime * 18) % 2 : Math.floor(opts.animTime * 2.5) % 4 === 0 ? 1 : 0;
+      // Long tropical tail feathers
+      px(ctx, cx - dir * 5, cy - 4, 3, 2, darkGreen);
+      px(ctx, cx - dir * 6, cy - 3, 2, 2, "#2563eb"); // blue-tip tail feather
+      // Rounded emerald body
+      px(ctx, cx - 3, cy - 8, 6, 6, green);
+      px(ctx, cx - 2, cy - 7, 4, 4, brightGreen);
+      // Tiny golden-orange feet when perched
+      if (!opts.moving) {
+        px(ctx, cx - 2, cy - 2, 1, 2, "#f59e0b");
+        px(ctx, cx + 1, cy - 2, 1, 2, "#f59e0b");
+      }
+      // Flapping wings with red/yellow shoulder accent!
+      if (flap === 1) {
+        px(ctx, cx - 6, cy - 10, 4, 3, brightGreen);
+        px(ctx, cx + 2, cy - 10, 4, 3, brightGreen);
+        px(ctx, cx - 5, cy - 9, 2, 1, "#ef4444");
+        px(ctx, cx + 3, cy - 9, 2, 1, "#facc15");
+      } else {
+        px(ctx, cx - dir * 2 - 1, cy - 7, 3, 4, darkGreen);
+        px(ctx, cx - dir * 2, cy - 7, 2, 2, "#ef4444");
+        px(ctx, cx - dir * 2, cy - 5, 2, 1, "#facc15");
+      }
+      // Head, yellow forehead & curved parrot beak
+      const hx = cx + (dir > 0 ? 0 : -4);
+      px(ctx, hx, cy - 12, 5, 5, brightGreen);
+      px(ctx, hx + (dir > 0 ? 2 : 0), cy - 12, 3, 2, "#facc15"); // bright yellow forehead!
+      px(ctx, hx + (dir > 0 ? 1 : 2), cy - 13, 2, 1, "#ef4444"); // cute red tuft
+      // Eye
+      px(ctx, hx + (dir > 0 ? 3 : 1), cy - 10, 1, 1, "#ffffff");
+      px(ctx, hx + (dir > 0 ? 3 : 1), cy - 10, 1, 1, "#0f172a");
+      // Curved beak
+      const bx = dir > 0 ? hx + 5 : hx - 2;
+      px(ctx, bx, cy - 10, 2, 2, "#fef3c7");
+      px(ctx, bx + (dir > 0 ? 1 : 0), cy - 8, 1, 1, "#d97706");
     }
   }
 
@@ -824,8 +1534,14 @@ export function drawPixelReactionAndTag(params: {
  */
 const portraitCache = new Map<string, string>();
 
-export function getAgentPixelPortraitUrl(deskId: string, style: CharacterStyle, casualFriday = false): string {
-  const key = `${deskId}-${style.shirt}-${casualFriday ? "fri" : "std"}`;
+export function getAgentPixelPortraitUrl(
+  deskId: string,
+  style: CharacterStyle,
+  casualFriday = false,
+  custom?: AgentCustomization | null,
+): string {
+  const customKey = custom ? `${custom.shirt ?? ""}|${custom.hair ?? ""}|${custom.hairStyle ?? ""}` : "";
+  const key = `${deskId}-${style.shirt}-${casualFriday ? "fri" : "std"}-${customKey}`;
   const cached = portraitCache.get(key);
   if (cached) return cached;
 
@@ -834,7 +1550,7 @@ export function getAgentPixelPortraitUrl(deskId: string, style: CharacterStyle, 
   c.height = 22;
   const ctx = c.getContext("2d")!;
   ctx.imageSmoothingEnabled = false;
-  const app = getPixelAppearance(deskId, style, casualFriday);
+  const app = getPixelAppearance(deskId, style, casualFriday, custom);
 
   drawPixelCharacter({
     ctx,

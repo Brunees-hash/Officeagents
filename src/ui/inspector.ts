@@ -1,5 +1,33 @@
-import type { ConversationDetail, OfficeAgent, TurnPhaseItem } from "../server/types.js";
+import type { AgentCustomization, ConversationDetail, OfficeAgent, TurnPhaseItem } from "../server/types.js";
 import { ZONE_METADATA } from "../server/zone-classifier.js";
+
+const SHIRT_SWATCHES = [
+  { hex: "#1e3a8a", label: "Azul ejecutivo" },
+  { hex: "#0d9488", label: "Verde Odoo" },
+  { hex: "#d97706", label: "Ámbar Cisco" },
+  { hex: "#e11d48", label: "Coral Creativo" },
+  { hex: "#7c3aed", label: "Violeta" },
+  { hex: "#15803d", label: "Verde Cruceño" },
+  { hex: "#334155", label: "Gris Pizarra" },
+  { hex: "#f8fafc", label: "Blanco Clásico" },
+] as const;
+
+const HAIR_SWATCHES = [
+  { hex: "#1f2937", label: "Negro" },
+  { hex: "#5c3d22", label: "Castaño" },
+  { hex: "#9a3412", label: "Cobrizo" },
+  { hex: "#d97706", label: "Rubio" },
+  { hex: "#94a3b8", label: "Canoso" },
+  { hex: "#7e22ce", label: "Fantasía" },
+] as const;
+
+const HAIR_STYLES: Array<{ id: NonNullable<AgentCustomization["hairStyle"]>; label: string }> = [
+  { id: "short", label: "Corto" },
+  { id: "long", label: "Largo" },
+  { id: "bun", label: "Moño" },
+  { id: "center_part", label: "Raya" },
+  { id: "tousled", label: "Despeinado" },
+];
 
 function escapeHtml(value: string): string {
   return value
@@ -166,8 +194,19 @@ export function renderInspectorDrawer(options: {
   loading: boolean;
   canAttachContext: boolean;
   coffeeNeed?: number;
+  customization?: AgentCustomization | null;
+  avatarUrl?: string;
+  openCustomizer?: boolean;
 }): string {
-  const { detail, loading, canAttachContext, coffeeNeed = 0 } = options;
+  const {
+    detail,
+    loading,
+    canAttachContext,
+    coffeeNeed = 0,
+    customization = null,
+    avatarUrl,
+    openCustomizer = false,
+  } = options;
 
   if (loading && !detail) {
     return `
@@ -200,19 +239,27 @@ export function renderInspectorDrawer(options: {
   } = detail;
   const zone = ZONE_METADATA[agent.zone];
   const resolvedSkills = skills ?? agent.skills ?? [];
+  const displayName = customization?.nickname?.trim() || agent.name;
+  const hasCustom = Boolean(
+    customization &&
+      (customization.nickname || customization.shirt || customization.hair || customization.hairStyle),
+  );
 
   return `
     <div class="inspector-backdrop" data-action="close-inspector">
-      <aside class="inspector-drawer" role="dialog" aria-label="Resumen de conversación de ${escapeHtml(agent.name)}" data-stop-propagation="true">
+      <aside class="inspector-drawer" role="dialog" aria-label="Resumen de conversación de ${escapeHtml(displayName)}" data-stop-propagation="true">
         <div class="inspector-header">
-          <div>
-            <div class="brand-title">${escapeHtml(agent.name)}</div>
-            <div class="brand-sub">${escapeHtml(agent.automationMeta ? "Automatización Programada" : agent.role)} · ${escapeHtml(zone.name)}</div>
-            ${
-              agent.workspaceLabel
-                ? `<div style="margin-top:4px;"><span class="workspace-pill">📁 ${escapeHtml(agent.workspaceLabel)}</span></div>`
-                : ""
-            }
+          <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+            ${avatarUrl ? `<img src="${avatarUrl}" alt="${escapeHtml(displayName)}" class="pixel-portrait" style="width:36px; height:40px;" />` : ""}
+            <div style="min-width:0;">
+              <div class="brand-title">${escapeHtml(displayName)}</div>
+              <div class="brand-sub">${escapeHtml(agent.automationMeta ? "Automatización Programada" : agent.role)} · ${escapeHtml(zone.name)}</div>
+              ${
+                agent.workspaceLabel
+                  ? `<div style="margin-top:4px;"><span class="workspace-pill">📁 ${escapeHtml(agent.workspaceLabel)}</span></div>`
+                  : ""
+              }
+            </div>
           </div>
           <button class="btn" data-action="close-inspector" aria-label="Cerrar inspector">✕</button>
         </div>
@@ -258,6 +305,74 @@ export function renderInspectorDrawer(options: {
             }
           </div>
         </div>
+
+        ${
+          !agent.automationMeta
+            ? `<div class="inspector-section">
+                 <details class="customizer-details" ${openCustomizer ? "open" : ""}>
+                   <summary class="customizer-summary">🎨 Personalizar apariencia y apodo ${hasCustom ? "· ✓ Editado" : ""}</summary>
+                   <div class="customizer-body" data-custom-desk-id="${escapeHtml(agent.deskId)}">
+                     <div class="customizer-row">
+                       <label class="customizer-label" for="custom-agent-nickname">Apodo:</label>
+                       <input type="text" id="custom-agent-nickname" class="text-input" maxlength="24"
+                         placeholder="${escapeHtml(agent.name)}"
+                         value="${escapeHtml(customization?.nickname ?? "")}" />
+                       <button class="btn primary" data-action="custom-agent-nickname" data-desk-id="${escapeHtml(agent.deskId)}">OK</button>
+                     </div>
+                     <div class="customizer-group">
+                       <span class="customizer-label">Camisa:</span>
+                       <div class="swatch-row">
+                         ${SHIRT_SWATCHES.map(
+                           (s) => `
+                           <button class="swatch-btn ${customization?.shirt === s.hex ? "active" : ""}"
+                             style="background:${s.hex};"
+                             title="${escapeHtml(s.label)}"
+                             data-action="custom-agent-shirt"
+                             data-desk-id="${escapeHtml(agent.deskId)}"
+                             data-color="${s.hex}"
+                             aria-label="Camisa ${escapeHtml(s.label)}"></button>`,
+                         ).join("")}
+                       </div>
+                     </div>
+                     <div class="customizer-group">
+                       <span class="customizer-label">Cabello:</span>
+                       <div class="swatch-row">
+                         ${HAIR_SWATCHES.map(
+                           (s) => `
+                           <button class="swatch-btn ${customization?.hair === s.hex ? "active" : ""}"
+                             style="background:${s.hex};"
+                             title="${escapeHtml(s.label)}"
+                             data-action="custom-agent-hair"
+                             data-desk-id="${escapeHtml(agent.deskId)}"
+                             data-color="${s.hex}"
+                             aria-label="Cabello ${escapeHtml(s.label)}"></button>`,
+                         ).join("")}
+                       </div>
+                     </div>
+                     <div class="customizer-group">
+                       <span class="customizer-label">Peinado:</span>
+                       <div class="swatch-row">
+                         ${HAIR_STYLES.map(
+                           (st) => `
+                           <button class="btn style-chip ${customization?.hairStyle === st.id ? "primary" : ""}"
+                             data-action="custom-agent-hairstyle"
+                             data-desk-id="${escapeHtml(agent.deskId)}"
+                             data-style="${st.id}">${st.label}</button>`,
+                         ).join("")}
+                       </div>
+                     </div>
+                     ${
+                       hasCustom
+                         ? `<div style="display:flex; justify-content:flex-end;">
+                              <button class="btn" data-action="custom-agent-reset" data-desk-id="${escapeHtml(agent.deskId)}">↺ Restablecer original</button>
+                            </div>`
+                         : ""
+                     }
+                   </div>
+                 </details>
+               </div>`
+            : ""
+        }
 
         ${
           agent.errorMessage

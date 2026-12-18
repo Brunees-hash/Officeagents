@@ -5,6 +5,8 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 import type {
+  AgentCustomization,
+  AgentHairStyle,
   AutomationPropType,
   ConversationDetail,
   DundieTrophy,
@@ -50,6 +52,7 @@ interface UiState {
   selectedAgentId: string | null;
   inspectorDetail: ConversationDetail | null;
   inspectorLoading: boolean;
+  customizerOpen: boolean;
   settingsOpen: boolean;
   dundiesOpen: boolean;
   contextMenu: ContextMenuState | null;
@@ -79,6 +82,7 @@ const localFallbackPrefs: OfficePreferences = {
   desktopNotifications: false,
   ambientSound: false,
   officePet: "dog",
+  agentCustomizations: {},
 };
 
 const FALLBACK_DUNDIES: DundieTrophy[] = [
@@ -148,6 +152,7 @@ const state: UiState = {
   selectedAgentId: null,
   inspectorDetail: null,
   inspectorLoading: false,
+  customizerOpen: false,
   settingsOpen: false,
   dundiesOpen: false,
   contextMenu: null,
@@ -978,11 +983,12 @@ async function updatePreferences(patch: Partial<OfficePreferences>): Promise<voi
   }
 }
 
-async function openInspector(agentId: string): Promise<void> {
+async function openInspector(agentId: string, expandCustomizer = false): Promise<void> {
   state.contextMenu = null;
   state.selectedAgentId = agentId;
   state.inspectorDetail = null;
   state.inspectorLoading = true;
+  state.customizerOpen = expandCustomizer;
   sim.setSelectionAndFilter(state.selectedAgentId, getEffectiveZoneFilter(state.snapshot));
   for (const card of bottomSlot.querySelectorAll<HTMLElement>(".agent-card, .automation-card")) {
     const cardAgentId =
@@ -1060,6 +1066,7 @@ function closeInspector(): void {
   state.selectedAgentId = null;
   state.inspectorDetail = null;
   state.inspectorLoading = false;
+  state.customizerOpen = false;
   sim.setSelectionAndFilter(null, getEffectiveZoneFilter(state.snapshot));
   renderChrome(false);
   renderOverlay();
@@ -1530,6 +1537,14 @@ function patchScrollableOverlay(
 }
 
 function renderOverlay(): void {
+  const customMap = state.snapshot?.preferences.agentCustomizations ?? localFallbackPrefs.agentCustomizations ?? {};
+  const detailAgent = state.inspectorDetail?.agent ?? null;
+  const detailCustom = detailAgent ? customMap[detailAgent.deskId] ?? null : null;
+  const detailCasual = Boolean(state.snapshot?.seasonal?.isCasualFriday);
+  const detailAvatarUrl = detailAgent
+    ? getAgentPixelPortraitUrl(detailAgent.deskId, detailAgent.characterStyle, detailCasual, detailCustom)
+    : undefined;
+
   const inspectorHtml =
     state.selectedAgentId !== null
       ? renderInspectorDrawer({
@@ -1537,6 +1552,9 @@ function renderOverlay(): void {
           loading: state.inspectorLoading,
           canAttachContext: state.canAttachContext,
           coffeeNeed: sim.getActorCoffeeNeed(state.selectedAgentId),
+          customization: detailCustom,
+          avatarUrl: detailAvatarUrl,
+          openCustomizer: state.customizerOpen,
         })
       : "";
 
@@ -1818,6 +1836,7 @@ function renderChrome(forceTopRender = true): void {
                    <select id="office-pet-select" class="settings-select" aria-label="Mascota de oficina">
                      <option value="dog" ${petKind === "dog" ? "selected" : ""}>🐶 Perrito guardián</option>
                      <option value="cat" ${petKind === "cat" ? "selected" : ""}>🐱 Gatito de oficina</option>
+                     <option value="parrot" ${petKind === "parrot" ? "selected" : ""}>🦜 Lorito cruceño</option>
                      <option value="none" ${petKind === "none" ? "selected" : ""}>🚫 Sin mascota</option>
                    </select>
                  </div>
@@ -1902,6 +1921,8 @@ function renderChrome(forceTopRender = true): void {
 
   const dailyLog = snapshot.dailyLog ?? [];
   const qLower = state.searchQuery.trim().toLowerCase();
+  const customMap = snapshot.preferences.agentCustomizations ?? localFallbackPrefs.agentCustomizations ?? {};
+  const isCasual = Boolean(snapshot.seasonal?.isCasualFriday);
 
   const nextBottomHtml = `
     ${
@@ -1909,11 +1930,50 @@ function renderChrome(forceTopRender = true): void {
         ? `<section class="roster-grid" aria-label="Personal en la oficina">
             ${visibleAgents
               .map((a: OfficeAgent) => {
-                const avatarUrl = getAgentPixelPortraitUrl(a.deskId, a.characterStyle);
+                const custom = customMap[a.deskId] ?? null;
+                const displayName = custom?.nickname?.trim() || a.name;
+                const avatarUrl = getAgentPixelPortraitUrl(a.deskId, a.characterStyle, isCasual, custom);
                 const onLunch = sim.isAgentOnLunch(a.id);
+                const liveAct = sim.getLiveCardActivity(a.id);
+                const actTone =
+                  liveAct?.tone ??
+                  (onLunch
+                    ? "lunch"
+                    : a.status === "working"
+                      ? "working"
+                      : a.status === "canceled"
+                        ? "canceled"
+                        : a.status === "error"
+                          ? "error"
+                          : a.awaitingConfirmation
+                            ? "waiting"
+                            : "idle");
+                const actLabel =
+                  liveAct?.label ??
+                  (onLunch
+                    ? "🍽️ Almuerzo"
+                    : a.status === "working"
+                      ? "⚡ Haciendo ahora"
+                      : a.status === "canceled"
+                        ? "💥 Cancelado"
+                        : a.status === "error"
+                          ? "⚠️ Alerta"
+                          : a.awaitingConfirmation
+                            ? "⏳ Esperando tu OK"
+                            : "☕ En espera");
+                const actText =
+                  liveAct?.text ??
+                  (a.status === "error"
+                    ? a.errorMessage || a.currentAction
+                    : a.currentAction || "Disponible esperando una nueva tarea.");
+                const cleanTitle = (a.conversationTitle ?? "").trim();
+                const showSub =
+                  Boolean(cleanTitle) &&
+                  cleanTitle.toLowerCase() !== actText.trim().toLowerCase() &&
+                  !/^en espera|^disponible|^sin conversaci/i.test(cleanTitle);
                 const isSearchMatch =
                   Boolean(qLower) &&
-                  [a.name, a.role, a.currentAction, a.conversationTitle, a.workspaceLabel ?? "", a.zone]
+                  [displayName, a.name, a.role, a.currentAction, a.conversationTitle, a.workspaceLabel ?? "", a.zone]
                     .join(" ")
                     .toLowerCase()
                     .includes(qLower);
@@ -1921,9 +1981,9 @@ function renderChrome(forceTopRender = true): void {
                 <div class="agent-card ${a.status} ${state.selectedAgentId === a.id || isSearchMatch ? "selected" : ""}" data-agent-id="${escapeHtml(a.id)}">
                   <div class="agent-card-head">
                     <div class="agent-identity" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}">
-                      <img src="${avatarUrl}" alt="${escapeHtml(a.name)}" class="pixel-portrait" />
+                      <img src="${avatarUrl}" alt="${escapeHtml(displayName)}" class="pixel-portrait" />
                       <div style="min-width:0;">
-                        <div class="agent-name">${escapeHtml(a.name)}</div>
+                        <div class="agent-name">${escapeHtml(displayName)}</div>
                         <div class="agent-role">${escapeHtml(a.role)}</div>
                         ${a.workspaceLabel ? `<span class="workspace-pill" style="margin-top:2px;">📁 ${escapeHtml(a.workspaceLabel)}</span>` : ""}
                       </div>
@@ -1949,10 +2009,22 @@ function renderChrome(forceTopRender = true): void {
                       }
                     </div>
                   </div>
-                  <div class="agent-card-footer">
-                    <div class="agent-bubble-preview" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}" title="Ver resumen de conversación">
-                      ${escapeHtml(a.currentAction)}
+                  <div class="agent-card-activity tone-${actTone}" data-action="open-inspector" data-agent-id="${escapeHtml(a.id)}" data-live-activity-card="${escapeHtml(a.id)}" title="Ver detalle completo de la conversación">
+                    <div class="agent-activity-head">
+                      <span class="agent-activity-label">
+                        <span class="agent-activity-dot tone-${actTone}" aria-hidden="true"></span>
+                        <span class="agent-activity-label-text">${escapeHtml(actLabel)}</span>
+                      </span>
+                      ${
+                        a.isSwarm
+                          ? `<span class="agent-activity-pill swarm">🔥 Swarm</span>`
+                          : a.subagentsCount > 0
+                            ? `<span class="agent-activity-pill">👥 ${a.subagentsCount}</span>`
+                            : ""
+                      }
                     </div>
+                    <div class="agent-activity-text">${escapeHtml(actText)}</div>
+                    ${showSub ? `<div class="agent-activity-sub">💬 ${escapeHtml(cleanTitle)}</div>` : ""}
                   </div>
                 </div>`;
               })
@@ -2065,6 +2137,34 @@ document.addEventListener("mousedown", (event) => {
   }
 });
 
+function patchAgentCustomization(deskId: string, patch: Partial<AgentCustomization> | null): void {
+  const prevMap = {
+    ...(state.snapshot?.preferences.agentCustomizations ?? localFallbackPrefs.agentCustomizations ?? {}),
+  };
+  if (patch === null) {
+    delete prevMap[deskId];
+  } else {
+    const nextEntry: AgentCustomization = {
+      ...(prevMap[deskId] ?? {}),
+      ...patch,
+    };
+    if (nextEntry.nickname !== undefined) {
+      const trimmed = nextEntry.nickname.trim().slice(0, 24);
+      if (trimmed) nextEntry.nickname = trimmed;
+      else delete nextEntry.nickname;
+    }
+    if (Object.keys(nextEntry).length === 0) {
+      delete prevMap[deskId];
+    } else {
+      prevMap[deskId] = nextEntry;
+    }
+  }
+  state.customizerOpen = true;
+  sim.setAgentCustomizations(prevMap);
+  void updatePreferences({ agentCustomizations: prevMap });
+  renderOverlay();
+}
+
 root.addEventListener("click", (event) => {
   const target = event.target as HTMLElement | null;
   if (!target) return;
@@ -2078,6 +2178,50 @@ root.addEventListener("click", (event) => {
   if (action === "close-inspector") {
     if (drawerStop && actionEl.classList.contains("inspector-backdrop")) return;
     closeInspector();
+    return;
+  }
+  if (action === "custom-agent-nickname") {
+    const deskId = actionEl.dataset.deskId;
+    const input = document.getElementById("custom-agent-nickname") as HTMLInputElement | null;
+    if (deskId && input) {
+      patchAgentCustomization(deskId, { nickname: input.value });
+      showToast(input.value.trim() ? `🏷️ Apodo actualizado: ${input.value.trim()}` : "🏷️ Nombre original restaurado");
+    }
+    return;
+  }
+  if (action === "custom-agent-shirt") {
+    const deskId = actionEl.dataset.deskId;
+    const color = actionEl.dataset.color;
+    if (deskId && color) {
+      patchAgentCustomization(deskId, { shirt: color });
+      showToast("👕 Color de camisa actualizado");
+    }
+    return;
+  }
+  if (action === "custom-agent-hair") {
+    const deskId = actionEl.dataset.deskId;
+    const color = actionEl.dataset.color;
+    if (deskId && color) {
+      patchAgentCustomization(deskId, { hair: color });
+      showToast("💇 Color de cabello actualizado");
+    }
+    return;
+  }
+  if (action === "custom-agent-hairstyle") {
+    const deskId = actionEl.dataset.deskId;
+    const hairStyle = actionEl.dataset.style as AgentHairStyle | undefined;
+    if (deskId && hairStyle) {
+      patchAgentCustomization(deskId, { hairStyle });
+      showToast("✂️ Peinado actualizado");
+    }
+    return;
+  }
+  if (action === "custom-agent-reset") {
+    const deskId = actionEl.dataset.deskId;
+    if (deskId) {
+      patchAgentCustomization(deskId, null);
+      showToast("↺ Apariencia original restaurada");
+    }
     return;
   }
   if (action === "close-dundies") {
@@ -2297,7 +2441,15 @@ root.addEventListener("change", (event) => {
     const pet = target.value as OfficePetKind;
     sim.setOfficePet(pet);
     void updatePreferences({ officePet: pet });
-    showToast(pet === "dog" ? "🐶 ¡Perrito adoptado en la oficina!" : pet === "cat" ? "🐱 ¡Gatito adoptado en la oficina!" : "Mascota retirada");
+    showToast(
+      pet === "dog"
+        ? "🐶 ¡Perrito adoptado en la oficina!"
+        : pet === "cat"
+          ? "🐱 ¡Gatito adoptado en la oficina!"
+          : pet === "parrot"
+            ? "🦜 ¡Lorito cruceño adoptado en la oficina!"
+            : "Mascota retirada",
+    );
   } else if (target.id === "office-skin-select") {
     const skin = target.value as OfficeSkinId;
     sim.setSkin(skin);
@@ -2335,7 +2487,16 @@ root.addEventListener("change", (event) => {
 root.addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   const target = event.target as HTMLElement | null;
-  if (target?.id === "weather-custom-city") {
+  if (target?.id === "custom-agent-nickname") {
+    event.preventDefault();
+    const wrap = target.closest<HTMLElement>("[data-custom-desk-id]");
+    const deskId = wrap?.dataset.customDeskId;
+    if (deskId) {
+      const val = (target as HTMLInputElement).value;
+      patchAgentCustomization(deskId, { nickname: val });
+      showToast(val.trim() ? `🏷️ Apodo actualizado: ${val.trim()}` : "🏷️ Nombre original restaurado");
+    }
+  } else if (target?.id === "weather-custom-city") {
     event.preventDefault();
     const city = (target as HTMLInputElement).value.trim() || null;
     void updatePreferences({ weatherLocationMode: "custom", weatherCustomCity: city });
@@ -2488,6 +2649,36 @@ async function bootstrap(): Promise<void> {
   }
 
   restartPollLoop();
+  if (cardSyncTimer === null) {
+    cardSyncTimer = window.setInterval(syncLiveCardActivities, 450);
+  }
+}
+
+let cardSyncTimer: number | null = null;
+
+function syncLiveCardActivities(): void {
+  if (document.hidden || state.snapshot?.preferences.viewMode === "mini") return;
+  const cards = bottomSlot.querySelectorAll<HTMLElement>(".agent-card-activity[data-live-activity-card]");
+  for (const box of cards) {
+    const agentId = box.dataset.liveActivityCard;
+    if (!agentId) continue;
+    const live = sim.getLiveCardActivity(agentId);
+    if (!live) continue;
+    const targetToneClass = `tone-${live.tone}`;
+    if (!box.classList.contains(targetToneClass)) {
+      box.className = `agent-card-activity ${targetToneClass}`;
+      const dot = box.querySelector<HTMLElement>(".agent-activity-dot");
+      if (dot) dot.className = `agent-activity-dot ${targetToneClass}`;
+    }
+    const labelEl = box.querySelector<HTMLElement>(".agent-activity-label-text");
+    if (labelEl && labelEl.textContent !== live.label) {
+      labelEl.textContent = live.label;
+    }
+    const textEl = box.querySelector<HTMLElement>(".agent-activity-text");
+    if (textEl && textEl.textContent !== live.text) {
+      textEl.textContent = live.text;
+    }
+  }
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -2505,6 +2696,9 @@ window.addEventListener("beforeunload", () => {
   sim.stop();
   if (pollTimer !== null) {
     window.clearInterval(pollTimer);
+  }
+  if (cardSyncTimer !== null) {
+    window.clearInterval(cardSyncTimer);
   }
   if (eventSource) {
     eventSource.close();

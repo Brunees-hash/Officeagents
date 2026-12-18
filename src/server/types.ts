@@ -75,8 +75,16 @@ export interface DundieTrophy {
   target: number;
 }
 
-export type OfficePetKind = "dog" | "cat" | "none";
+export type OfficePetKind = "dog" | "cat" | "parrot" | "none";
 export type ContextHealthLevel = "green" | "yellow" | "orange";
+export type AgentHairStyle = "short" | "long" | "bun" | "center_part" | "tousled";
+
+export interface AgentCustomization {
+  nickname?: string;
+  shirt?: string;
+  hair?: string;
+  hairStyle?: AgentHairStyle;
+}
 
 export interface AgentSkillTag {
   id: string;
@@ -275,6 +283,7 @@ export interface OfficePreferences {
   desktopNotifications?: boolean;
   ambientSound?: boolean;
   officePet?: OfficePetKind;
+  agentCustomizations?: Record<string, AgentCustomization>;
 }
 
 export interface OfficeSnapshot {
